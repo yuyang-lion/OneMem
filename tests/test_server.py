@@ -116,8 +116,8 @@ class TestRPCAndTools(unittest.TestCase):
         }
         mock_api.side_effect = [
             (200, {"data": [{"id": "old-1", "title": "[L1-Pref] Coding Style"}], "total": 1}),
-            (200, {}),
             (200, {"data": {"id": "new-2"}}),
+            (200, {}),
         ]
         res = server.tool_upsert(
             {
@@ -131,6 +131,24 @@ class TestRPCAndTools(unittest.TestCase):
         self.assertEqual(res["action"], "updated")
         self.assertEqual(res["replaced_doc_id"], "old-1")
         self.assertEqual(res["doc_id"], "new-2")
+        methods = [c.args[1] for c in mock_api.call_args_list]
+        self.assertEqual(methods, ["GET", "POST", "DELETE"])
+
+    @mock.patch("server.api_request")
+    @mock.patch("server.load_config")
+    def test_upsert_keeps_old_doc_when_post_fails(self, mock_cfg, mock_api):
+        mock_cfg.return_value = {
+            "WEKNORA_BASE_URL": "http://127.0.0.1:8080",
+            "WEKNORA_API_KEY": "test",
+            "WEKNORA_KB_ID": "kb-1",
+        }
+        mock_api.side_effect = [
+            (200, {"data": [{"id": "old-1", "title": "[L1-Pref] Coding Style"}], "total": 1}),
+            (503, {"error": "down"}),
+        ]
+        res = server.tool_upsert({"type": "preference", "title": "Coding Style", "content": "x"})
+        self.assertIn("error", res)
+        self.assertNotIn("DELETE", [c.args[1] for c in mock_api.call_args_list])
 
 
 class TestHTTPTransport(unittest.TestCase):

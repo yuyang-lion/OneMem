@@ -331,7 +331,6 @@ def tool_upsert(args: dict) -> dict:
         dtitle = d.get("title") or ""
         if dtitle == full_title or (mtype == "profile" and dtitle.startswith("[L0-Profile]")):
             replaced_id = d.get("id")
-            api_request(cfg, "DELETE", f"/api/v1/knowledge/{replaced_id}")
             break
 
     body = f"""# {full_title}
@@ -350,12 +349,19 @@ def tool_upsert(args: dict) -> dict:
     if not (200 <= st < 300) or not isinstance(res, dict):
         return {"error": f"WeKnora upload failed ({st}): {str(res)[:300]}"}
 
-    return {
+    new_id = (res.get("data") or {}).get("id")
+    out = {
         "action": "updated" if replaced_id else "created",
-        "doc_id": (res.get("data") or {}).get("id"),
+        "doc_id": new_id,
         "replaced_doc_id": replaced_id,
         "title": full_title,
     }
+    # Write-then-delete: old doc is removed only after the new one is safely stored.
+    if replaced_id and replaced_id != new_id:
+        del_st, _ = api_request(cfg, "DELETE", f"/api/v1/knowledge/{replaced_id}")
+        if not (200 <= del_st < 300):
+            out["warning"] = f"new doc saved but old doc delete failed ({del_st}); duplicate may remain"
+    return out
 
 
 def tool_supersede(args: dict) -> dict:
@@ -379,8 +385,6 @@ def tool_supersede(args: dict) -> dict:
     if not reason:
         reason = DEFAULT_SUPERSEDE_REASONS.get(lang, DEFAULT_SUPERSEDE_REASONS["zh"])
 
-    del_st, _ = api_request(cfg, "DELETE", f"/api/v1/knowledge/{old_doc_id}")
-
     full_title = format_title(mtype, raw_title, lang=lang)
     today = datetime.date.today().isoformat()
     tags_str = "[" + ", ".join(str(t).strip() for t in tags) + "]" if isinstance(tags, list) else str(tags)
@@ -399,8 +403,10 @@ def tool_supersede(args: dict) -> dict:
         {"title": full_title, "content": body, "status": "publish"},
     )
     if not (200 <= st < 300) or not isinstance(res, dict):
-        return {"error": f"WeKnora upload failed ({st}): {str(res)[:300]}"}
+        return {"error": f"WeKnora upload failed ({st}): {str(res)[:300]}; old doc kept"}
 
+    # Write-then-delete: remove old doc only after the new one is stored.
+    del_st, _ = api_request(cfg, "DELETE", f"/api/v1/knowledge/{old_doc_id}")
     return {
         "action": "superseded",
         "deleted_old_doc_id": old_doc_id,

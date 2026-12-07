@@ -7,6 +7,8 @@
 
 **零外部依赖**（纯 Python 3.9+ 标准库）的跨多端 AI 长期记忆 MCP 服务。以云端 **WeKnora** 作为单一真相源（SSOT）与混合语义检索引擎，一套记忆无缝服务 **Antigravity / Claude Desktop / Cursor / OpenCode / WorkBuddy / Paseo (Codex & Claude Code) / Gemini / Muse AI / DeepSeek Harness (dsh) / ChatGPT（含 iOS / Web）** 等全部 AI 客户端。
 
+**注意注意**。需要自己有自己的weknora 服务器，或者公司提供给你weknora 服务器。
+
 ---
 
 ## 动态架构图与四大记忆流转场景

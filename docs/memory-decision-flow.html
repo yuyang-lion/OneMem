@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI 记忆文档判定与路由动态架构图 — Personal Long-Term Memory MCP</title>
+  <style>
+    :root {
+      --bg: #0b0e14;
+      --panel: #121722;
+      --panel-2: #171d2b;
+      --border: #263043;
+      --text: #e2e8f0;
+      --muted: #8b9bb4;
+      --primary: #3b82f6;
+      --success: #22c55e;
+      --warning: #f59e0b;
+      --error: #ef4444;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", Roboto, sans-serif;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 24px 16px;
+    }
+    .app {
+      width: 100%;
+      max-width: 1040px;
+      background: #0f131c;
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      overflow: hidden;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
+    }
+    .topbar {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
+      padding: 14px 20px; background: var(--panel); border-bottom: 1px solid var(--border);
+    }
+    .title { font-size: 15.5px; font-weight: 700; display: flex; align-items: center; gap: 10px; }
+    .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--primary); box-shadow: 0 0 10px var(--primary); }
+    .toolbar {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 14px 20px; background: #0d1119; border-bottom: 1px solid var(--border);
+    }
+    .tabs { display: flex; flex-wrap: wrap; gap: 8px; }
+    .btn {
+      background: var(--panel-2); color: var(--muted); border: 1px solid var(--border);
+      padding: 7px 13px; border-radius: 8px; font-size: 13px; cursor: pointer; transition: all 0.2s;
+    }
+    .btn:hover { color: var(--text); border-color: #3b4b68; }
+    .btn.active, .btn.primary { background: var(--primary); color: #fff; border-color: var(--primary); font-weight: 600; }
+    .stage { padding: 24px 20px; overflow-x: auto; }
+    svg.diagram { width: 100%; min-width: 820px; height: auto; display: block; }
+    .node-box { fill: #141a26; stroke: #2a364d; stroke-width: 1.5; rx: 10; transition: all 0.25s ease; }
+    .node-box.dim { opacity: 0.45; }
+    .node-box.act-primary { stroke: var(--primary); stroke-width: 2.5; opacity: 1; filter: drop-shadow(0 0 10px rgba(59,130,246,0.4)); }
+    .node-box.act-success { stroke: var(--success); stroke-width: 2.5; opacity: 1; filter: drop-shadow(0 0 10px rgba(34,197,94,0.4)); }
+    .node-box.act-warning { stroke: var(--warning); stroke-width: 2.5; opacity: 1; filter: drop-shadow(0 0 10px rgba(245,158,11,0.4)); }
+    .node-box.act-error { stroke: var(--error); stroke-width: 2.5; opacity: 1; filter: drop-shadow(0 0 10px rgba(239,68,68,0.45)); }
+    .edge { fill: none; stroke: #2c384e; stroke-width: 2; }
+    .edge.act-primary { stroke: var(--primary); stroke-width: 2.8; stroke-dasharray: 7 5; animation: dash 0.85s linear infinite; }
+    .edge.act-success { stroke: var(--success); stroke-width: 2.8; stroke-dasharray: 7 5; animation: dash 0.85s linear infinite; }
+    .edge.act-warning { stroke: var(--warning); stroke-width: 2.8; stroke-dasharray: 7 5; animation: dash 0.85s linear infinite; }
+    .edge.act-error { stroke: var(--error); stroke-width: 2.8; stroke-dasharray: 7 5; animation: dash 0.85s linear infinite; }
+    @keyframes dash { from { stroke-dashoffset: 24; } to { stroke-dashoffset: 0; } }
+    .footer-bar {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px;
+      padding: 16px 22px; background: var(--panel); border-top: 1px solid var(--border);
+    }
+    .step-info { flex: 1; min-width: 280px; }
+    .step-head { display: flex; align-items: center; gap: 10px; margin-bottom: 5px; }
+    .badge { background: var(--primary); color: #fff; font-size: 12px; font-weight: 700; padding: 2px 9px; border-radius: 6px; }
+    .step-title { font-size: 14px; font-weight: 600; color: #f8fafc; }
+    .step-desc { font-size: 13px; color: var(--muted); line-height: 1.5; }
+    .code-pill {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12.5px; color: #93c5fd; background: #0b101b;
+      border: 1px solid #26344d; padding: 9px 14px; border-radius: 8px; white-space: nowrap;
+    }
+    .sub-caption { margin-top: 14px; font-size: 12px; color: var(--muted); }
+    .sub-caption a { color: #38bdf8; text-decoration: none; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div class="topbar">
+      <div class="title"><span class="dot"></span><span>AI 记忆文档判定与路由动态架构图（Memory Decision &amp; Routing Flow）</span></div>
+      <div style="font-size:12px;color:#8b9bb4;">Personal Long-Term Memory MCP v2.0</div>
+    </div>
+    <div class="toolbar">
+      <div class="tabs" id="tabs"></div>
+      <div style="display:flex;gap:8px;">
+        <button class="btn" id="btnNext">下一步</button>
+        <button class="btn primary" id="btnPlay">▶ 演示</button>
+      </div>
+    </div>
+    <div class="stage">
+      <svg class="diagram" viewBox="0 0 880 250" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <marker id="arr-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="#475569"/></marker>
+          <marker id="arr-primary" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="#3b82f6"/></marker>
+          <marker id="arr-success" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="#22c55e"/></marker>
+          <marker id="arr-warning" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="#f59e0b"/></marker>
+          <marker id="arr-error" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="#ef4444"/></marker>
+        </defs>
+
+        <g id="n-input">
+          <rect class="node-box" x="10" y="24" width="142" height="92" />
+          <text x="22" y="50" fill="#f8fafc" font-size="13" font-weight="700">① 对话 / 产物输入</text>
+          <text id="inputSample1" x="22" y="72" fill="#94a3b8" font-size="12">用户表达或产出</text>
+          <text id="inputSample2" x="22" y="92" fill="#60a5fa" font-size="12" font-weight="600">触发意图识别</text>
+        </g>
+
+        <g id="n-secret">
+          <rect class="node-box" x="192" y="24" width="152" height="92" />
+          <text x="204" y="50" fill="#f8fafc" font-size="13" font-weight="700">② 敏感凭据门控</text>
+          <text x="204" y="72" fill="#94a3b8" font-size="12">正则扫描 sk-* / ghp_*</text>
+          <text x="204" y="92" fill="#94a3b8" font-size="12">私钥 / 密码 / Token</text>
+        </g>
+
+        <g id="n-value">
+          <rect class="node-box" x="384" y="24" width="166" height="92" />
+          <text x="396" y="50" fill="#f8fafc" font-size="13" font-weight="700">③ 长期价值与粒度判断</text>
+          <text x="396" y="72" fill="#94a3b8" font-size="12">跨会话复用？高信噪比？</text>
+          <text x="396" y="92" fill="#94a3b8" font-size="12">排除大文档与流水账</text>
+        </g>
+
+        <g id="n-route">
+          <rect class="node-box" x="590" y="24" width="136" height="92" />
+          <text x="602" y="50" fill="#f8fafc" font-size="13" font-weight="700">④ 分层与冲突路由</text>
+          <text x="602" y="72" fill="#94a3b8" font-size="12">L0–L4 自动前缀</text>
+          <text x="602" y="92" fill="#94a3b8" font-size="12">查重 / 淘汰旧版</text>
+        </g>
+
+        <g id="n-mem">
+          <rect class="node-box" x="762" y="24" width="108" height="92" />
+          <text x="774" y="50" fill="#4ade80" font-size="13" font-weight="700">WeKnora</text>
+          <text x="774" y="72" fill="#f8fafc" font-size="12" font-weight="600">mem 记忆库</text>
+          <text x="774" y="92" fill="#94a3b8" font-size="12">8 端秒级共享</text>
+        </g>
+
+        <g id="n-block">
+          <rect class="node-box" x="192" y="156" width="152" height="78" />
+          <text x="204" y="182" fill="#f87171" font-size="13" font-weight="700">🛑 拒绝写入</text>
+          <text x="204" y="203" fill="#94a3b8" font-size="12">返回 Refused 错误</text>
+          <text x="204" y="221" fill="#94a3b8" font-size="12">要求脱敏后重试</text>
+        </g>
+
+        <g id="n-repo">
+          <rect class="node-box" x="384" y="156" width="166" height="78" />
+          <text x="396" y="182" fill="#fbbf24" font-size="13" font-weight="700">📦 分流至项目仓库</text>
+          <text x="396" y="203" fill="#94a3b8" font-size="12">留在 GitHub / 文档库</text>
+          <text x="396" y="221" fill="#94a3b8" font-size="12">仅按需提炼 L3 摘要</text>
+        </g>
+
+        <g id="n-super">
+          <rect class="node-box" x="590" y="156" width="280" height="78" />
+          <text x="602" y="182" fill="#60a5fa" font-size="13" font-weight="700">🔄 冲突淘汰（memory_supersede）</text>
+          <text x="602" y="203" fill="#94a3b8" font-size="12">先 memory_list 定位旧 doc_id → DELETE</text>
+          <text x="602" y="221" fill="#94a3b8" font-size="12">写入带 Supersedes 演进说明的新版</text>
+        </g>
+
+        <path id="e-1-2" class="edge" d="M 152 70 L 188 70" marker-end="url(#arr-muted)" />
+        <path id="e-2-3" class="edge" d="M 344 70 L 380 70" marker-end="url(#arr-muted)" />
+        <text x="351" y="61" fill="#94a3b8" font-size="12">通过</text>
+        <path id="e-2-block" class="edge" d="M 268 116 L 268 152" marker-end="url(#arr-muted)" />
+        <text x="275" y="139" fill="#f87171" font-size="12">命中</text>
+        <path id="e-3-4" class="edge" d="M 550 70 L 586 70" marker-end="url(#arr-muted)" />
+        <text x="556" y="61" fill="#94a3b8" font-size="12">高价值</text>
+        <path id="e-3-repo" class="edge" d="M 467 116 L 467 152" marker-end="url(#arr-muted)" />
+        <text x="474" y="139" fill="#fbbf24" font-size="12">大文档</text>
+        <path id="e-4-mem" class="edge" d="M 726 70 L 758 70" marker-end="url(#arr-muted)" />
+        <path id="e-4-super" class="edge" d="M 658 116 L 658 152" marker-end="url(#arr-muted)" />
+        <path id="e-super-mem" class="edge" d="M 816 156 L 816 120" marker-end="url(#arr-muted)" />
+      </svg>
+    </div>
+    <div class="footer-bar">
+      <div class="step-info">
+        <div class="step-head">
+          <span class="badge" id="badge"></span>
+          <span class="step-title" id="stTitle"></span>
+        </div>
+        <div class="step-desc" id="stDesc"></div>
+      </div>
+      <div class="code-pill" id="stCode"></div>
+    </div>
+  </div>
+  <div class="sub-caption">
+    GitHub: <a href="https://github.com/yuyang-lion/Personal-Memory-MCP-App" target="_blank" rel="noopener">yuyang-lion/Personal-Memory-MCP-App</a>
+  </div>
+  <script>
+    const SCENARIOS = [
+      {
+        label: "1. 长期偏好 ✅", s1: "「以后 Python 用 uv」", s2: "长期偏好类",
+        steps: [
+          { title: "识别长期偏好并过安全门控", desc: "检测到明确的工具偏好，无 API Key / 密码等敏感信息，安全门控放行。", code: "has_secret() == false", nodes: ["n-input","n-secret"], edges: ["e-1-2"], theme: "primary" },
+          { title: "判定高信噪比长期记忆", desc: "跨项目可复用、体量精炼，通过价值判断并路由至 [L1-Pref] 层级查重。", code: "type='preference' -> [L1-Pref]", nodes: ["n-secret","n-value","n-route"], edges: ["e-2-3","e-3-4"], theme: "primary" },
+          { title: "删旧建新写入 WeKnora mem", desc: "调用 memory_upsert 写入知识库，全 8 端下次对话立即生效。", code: "memory_upsert(type='preference', ...)", nodes: ["n-route","n-mem"], edges: ["e-4-mem"], theme: "success" }
+        ]
+      },
+      {
+        label: "2. 整份 PRD/手册 🚫", s1: "5000 字 PRD / Word", s2: "大篇幅交付物",
+        steps: [
+          { title: "通过安全扫描进入价值评估", desc: "文档本身无敏感凭据，但属于完整需求/手册全文而非精炼记忆。", code: "size: 5000+ chars (full doc)", nodes: ["n-input","n-secret","n-value"], edges: ["e-1-2","e-2-3"], theme: "primary" },
+          { title: "拦截大文档，防止记忆污染", desc: "全文塞进 mem 会产生大量冗余切片稀释召回精度，因此留在 GitHub / 项目文档库。", code: "skip mem -> keep in GitHub repo", nodes: ["n-value","n-repo"], edges: ["e-3-repo"], theme: "warning" },
+          { title: "按需提炼 200 字 [L3-Project] 摘要", desc: "如需跨端记住项目定位与仓库地址，仅将浓缩卡片写入 mem，不存全文。", code: "optional: memory_upsert(type='project')", nodes: ["n-repo","n-route","n-mem"], edges: ["e-4-mem"], theme: "success" }
+        ]
+      },
+      {
+        label: "3. 推翻旧决策 🔄", s1: "「弃用双端同步改纯云端」", s2: "决策演进类",
+        steps: [
+          { title: "识别架构决策变更", desc: "新结论与历史记忆存在冲突，通过安全扫描与高价值判定。", code: "conflict detected with old ADR", nodes: ["n-input","n-secret","n-value"], edges: ["e-1-2","e-2-3"], theme: "primary" },
+          { title: "路由至冲突淘汰分支", desc: "先调 memory_list 查出过时旧 doc_id，准备执行彻底淘汰。", code: "memory_list(prefix='[L2-ADR]')", nodes: ["n-value","n-route","n-super"], edges: ["e-3-4","e-4-super"], theme: "primary" },
+          { title: "删除旧文档并写入演进新版", desc: "调用 memory_supersede 删除旧切片并发布带 Supersedes 说明的新决策。", code: "memory_supersede(old_doc_id, ...)", nodes: ["n-super","n-mem"], edges: ["e-super-mem"], theme: "success" }
+        ]
+      },
+      {
+        label: "4. 含敏感凭据 🛑", s1: "「API Key: sk-xxxx」", s2: "包含明文密钥",
+        steps: [
+          { title: "进入写前安全门控扫描", desc: "服务端强制用 SECRET_PATTERNS 正则检查标题与正文。", code: "re.search(r'sk-[A-Za-z0-9_-]{16,}')", nodes: ["n-input","n-secret"], edges: ["e-1-2"], theme: "warning" },
+          { title: "硬拦截拒绝写入 WeKnora", desc: "命中密钥特征立即阻断并返回 Refused 错误，零风险泄露至云端。", code: "Refused: potential secret detected", nodes: ["n-secret","n-block"], edges: ["e-2-block"], theme: "error" }
+        ]
+      }
+    ];
+    const ALL_NODES = ["n-input","n-secret","n-value","n-route","n-mem","n-block","n-repo","n-super"];
+    const ALL_EDGES = ["e-1-2","e-2-3","e-2-block","e-3-4","e-3-repo","e-4-mem","e-4-super","e-super-mem"];
+    let scIdx = 0, stIdx = 0, timer = null;
+    const tabsEl = document.getElementById("tabs"), btnNext = document.getElementById("btnNext"), btnPlay = document.getElementById("btnPlay");
+
+    function render() {
+      const sc = SCENARIOS[scIdx], st = sc.steps[stIdx];
+      tabsEl.innerHTML = "";
+      SCENARIOS.forEach((s, i) => {
+        const b = document.createElement("button");
+        b.className = "btn" + (i === scIdx ? " active" : "");
+        b.textContent = s.label;
+        b.onclick = () => { stop(); scIdx = i; stIdx = 0; render(); };
+        tabsEl.appendChild(b);
+      });
+      document.getElementById("inputSample1").textContent = sc.s1;
+      document.getElementById("inputSample2").textContent = sc.s2;
+      ALL_NODES.forEach(id => { document.getElementById(id).querySelector(".node-box").className.baseVal = "node-box dim"; });
+      ALL_EDGES.forEach(id => {
+        const p = document.getElementById(id);
+        p.className.baseVal = "edge";
+        p.setAttribute("marker-end", "url(#arr-muted)");
+      });
+      const cls = "act-" + st.theme, arr = "url(#arr-" + st.theme + ")";
+      st.nodes.forEach(id => { document.getElementById(id).querySelector(".node-box").className.baseVal = "node-box " + cls; });
+      st.edges.forEach(id => { const p = document.getElementById(id); p.className.baseVal = "edge " + cls; p.setAttribute("marker-end", arr); });
+      document.getElementById("badge").textContent = `步骤 ${stIdx + 1}/${sc.steps.length}`;
+      document.getElementById("stTitle").textContent = st.title;
+      document.getElementById("stDesc").textContent = st.desc;
+      document.getElementById("stCode").textContent = st.code;
+    }
+    function next() { if (stIdx + 1 < SCENARIOS[scIdx].steps.length) stIdx++; else { scIdx = (scIdx + 1) % SCENARIOS.length; stIdx = 0; } render(); }
+    function stop() { if (timer) { clearInterval(timer); timer = null; } btnPlay.textContent = "▶ 演示"; }
+    btnNext.onclick = () => { stop(); next(); };
+    btnPlay.onclick = () => { if (timer) stop(); else { btnPlay.textContent = "⏸ 暂停"; timer = setInterval(next, 2400); } };
+    render();
+  </script>
+</body>
+</html>

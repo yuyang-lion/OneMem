@@ -32,6 +32,15 @@
 | **3. 冲突淘汰** | 偏好变更或旧技术选型被推翻 | `memory_list` 定位旧 `doc_id` → `DELETE` 彻底清除旧切片 → 写入带 `Supersedes` 演进说明的新版 | `memory_supersede(old_doc_id, ...)` |
 | **4. Mac 关机手机用** | Mac 关机或外出使用 iOS / ChatGPT Web | 手机端 `HTTPS + Bearer Token` → Tailscale Funnel / Caddy（Let's Encrypt 443）→ 云端 `:3789` → 同机 WeKnora `127.0.0.1:8080` | `POST /memory-mcp`（恒定时间鉴权） |
 
+### AI 记忆文档判定与路由动态架构图（什么存、什么不存）
+
+![AI 记忆文档判定与路由动态架构图](./docs/assets/memory-decision-flow.svg)
+
+> **交互式判定演示**：打开 [docs/memory-decision-flow.html](./docs/memory-decision-flow.html) 可点击「长期偏好」「整份 PRD/手册」「推翻旧决策」「含敏感凭据」4 类场景，直观查看三道判定门控：
+> 1. **敏感凭据硬拦截**：命中 `sk-*` / `ghp_*` / `AIza*` / `AKIA*` / 私钥 / 明文密码直接 `Refused`；
+> 2. **长期价值与信噪比评估**：整份 PRD / 手册 / 源码 / 流水账留在 GitHub（防记忆污染），仅按需提炼 `[L3-Project]` 摘要进 `mem`；
+> 3. **L0–L4 分层与冲突路由**：新增/更新走 `memory_upsert`，推翻旧决策先 `memory_list` 查旧 ID 再 `memory_supersede` 删旧建新。
+
 ---
 
 ## 核心特性
@@ -166,7 +175,7 @@ make backup     # 单向只读导出全部记忆为本地 Markdown
 ## 项目文档
 
 - **产品使用手册（User Manual）**：[Markdown 版](./docs/USER_MANUAL.md) ｜ [Word 版 (.docx)](./docs/Personal-Memory-MCP-User-Manual.docx)
-- **动态交互式架构图**：[docs/memory-flow-interactive.html](./docs/memory-flow-interactive.html) ｜ [高清 SVG 图](./docs/assets/architecture-flow.svg)
+- **动态交互式架构图**：[记忆流转 4 场景](./docs/memory-flow-interactive.html) ｜ [AI 记忆判定与路由](./docs/memory-decision-flow.html) ｜ [高清 SVG 图](./docs/assets/architecture-flow.svg)
 - **产品需求文档（PRD）**：[Markdown 版](./docs/PRD.md) ｜ [Word 版 (.docx)](./docs/Personal-Memory-MCP-PRD.docx)
 - **技术规格说明书（SPEC）**：[Markdown 版](./docs/SPEC.md) ｜ [Word 版 (.docx)](./docs/Personal-Memory-MCP-SPEC.docx)
 

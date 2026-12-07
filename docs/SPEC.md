@@ -49,6 +49,18 @@ flowchart TB
 <Markdown 正文内容>
 ```
 
+### 2.3 记忆文档判定与三道门控路由管道
+
+![AI 记忆文档判定与路由动态架构图](./assets/memory-decision-flow.svg)
+
+> 交互式动态演示：[docs/memory-decision-flow.html](./memory-decision-flow.html)
+
+| 门控阶段 | 判定逻辑 | 放行动作 | 拦截 / 分流动作 |
+| :--- | :--- | :--- | :--- |
+| **Gate 1：写前安全门控** | `has_secret()` 正则扫描标题与正文（`sk-*`/`ghp_*`/`AIza*`/`AKIA*`/私钥/明文密码） | 进入 Gate 2 | 立即阻断，返回 `Refused` 错误 |
+| **Gate 2：长期价值与信噪比判断** | 评估是否具备跨会话复用价值且粒度精炼（排除整份大文档与一次性流水账） | 进入 Gate 3 | 分流至 GitHub / 项目文档库；仅按需提炼 `[L3-Project]` 摘要 |
+| **Gate 3：分层前缀与冲突路由** | 规范化 `L0–L4` 前缀并检测同名或语义冲突 | 同名/新增走 `memory_upsert` 写入 WeKnora `mem` | 推翻旧结论时先 `memory_list` 定位旧 `doc_id`，再走 `memory_supersede` 删旧建新 |
+
 ---
 
 ## 3. MCP 协议规范（JSON-RPC 2.0）

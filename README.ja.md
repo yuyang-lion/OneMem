@@ -30,6 +30,12 @@
 | **3. 競合の淘汰** | 好みの変更や過去方針の撤回 | `memory_list` で旧 `doc_id` を特定 → `DELETE` で旧版とベクトルを削除 → `Supersedes` 理由付きで新版を保存 | `memory_supersede(old_doc_id, ...)` |
 | **4. Mac 停止時もスマホ利用** | Mac 電源オフ時に iPhone / ChatGPT Web から利用 | `HTTPS + Bearer Token` → Tailscale Funnel / Caddy（Let's Encrypt 443）→ クラウド `:3789` → WeKnora `127.0.0.1:8080` | `POST /memory-mcp`（定数時間認証） |
 
+### AI 記憶ドキュメント判定・ルーティング構成図
+
+![AI 記憶ドキュメント判定・ルーティング構成図](./docs/assets/memory-decision-flow.svg)
+
+> **インタラクティブ判定デモ**: [docs/memory-decision-flow.html](./docs/memory-decision-flow.html) で3段階ゲート（**① 秘密情報遮断** → **② 長期価値・大容量ドキュメント分離** → **③ L0–L4 階層＆競合置換ルーティング**）を確認できます。
+
 ---
 
 ## 主な特徴

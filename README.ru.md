@@ -30,6 +30,12 @@
 | **3. Вытеснение конфликтов** | Смена предпочтений или пересмотр решения | Поиск старого `doc_id` через `memory_list` → `DELETE` старого документа → публикация новой версии с `Supersedes` | `memory_supersede(old_doc_id, ...)` |
 | **4. Мобильный доступ 24/7** | Mac выключен; работа с iOS / ChatGPT Web | `HTTPS + Bearer Token` → Tailscale Funnel / Caddy (Let's Encrypt 443) → Облако `:3789` → WeKnora `127.0.0.1:8080` | `POST /memory-mcp` (constant-time auth) |
 
+### Динамическая схема принятия решений и маршрутизации памяти AI
+
+![Схема принятия решений и маршрутизации памяти AI](./docs/assets/memory-decision-flow.svg)
+
+> **Интерактивная демонстрация**: откройте [docs/memory-decision-flow.html](./docs/memory-decision-flow.html), чтобы увидеть 3 уровня фильтрации: **① Блокировка секретов** → **② Оценка долгосрочной ценности** (крупные PRD/мануалы остаются в GitHub; в `mem` попадают только краткие сводки `[L3-Project]`) → **③ Маршрутизация L0–L4** (`memory_upsert` / `memory_supersede`).
+
 ---
 
 ## Ключевые возможности

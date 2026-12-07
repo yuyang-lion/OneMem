@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 315" width="920" height="315">
+  <defs>
+    <marker id="arr-b" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="#3b82f6"/></marker>
+    <marker id="arr-g" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="#22c55e"/></marker>
+    <marker id="arr-y" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="#f59e0b"/></marker>
+    <marker id="arr-r" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="#ef4444"/></marker>
+    <style>.t { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif; }</style>
+  </defs>
+
+  <rect width="920" height="315" rx="14" fill="#0d1119" stroke="#263043" stroke-width="1.5"/>
+
+  <!-- Top Header -->
+  <rect x="20" y="14" width="880" height="36" rx="8" fill="#121722" stroke="#222c3e"/>
+  <text x="34" y="37" fill="#f8fafc" font-size="13.5" font-weight="700" class="t">AI 记忆文档判定与路由架构（三道门控：安全拦截 → 长期价值分流 → L0–L4 分层路由）</text>
+  <text x="886" y="37" text-anchor="end" fill="#60a5fa" font-size="12" class="t">Memory Decision Flow</text>
+
+  <!-- Main Row Nodes -->
+  <rect x="22" y="70" width="144" height="92" rx="10" fill="#141b28" stroke="#3b82f6" stroke-width="2"/>
+  <text x="34" y="96" fill="#f8fafc" font-size="13" font-weight="700" class="t">① 对话 / 产物输入</text>
+  <text x="34" y="118" fill="#94a3b8" font-size="12" class="t">偏好 / 决策 / SOP</text>
+  <text x="34" y="138" fill="#60a5fa" font-size="12" font-weight="600" class="t">或 PRD / 密钥</text>
+
+  <rect x="206" y="70" width="154" height="92" rx="10" fill="#141b28" stroke="#3b82f6" stroke-width="1.8"/>
+  <text x="218" y="96" fill="#f8fafc" font-size="13" font-weight="700" class="t">② 敏感凭据门控</text>
+  <text x="218" y="118" fill="#94a3b8" font-size="12" class="t">扫描 sk-* / ghp_*</text>
+  <text x="218" y="138" fill="#94a3b8" font-size="12" class="t">私钥 / 密码 / Token</text>
+
+  <rect x="400" y="70" width="168" height="92" rx="10" fill="#141b28" stroke="#3b82f6" stroke-width="1.8"/>
+  <text x="412" y="96" fill="#f8fafc" font-size="13" font-weight="700" class="t">③ 长期价值与粒度判断</text>
+  <text x="412" y="118" fill="#94a3b8" font-size="12" class="t">跨会话复用？高信噪比？</text>
+  <text x="412" y="138" fill="#94a3b8" font-size="12" class="t">排除大文档与流水账</text>
+
+  <rect x="608" y="70" width="138" height="92" rx="10" fill="#141b28" stroke="#3b82f6" stroke-width="1.8"/>
+  <text x="620" y="96" fill="#f8fafc" font-size="13" font-weight="700" class="t">④ 分层与冲突路由</text>
+  <text x="620" y="118" fill="#94a3b8" font-size="12" class="t">L0–L4 自动前缀</text>
+  <text x="620" y="138" fill="#94a3b8" font-size="12" class="t">查重 / 淘汰旧版</text>
+
+  <rect x="786" y="70" width="112" height="92" rx="10" fill="#141b28" stroke="#22c55e" stroke-width="2.2"/>
+  <text x="798" y="96" fill="#4ade80" font-size="13.5" font-weight="700" class="t">WeKnora</text>
+  <text x="798" y="118" fill="#f8fafc" font-size="12" font-weight="600" class="t">mem 记忆库</text>
+  <text x="798" y="138" fill="#94a3b8" font-size="12" class="t">8 端秒级共享</text>
+
+  <!-- Branch Row Nodes -->
+  <rect x="206" y="206" width="154" height="82" rx="10" fill="#1a1419" stroke="#ef4444" stroke-width="1.8"/>
+  <text x="218" y="232" fill="#f87171" font-size="13" font-weight="700" class="t">🛑 拒绝写入</text>
+  <text x="218" y="253" fill="#94a3b8" font-size="12" class="t">返回 Refused 错误</text>
+  <text x="218" y="272" fill="#94a3b8" font-size="12" class="t">要求脱敏后重试</text>
+
+  <rect x="400" y="206" width="168" height="82" rx="10" fill="#1b1812" stroke="#f59e0b" stroke-width="1.8"/>
+  <text x="412" y="232" fill="#fbbf24" font-size="13" font-weight="700" class="t">📦 分流至项目仓库</text>
+  <text x="412" y="253" fill="#94a3b8" font-size="12" class="t">整份 PRD/手册留 GitHub</text>
+  <text x="412" y="272" fill="#94a3b8" font-size="12" class="t">仅按需提炼 L3 摘要</text>
+
+  <rect x="608" y="206" width="290" height="82" rx="10" fill="#121a28" stroke="#3b82f6" stroke-width="1.8"/>
+  <text x="620" y="232" fill="#60a5fa" font-size="13" font-weight="700" class="t">🔄 冲突淘汰（memory_supersede）</text>
+  <text x="620" y="253" fill="#94a3b8" font-size="12" class="t">先 memory_list 定位旧 doc_id → DELETE</text>
+  <text x="620" y="272" fill="#94a3b8" font-size="12" class="t">写入带 Supersedes 演进说明的新版</text>
+
+  <!-- Arrows -->
+  <path d="M 166 116 L 200 116" fill="none" stroke="#3b82f6" stroke-width="2.2" marker-end="url(#arr-b)"/>
+  <path d="M 360 116 L 394 116" fill="none" stroke="#3b82f6" stroke-width="2.2" marker-end="url(#arr-b)"/>
+  <text x="366" y="106" fill="#94a3b8" font-size="11.5" class="t">通过</text>
+  <path d="M 283 162 L 283 200" fill="none" stroke="#ef4444" stroke-width="2" stroke-dasharray="5 4" marker-end="url(#arr-r)"/>
+  <text x="290" y="186" fill="#f87171" font-size="11.5" class="t">命中密钥</text>
+
+  <path d="M 568 116 L 602 116" fill="none" stroke="#3b82f6" stroke-width="2.2" marker-end="url(#arr-b)"/>
+  <text x="571" y="106" fill="#94a3b8" font-size="11.5" class="t">高价值</text>
+  <path d="M 484 162 L 484 200" fill="none" stroke="#f59e0b" stroke-width="2" stroke-dasharray="5 4" marker-end="url(#arr-y)"/>
+  <text x="491" y="186" fill="#fbbf24" font-size="11.5" class="t">大文档/流水账</text>
+
+  <path d="M 746 116 L 780 116" fill="none" stroke="#22c55e" stroke-width="2.4" marker-end="url(#arr-g)"/>
+  <text x="748" y="106" fill="#4ade80" font-size="11" class="t">upsert</text>
+  <path d="M 676 162 L 676 200" fill="none" stroke="#3b82f6" stroke-width="2" stroke-dasharray="5 4" marker-end="url(#arr-b)"/>
+  <text x="683" y="186" fill="#60a5fa" font-size="11.5" class="t">推翻旧决策</text>
+  <path d="M 842 206 L 842 168" fill="none" stroke="#22c55e" stroke-width="2.2" marker-end="url(#arr-g)"/>
+</svg>

@@ -30,6 +30,12 @@ A **zero-dependency** (pure Python 3.9+ standard library) cross-client AI long-t
 | **3. Conflict Supersede** | Preference change or outdated tech decision | Locate old `doc_id` via `memory_list` → `DELETE` obsolete doc & vectors → publish replacement with `Supersedes` note | `memory_supersede(old_doc_id, ...)` |
 | **4. Mobile 24/7 Access** | Mac powered off; using iPhone / ChatGPT Web | Remote client `HTTPS + Bearer Token` → Tailscale Funnel / Caddy (Let's Encrypt 443) → Cloud `:3789` → Local WeKnora `127.0.0.1:8080` | `POST /memory-mcp` (constant-time auth) |
 
+### AI Memory Decision & Routing Flow (What Gets Stored vs. Filtered)
+
+![AI Memory Decision & Routing Flow](./docs/assets/memory-decision-flow.svg)
+
+> **Interactive Decision Demo**: Open [docs/memory-decision-flow.html](./docs/memory-decision-flow.html) to inspect the 3-gate pipeline: **① Secret Gate** (`Refused` on keys/passwords) → **② Long-Term Value & Noise Filter** (full PRDs/manuals stay in GitHub; only concise `[L3-Project]` summaries enter `mem`) → **③ L0–L4 Tier & Conflict Routing** (`memory_upsert` vs. `memory_supersede`).
+
 ---
 
 ## Key Features

@@ -44,6 +44,21 @@
 - **触发**：Mac 关机或外出时，用户在 iPhone / Web 端使用 ChatGPT 或其他支持 Remote MCP 的客户端。
 - **行为**：客户端通过公网 HTTPS（正式 Let's Encrypt 证书 + Bearer Token 鉴权）直连云端 Memory MCP，内网回环读写同机 WeKnora。
 
+### 场景 5：AI 记忆文档判定与三道门控路由（防污染与防泄密）
+
+![AI 记忆文档判定与路由动态架构图](./assets/memory-decision-flow.svg)
+
+> 交互式动态演示：[docs/memory-decision-flow.html](./memory-decision-flow.html)
+
+为保证 `mem` 长期保持高信噪比且零敏感信息泄露，AI 在归档前严格遵循三道判定门控：
+
+| 判定场景 | 判定结果 | 执行路径 |
+| :--- | :--- | :--- |
+| **长期偏好 / 决策 / 排障 SOP / 口头“记住”** | 通过三道门控 | 自动分配 `L0–L4` 前缀，调用 `memory_upsert` 删旧建新写入 WeKnora `mem` |
+| **整份 PRD / SPEC / 手册 / 源码 / 一次性流水账** | 门控②分流（防记忆污染） | 留在 GitHub 仓库或独立项目文档库，仅按需提炼精炼 `[L3-Project]` 摘要写入 `mem` |
+| **推翻旧偏好或旧技术选型** | 门控③冲突淘汰 | 先 `memory_list` 查出旧 `doc_id`，再调用 `memory_supersede` 删除旧切片并写入新版 |
+| **包含 `sk-*` / `ghp_*` / 私钥 / 明文密码** | 门控①硬拦截 | 服务端正则直接返回 `Refused` 拒绝写入，要求脱敏后重试 |
+
 ---
 
 ## 4. 功能需求清单

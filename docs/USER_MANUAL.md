@@ -64,6 +64,16 @@
 | **步骤 2/3** | HTTPS 证书终结 + Token 鉴权 | Tailscale Funnel（443）或 Caddy 自动签发 Let's Encrypt 正式证书并反代至本机 `:3789`；MCP 网关执行 `hmac.compare_digest` 恒定时间校验，非法请求直接返回 `HTTP 401`。 | `TLS 443 -> 127.0.0.1:3789 (401 on invalid)` |
 | **步骤 3/3** | 云端同机内网读写 WeKnora | Docker / systemd 常驻的 Memory MCP 直接通过 `127.0.0.1:8080` 内网读写同机 WeKnora（`<2ms`），手机端写入的记忆回到电脑端立即生效。 | `127.0.0.1:8080 -> 200 OK JSON-RPC 2.0` |
 
+### 2.3 AI 记忆文档判定与路由动态架构图（什么存、什么不存）
+
+![AI 记忆文档判定与路由动态架构图](./assets/memory-decision-flow.svg)
+
+> **交互式动态判定演示**：在浏览器打开 [docs/memory-decision-flow.html](./memory-decision-flow.html)，可点击「长期偏好」「整份 PRD/手册」「推翻旧决策」「含敏感凭据」4 个真实场景逐步演示 AI 的三道判定门控：
+
+1. **① 敏感凭据门控（硬拦截）**：命中 `sk-*`、`ghp_*`、`AIza*`、`AKIA*`、私钥或明文密码时，服务端直接返回 `Refused`，零风险泄露至云端。
+2. **② 长期价值与信噪比判断（防记忆污染）**：整份 PRD / SPEC / 使用手册 / 源码 / 一次性流水账不整篇写入 `mem`（留在 GitHub 仓库或独立项目库），仅在需要跨端记忆时提炼 200 字左右 `[L3-Project]` 浓缩卡片。
+3. **③ L0–L4 分层与冲突路由**：新增或更新走 `memory_upsert`（自动前缀 + 同名删旧建新）；推翻历史决策走 `memory_list` → `memory_supersede`（删除旧 `doc_id` 并写入带演进说明的新版）。
+
 ---
 
 ## 3. 五层记忆模型说明

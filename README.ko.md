@@ -30,6 +30,12 @@
 | **3. 충돌 폐기** | 선호 변경 또는 기존 기술 결정 철회 | `memory_list`로 구 `doc_id` 조회 → `DELETE`로 구 문서·벡터 삭제 → `Supersedes` 사유 포함 신버전 저장 | `memory_supersede(old_doc_id, ...)` |
 | **4. Mac 꺼져도 모바일 사용** | Mac 전원 꺼짐 / 외출 중 iOS·ChatGPT 사용 | 원격 `HTTPS + Bearer Token` → Tailscale Funnel / Caddy(Let's Encrypt 443) → 클라우드 `:3789` → WeKnora `127.0.0.1:8080` | `POST /memory-mcp` (상수 시간 인증) |
 
+### AI 기억 문서 판별 및 라우팅 동적 아키텍처
+
+![AI 기억 문서 판별 및 라우팅 아키텍처](./docs/assets/memory-decision-flow.svg)
+
+> **인터랙티브 판별 데모**: [docs/memory-decision-flow.html](./docs/memory-decision-flow.html)에서 3단계 게이트(**① 민감 정보 차단** → **② 장기 가치·대용량 문서 분리** → **③ L0–L4 계층 및 충돌 폐기 라우팅**)를 단계별로 확인할 수 있습니다.
+
 ---
 
 ## 주요 기능

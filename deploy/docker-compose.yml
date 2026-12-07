@@ -1,0 +1,3 @@
+# Compatibility wrapper: prefer root-level `docker compose up -d`
+include:
+  - ../docker-compose.yml

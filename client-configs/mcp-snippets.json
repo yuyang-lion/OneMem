@@ -1,0 +1,33 @@
+{
+  "local_stdio_antigravity_claude_cursor_gemini_muse_dsh": {
+    "mcpServers": {
+      "personal-memory": {
+        "command": "python3",
+        "args": ["/path/to/personal-memory-mcp/src/server.py"]
+      }
+    }
+  },
+  "local_stdio_pip_installed": {
+    "mcpServers": {
+      "personal-memory": {
+        "command": "personal-memory-mcp",
+        "args": []
+      }
+    }
+  },
+  "local_stdio_opencode": {
+    "mcp": {
+      "personal-memory": {
+        "type": "local",
+        "command": ["python3", "/path/to/personal-memory-mcp/src/server.py"],
+        "enabled": true
+      }
+    }
+  },
+  "remote_http_chatgpt_and_mobile": {
+    "url": "https://<your-domain-or-tailscale-host>/memory-mcp",
+    "headers": {
+      "Authorization": "Bearer <YOUR_MEMORY_MCP_TOKEN>"
+    }
+  }
+}

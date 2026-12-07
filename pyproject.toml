@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "personal-memory-mcp"
+version = "2.0.0"
+description = "Zero-dependency cross-client AI long-term memory MCP server backed by WeKnora"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.9"
+keywords = ["mcp", "model-context-protocol", "memory", "weknora", "ai", "llm"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+]
+dependencies = []
+
+[project.scripts]
+personal-memory-mcp = "server:main"
+personal-memory-backup = "backup_to_markdown:main"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+py-modules = ["server", "backup_to_markdown"]

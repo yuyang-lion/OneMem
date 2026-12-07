@@ -1,0 +1,586 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Memory Flow Interactive — Personal Long-Term Memory MCP</title>
+  <style>
+    :root {
+      --bg: #0b0e14;
+      --panel: #121722;
+      --panel-2: #171d2b;
+      --border: #263043;
+      --text: #e2e8f0;
+      --muted: #8b9bb4;
+      --blue: #3b82f6;
+      --blue-glow: rgba(59, 130, 246, 0.35);
+      --green: #22c55e;
+      --amber: #f59e0b;
+      --purple: #a855f7;
+      --pink: #ec4899;
+      --cyan: #38bdf8;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", Roboto, sans-serif;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 24px 16px;
+    }
+    .app {
+      width: 100%;
+      max-width: 1120px;
+      background: #0f131c;
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      overflow: hidden;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
+    }
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 16px 20px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+    }
+    .title {
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: 0.2px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .title .dot {
+      width: 10px; height: 10px; border-radius: 50%;
+      background: var(--blue);
+      box-shadow: 0 0 10px var(--blue);
+    }
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 20px;
+      border-bottom: 1px solid var(--border);
+      background: #0d1119;
+    }
+    .tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .tab-btn {
+      background: var(--panel-2);
+      color: var(--muted);
+      border: 1px solid var(--border);
+      padding: 7px 14px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.2s ease;
+    }
+    .tab-btn:hover { color: var(--text); border-color: #3b4b68; }
+    .tab-btn.active {
+      background: var(--blue);
+      color: #fff;
+      border-color: var(--blue);
+      box-shadow: 0 0 16px var(--blue-glow);
+    }
+    .controls { display: flex; gap: 8px; }
+    .ctrl-btn {
+      background: var(--panel-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 7px 14px;
+      border-radius: 8px;
+      font-size: 13px;
+      cursor: pointer;
+      transition: all 0.2s ease;
+    }
+    .ctrl-btn:hover { border-color: var(--blue); }
+    .ctrl-btn.primary {
+      background: var(--blue);
+      border-color: var(--blue);
+      color: #fff;
+      font-weight: 600;
+    }
+    .stage {
+      position: relative;
+      padding: 28px 24px;
+      overflow-x: auto;
+    }
+    svg.diagram {
+      width: 100%;
+      min-width: 900px;
+      height: auto;
+      display: block;
+    }
+    .node-box {
+      fill: #141a26;
+      stroke: #2a364d;
+      stroke-width: 1.5;
+      rx: 12;
+      transition: all 0.35s ease;
+    }
+    .node-box.active {
+      stroke: #3b82f6;
+      stroke-width: 2.5;
+      filter: drop-shadow(0 0 12px rgba(59, 130, 246, 0.45));
+    }
+    .node-box.active-green {
+      stroke: #22c55e;
+      stroke-width: 2.5;
+      filter: drop-shadow(0 0 12px rgba(34, 197, 94, 0.45));
+    }
+    .node-box.active-amber {
+      stroke: #f59e0b;
+      stroke-width: 2.5;
+      filter: drop-shadow(0 0 12px rgba(245, 158, 11, 0.45));
+    }
+    .cloud-box {
+      fill: rgba(20, 26, 38, 0.35);
+      stroke: #2d3a52;
+      stroke-width: 1.5;
+      stroke-dasharray: 6 6;
+      rx: 14;
+    }
+    .edge {
+      fill: none;
+      stroke: #2c384e;
+      stroke-width: 2;
+      transition: stroke 0.3s ease;
+    }
+    .edge.active {
+      stroke: #3b82f6;
+      stroke-width: 3;
+      stroke-dasharray: 8 6;
+      animation: flow 0.9s linear infinite;
+    }
+    .edge.active-green {
+      stroke: #22c55e;
+      stroke-width: 3;
+      stroke-dasharray: 8 6;
+      animation: flow 0.9s linear infinite;
+    }
+    .edge.active-amber {
+      stroke: #f59e0b;
+      stroke-width: 3;
+      stroke-dasharray: 8 6;
+      animation: flow 0.9s linear infinite;
+    }
+    .edge.reverse {
+      animation: flow-rev 0.9s linear infinite;
+    }
+    @keyframes flow {
+      from { stroke-dashoffset: 28; }
+      to { stroke-dashoffset: 0; }
+    }
+    @keyframes flow-rev {
+      from { stroke-dashoffset: 0; }
+      to { stroke-dashoffset: 28; }
+    }
+    .footer-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 16px 22px;
+      background: var(--panel);
+      border-top: 1px solid var(--border);
+    }
+    .step-info { flex: 1; min-width: 280px; }
+    .step-head {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 6px;
+    }
+    .step-badge {
+      background: var(--blue);
+      color: #fff;
+      font-size: 12px;
+      font-weight: 700;
+      padding: 2px 9px;
+      border-radius: 6px;
+    }
+    .step-title { font-size: 14px; font-weight: 600; color: #f8fafc; }
+    .step-desc { font-size: 13px; color: var(--muted); line-height: 1.55; }
+    .code-pill {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12.5px;
+      color: #93c5fd;
+      background: #0b101b;
+      border: 1px solid #26344d;
+      padding: 10px 14px;
+      border-radius: 8px;
+      white-space: nowrap;
+    }
+    .sub-caption {
+      margin-top: 14px;
+      font-size: 12px;
+      color: var(--muted);
+      text-align: center;
+    }
+    .sub-caption a { color: var(--cyan); text-decoration: none; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div class="topbar">
+      <div class="title">
+        <span class="dot"></span>
+        <span>Memory Flow Interactive — 跨多端 AI 长期记忆系统动态架构图</span>
+      </div>
+      <div style="font-size:12px;color:#8b9bb4;">Personal Long-Term Memory MCP v2.0 (Pure WeKnora)</div>
+    </div>
+
+    <div class="toolbar">
+      <div class="tabs" id="tabs"></div>
+      <div class="controls">
+        <button class="ctrl-btn" id="btnNext">下一步</button>
+        <button class="ctrl-btn primary" id="btnPlay">▶ 演示</button>
+      </div>
+    </div>
+
+    <div class="stage">
+      <svg class="diagram" viewBox="0 0 1040 370" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <marker id="arrow-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569" />
+          </marker>
+          <marker id="arrow-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#3b82f6" />
+          </marker>
+          <marker id="arrow-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#22c55e" />
+          </marker>
+          <marker id="arrow-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#f59e0b" />
+          </marker>
+        </defs>
+
+        <!-- Cloud Server Boundary -->
+        <rect class="cloud-box" x="300" y="16" width="722" height="338" />
+        <text x="320" y="42" fill="#94a3b8" font-size="13" font-weight="600">云服务器 (Linux · Docker / systemd) · 7×24 小时在线</text>
+
+        <!-- Node 1: Local Clients -->
+        <g id="node-local">
+          <rect class="node-box" x="18" y="64" width="236" height="122" />
+          <text x="36" y="94" fill="#f8fafc" font-size="16" font-weight="700">本地 7 端 (macOS / Linux)</text>
+          <text x="36" y="120" fill="#94a3b8" font-size="12.5">Antigravity · OpenCode · Cursor</text>
+          <text x="36" y="142" fill="#94a3b8" font-size="12.5">WorkBuddy · Paseo · Claude</text>
+          <text x="36" y="164" fill="#94a3b8" font-size="12.5">Gemini · Muse · dsh</text>
+        </g>
+
+        <!-- Node 2: Mobile / ChatGPT -->
+        <g id="node-mobile">
+          <rect class="node-box" x="18" y="216" width="236" height="114" />
+          <text x="36" y="248" fill="#f8fafc" font-size="16" font-weight="700">手机 / ChatGPT 端</text>
+          <text x="36" y="274" fill="#94a3b8" font-size="12.5">iOS / Web / 任意远程设备</text>
+          <text x="36" y="302" fill="#60a5fa" font-size="12.5" font-weight="600">HTTPS + Bearer Token</text>
+        </g>
+
+        <!-- Node 3: Tailscale Funnel / Caddy -->
+        <g id="node-gateway">
+          <rect class="node-box" x="322" y="216" width="204" height="114" />
+          <text x="340" y="248" fill="#f8fafc" font-size="15.5" font-weight="700">Tailscale Funnel / Caddy</text>
+          <text x="340" y="274" fill="#94a3b8" font-size="12.5">&lt;your-host&gt;.ts.net</text>
+          <text x="340" y="302" fill="#4ade80" font-size="12.5" font-weight="600">Let's Encrypt 443 HTTPS</text>
+        </g>
+
+        <!-- Node 4: Memory MCP v2.0 -->
+        <g id="node-mcp">
+          <rect class="node-box" x="562" y="84" width="212" height="246" />
+          <text x="580" y="114" fill="#f8fafc" font-size="16" font-weight="700">Memory MCP v2.0</text>
+          <text x="580" y="138" fill="#94a3b8" font-size="12.5">Docker / systemd :3789 / stdio</text>
+          <text x="580" y="174" fill="#e2e8f0" font-size="12.5">• 写前敏感凭据拦截</text>
+          <text x="580" y="200" fill="#e2e8f0" font-size="12.5">• 标题前缀自动查重</text>
+          <text x="580" y="226" fill="#e2e8f0" font-size="12.5">• 冲突淘汰旧文档</text>
+          <text x="580" y="252" fill="#e2e8f0" font-size="12.5">• 5 个精简 MCP 工具</text>
+          <text x="580" y="298" fill="#60a5fa" font-size="12.5" font-weight="600">127.0.0.1:8080 内网直连</text>
+        </g>
+
+        <!-- Node 5: WeKnora (mem) -->
+        <g id="node-weknora">
+          <rect class="node-box" x="814" y="84" width="192" height="246" />
+          <text x="832" y="114" fill="#f8fafc" font-size="16" font-weight="700">WeKnora (mem)</text>
+          <text x="832" y="138" fill="#94a3b8" font-size="12.5">Vector + BM25 混合检索</text>
+          <text x="832" y="176" fill="#60a5fa" font-size="12.5" font-weight="600">[L0-Profile] 核心画像</text>
+          <text x="832" y="204" fill="#fbbf24" font-size="12.5" font-weight="600">[L1-Pref] 偏好习惯</text>
+          <text x="832" y="232" fill="#4ade80" font-size="12.5" font-weight="600">[L2-ADR] 关键决策</text>
+          <text x="832" y="260" fill="#c084fc" font-size="12.5" font-weight="600">[L3-Project] 项目复盘</text>
+          <text x="832" y="288" fill="#f472b6" font-size="12.5" font-weight="600">[L4-SOP] 排障手册</text>
+        </g>
+
+        <!-- Edges -->
+        <!-- Local -> MCP -->
+        <path id="edge-local-mcp" class="edge" d="M 254 125 C 390 125, 440 165, 558 175" marker-end="url(#arrow-muted)" />
+        <text x="372" y="116" fill="#94a3b8" font-size="12.5">stdio / HTTPS API</text>
+
+        <!-- Mobile -> Gateway -->
+        <path id="edge-mobile-gw" class="edge" d="M 254 273 L 318 273" marker-end="url(#arrow-muted)" />
+
+        <!-- Gateway -> MCP -->
+        <path id="edge-gw-mcp" class="edge" d="M 526 273 C 544 273, 544 240, 558 240" marker-end="url(#arrow-muted)" />
+
+        <!-- MCP -> WeKnora (forward) -->
+        <path id="edge-mcp-wk" class="edge" d="M 774 188 L 810 188" marker-end="url(#arrow-muted)" />
+        <text x="777" y="176" fill="#94a3b8" font-size="11.5">&lt;2ms</text>
+
+        <!-- WeKnora -> MCP (return) -->
+        <path id="edge-wk-mcp" class="edge" d="M 814 224 L 778 224" marker-end="url(#arrow-muted)" />
+      </svg>
+    </div>
+
+    <div class="footer-bar">
+      <div class="step-info">
+        <div class="step-head">
+          <span class="step-badge" id="stepBadge">步骤 1/3</span>
+          <span class="step-title" id="stepTitle"></span>
+        </div>
+        <div class="step-desc" id="stepDesc"></div>
+      </div>
+      <div class="code-pill" id="stepCode"></div>
+    </div>
+  </div>
+
+  <div class="sub-caption">
+    开源仓库：<a href="https://github.com/yuyang-lion/Personal-Memory-MCP-App" target="_blank" rel="noopener">yuyang-lion/Personal-Memory-MCP-App</a> · 点击上方场景标签或「下一步 / ▶ 演示」交互浏览完整记忆流转
+  </div>
+
+  <script>
+    const SCENARIOS = [
+      {
+        id: "read",
+        label: "1. 自动读取",
+        steps: [
+          {
+            title: "新会话触发自动读取",
+            desc: "你在 Antigravity / OpenCode / WorkBuddy / Cursor 提问涉及个人偏好或历史项目时，全局规则自动触发记忆读取，无需手动输入 / 斜杠命令。",
+            code: "memory_get_core_profile()",
+            nodes: ["node-local", "node-mcp"],
+            edges: ["edge-local-mcp"],
+            theme: "blue"
+          },
+          {
+            title: "内网低延迟检索 WeKnora 知识库",
+            desc: "Memory MCP v2.0 通过 127.0.0.1:8080 内网回环（<2ms）拉取 [L0-Profile] 核心画像全文，并按需发起 Vector + BM25 混合语义检索。",
+            code: "memory_search(query, type?, top_k=5)",
+            nodes: ["node-mcp", "node-weknora"],
+            edges: ["edge-mcp-wk"],
+            theme: "blue"
+          },
+          {
+            title: "上下文注入完成，无缝延续历史背景",
+            desc: "WeKnora 返回去重拼接后的核心画像与高相关度历史切片，AI 立即掌握你的技术栈、沟通习惯与历史决策。",
+            code: "{ core_profile, total_memories, results[] }",
+            nodes: ["node-weknora", "node-mcp", "node-local"],
+            edges: ["edge-wk-mcp", "edge-local-mcp"],
+            theme: "green"
+          }
+        ]
+      },
+      {
+        id: "write",
+        label: "2. 自动写入查重",
+        steps: [
+          {
+            title: "识别高价值信息触发自动沉淀",
+            desc: "对话中出现新的长期偏好、架构决策（ADR）、排障 SOP 或你口头说「记住这个」时，AI 自动调用写入工具。",
+            code: 'memory_upsert(type="playbook", title, content)',
+            nodes: ["node-local", "node-mcp"],
+            edges: ["edge-local-mcp"],
+            theme: "blue"
+          },
+          {
+            title: "写前安全门控 + 标题前缀规范化查重",
+            desc: "MCP 网关强制正则拦截 sk-* / ghp_* / AIza* / 私钥 / 明文密码，自动补齐 [L1-Pref] / [L4-SOP] 前缀，并检索同名旧文档。",
+            code: "has_secret() -> format_title() -> dedup",
+            nodes: ["node-mcp"],
+            edges: [],
+            theme: "amber"
+          },
+          {
+            title: "删旧建新写入 WeKnora，零重复垃圾切片",
+            desc: "若存在同名旧文档先执行 DELETE 清除旧向量，再 POST 发布最新 Markdown 文档；全端秒级同步可查。",
+            code: 'POST /knowledge/manual -> { action: "updated" }',
+            nodes: ["node-mcp", "node-weknora"],
+            edges: ["edge-mcp-wk"],
+            theme: "green"
+          }
+        ]
+      },
+      {
+        id: "supersede",
+        label: "3. 冲突淘汰",
+        steps: [
+          {
+            title: "发现偏好变更或旧技术选型被推翻",
+            desc: "当你决定切换技术栈或推翻历史方案时，AI 先调用 memory_list / memory_search 精准定位过时的旧文档 doc_id。",
+            code: 'memory_list(prefix="[L2-ADR]")',
+            nodes: ["node-local", "node-mcp", "node-weknora"],
+            edges: ["edge-local-mcp", "edge-mcp-wk"],
+            theme: "blue"
+          },
+          {
+            title: "执行冲突淘汰：彻底删除过时旧文档",
+            desc: "调用 memory_supersede 传入 old_doc_id，服务端先安全校验新内容，再调用 DELETE 彻底移除旧文档及关联向量切片。",
+            code: "memory_supersede(old_doc_id, title, content, reason)",
+            nodes: ["node-mcp", "node-weknora"],
+            edges: ["edge-mcp-wk"],
+            theme: "amber"
+          },
+          {
+            title: "写入带演进说明的新版结论",
+            desc: "新文档自动记录 Supersedes: <old_doc_id> 与替代原因，彻底杜绝新旧矛盾偏好在未来对话中被同时召回。",
+            code: '{ action: "superseded", deleted_old_doc_id, new_doc_id }',
+            nodes: ["node-weknora", "node-mcp"],
+            edges: ["edge-wk-mcp"],
+            theme: "green"
+          }
+        ]
+      },
+      {
+        id: "mobile",
+        label: "4. Mac关机手机用",
+        steps: [
+          {
+            title: "Mac 彻底关机，手机 / ChatGPT 发起远程请求",
+            desc: "外出或电脑关机时，在 iPhone / ChatGPT Web / 任意支持 Remote MCP 的客户端发起对话，携带 Authorization: Bearer Token 请求公网端点。",
+            code: "POST https://<your-host>/memory-mcp (Bearer Token)",
+            nodes: ["node-mobile", "node-gateway"],
+            edges: ["edge-mobile-gw"],
+            theme: "blue"
+          },
+          {
+            title: "HTTPS 正式证书终结 + 恒定时间 Token 鉴权",
+            desc: "Tailscale Funnel（443）或 Caddy 自动签发 Let's Encrypt 证书并反代至本机 :3789；MCP 网关执行 hmac.compare_digest 校验，非法请求直接 401 拦截。",
+            code: "TLS 443 -> 127.0.0.1:3789 (401 on invalid token)",
+            nodes: ["node-gateway", "node-mcp"],
+            edges: ["edge-gw-mcp"],
+            theme: "amber"
+          },
+          {
+            title: "云端 7×24 同机内网读写 WeKnora",
+            desc: "Docker / systemd 常驻的 Memory MCP 直接通过 127.0.0.1:8080 内网读写同机 WeKnora（<2ms），手机端写入的记忆回到电脑端立即生效。",
+            code: "127.0.0.1:8080 -> 200 OK JSON-RPC 2.0",
+            nodes: ["node-mcp", "node-weknora", "node-mobile"],
+            edges: ["edge-mcp-wk", "edge-wk-mcp"],
+            theme: "green"
+          }
+        ]
+      }
+    ];
+
+    let currentScenario = 0;
+    let currentStep = 0;
+    let timer = null;
+
+    const tabsEl = document.getElementById("tabs");
+    const btnNext = document.getElementById("btnNext");
+    const btnPlay = document.getElementById("btnPlay");
+    const stepBadge = document.getElementById("stepBadge");
+    const stepTitle = document.getElementById("stepTitle");
+    const stepDesc = document.getElementById("stepDesc");
+    const stepCode = document.getElementById("stepCode");
+
+    function renderTabs() {
+      tabsEl.innerHTML = "";
+      SCENARIOS.forEach((sc, idx) => {
+        const b = document.createElement("button");
+        b.className = "tab-btn" + (idx === currentScenario ? " active" : "");
+        b.textContent = sc.label;
+        b.onclick = () => {
+          stopPlay();
+          currentScenario = idx;
+          currentStep = 0;
+          render();
+        };
+        tabsEl.appendChild(b);
+      });
+    }
+
+    function render() {
+      renderTabs();
+      const sc = SCENARIOS[currentScenario];
+      const st = sc.steps[currentStep];
+
+      // Reset all nodes & edges
+      document.querySelectorAll(".node-box").forEach(el => {
+        el.classList.remove("active", "active-green", "active-amber");
+      });
+      document.querySelectorAll(".edge").forEach(el => {
+        el.classList.remove("active", "active-green", "active-amber");
+        el.setAttribute("marker-end", "url(#arrow-muted)");
+      });
+
+      const nodeCls = st.theme === "green" ? "active-green" : (st.theme === "amber" ? "active-amber" : "active");
+      const edgeCls = st.theme === "green" ? "active-green" : (st.theme === "amber" ? "active-amber" : "active");
+      const markerUrl = st.theme === "green" ? "url(#arrow-green)" : (st.theme === "amber" ? "url(#arrow-amber)" : "url(#arrow-blue)");
+
+      st.nodes.forEach(id => {
+        const g = document.getElementById(id);
+        if (g) g.querySelector(".node-box").classList.add(nodeCls);
+      });
+      st.edges.forEach(id => {
+        const p = document.getElementById(id);
+        if (p) {
+          p.classList.add(edgeCls);
+          p.setAttribute("marker-end", markerUrl);
+        }
+      });
+
+      stepBadge.textContent = `步骤 ${currentStep + 1}/${sc.steps.length}`;
+      stepTitle.textContent = st.title;
+      stepDesc.textContent = st.desc;
+      stepCode.textContent = st.code;
+    }
+
+    function nextStep() {
+      const sc = SCENARIOS[currentScenario];
+      if (currentStep + 1 < sc.steps.length) {
+        currentStep += 1;
+      } else {
+        currentScenario = (currentScenario + 1) % SCENARIOS.length;
+        currentStep = 0;
+      }
+      render();
+    }
+
+    function stopPlay() {
+      if (timer) {
+        clearInterval(timer);
+        timer = null;
+        btnPlay.textContent = "▶ 演示";
+      }
+    }
+
+    btnNext.onclick = () => {
+      stopPlay();
+      nextStep();
+    };
+
+    btnPlay.onclick = () => {
+      if (timer) {
+        stopPlay();
+      } else {
+        btnPlay.textContent = "⏸ 暂停";
+        timer = setInterval(nextStep, 2600);
+      }
+    };
+
+    render();
+  </script>
+</body>
+</html>

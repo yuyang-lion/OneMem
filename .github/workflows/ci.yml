@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.9", "3.10", "3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Run zero-dependency unit tests
+        run: python3 -m unittest discover -s tests -v
+      - name: Check CLI flags
+        run: |
+          python3 src/server.py --version
+          python3 src/server.py --generate-token | grep -q '^mmcp_'
+      - name: Lint installer script
+        run: bash -n install.sh
+
+  docker-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Docker image
+        run: docker build -f deploy/Dockerfile -t personal-memory-mcp:ci .

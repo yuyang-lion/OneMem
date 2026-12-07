@@ -1,0 +1,215 @@
+# 跨多端 AI 长期记忆系统 — 产品使用手册（User Manual v2.0）
+
+> 适用项目：**Personal Long-Term Memory MCP**（`personal-memory-mcp` v2.0.0-weknora）
+> 开源仓库：`https://github.com/yuyang-lion/Personal-Memory-MCP-App`
+
+---
+
+## 1. 产品简介
+
+**Personal Long-Term Memory MCP** 是一款**零外部依赖**（纯 Python 3.9+ 标准库）的跨多端 AI 长期记忆 MCP 网关服务。它以云端 **WeKnora** 作为单一真相源（SSOT）与混合语义检索引擎（Vector + BM25），通过标准的 Model Context Protocol（JSON-RPC 2.0）为你的所有 AI 工具提供统一的长期记忆读写能力：
+
+- **本地 7 端（macOS / Linux）**：Antigravity、OpenCode、Cursor、WorkBuddy、Paseo（Codex / Claude Code）、Claude Desktop、Gemini App、Muse AI、DeepSeek Harness (dsh)
+- **手机 / 远程端（7×24 在线）**：ChatGPT Web / Desktop / iOS 及任意支持 Remote Streamable HTTP MCP 的客户端
+
+---
+
+## 2. 系统架构与动态记忆流转全景
+
+![Memory Flow Interactive 架构全景图](./assets/architecture-flow.svg)
+
+> **交互式动态架构图**：在浏览器中直接打开本仓库的 [docs/memory-flow-interactive.html](./memory-flow-interactive.html)（或访问 GitHub Pages 链接），可点击 4 大场景标签及「下一步 / ▶ 演示」实时查看每一步的数据流向与工具调用。
+
+### 2.1 核心组件拓扑
+
+| 组件模块 | 部署位置 | 核心职责 |
+| :--- | :--- | :--- |
+| **本地 7 端客户端** | 个人电脑（macOS / Linux） | 通过 `stdio` 或远程 HTTPS API 调用 MCP 工具，在对话中无感读写记忆 |
+| **手机 / ChatGPT 端** | iOS / Web / 任意远程设备 | 通过 `HTTPS + Bearer Token` 直连云端网关，Mac 彻底关机时照常读写 |
+| **Tailscale Funnel / Caddy** | 云主机公网入口（443） | 自动签发正式 Let's Encrypt HTTPS 证书并将 `/memory-mcp` 或 `/mcp` 反代至本机 `:3789` |
+| **Memory MCP v2.0** | 云主机 Docker / systemd（`:3789`）或本地 `stdio` | 写前敏感凭据拦截、5 层标题前缀自动查重、冲突淘汰旧文档、提供 5 个精简 MCP 工具 |
+| **WeKnora (`mem`)** | 云主机同机内网（`127.0.0.1:8080`，延迟 `<2ms`） | 单一真相源存储与 Vector + BM25 混合语义检索引擎，承载 L0–L4 五层记忆 |
+
+### 2.2 动态架构图四大核心场景详解
+
+#### 场景 1：自动读取（新会话无缝加载背景）
+
+| 步骤 | 阶段名称 | 详细流转说明 | 核心调用 / 返回 |
+| :--- | :--- | :--- | :--- |
+| **步骤 1/3** | 新会话触发自动读取 | 在 Antigravity / OpenCode / WorkBuddy / Cursor 提问涉及个人偏好或历史项目时，全局规则自动触发记忆读取，无需手动输入 `/` 命令。 | `memory_get_core_profile()` |
+| **步骤 2/3** | 内网低延迟检索 WeKnora | Memory MCP v2.0 通过 `127.0.0.1:8080` 内网回环（`<2ms`）拉取 `[L0-Profile]` 核心画像全文，并按需发起 Vector + BM25 混合语义检索。 | `memory_search(query, type?, top_k=5)` |
+| **步骤 3/3** | 上下文注入完成 | WeKnora 返回去重拼接后的核心画像与高相关度历史切片，AI 立即掌握你的技术栈、沟通习惯与历史决策。 | `{ core_profile, total_memories, results[] }` |
+
+#### 场景 2：自动写入查重（防写烂与凭据拦截）
+
+| 步骤 | 阶段名称 | 详细流转说明 | 核心调用 / 返回 |
+| :--- | :--- | :--- | :--- |
+| **步骤 1/3** | 识别高价值信息触发沉淀 | 对话中出现新的长期偏好、架构决策（ADR）、排障 SOP 或你口头说「记住这个」时，AI 自动调用写入工具。 | `memory_upsert(type, title, content)` |
+| **步骤 2/3** | 写前安全门控 + 前缀查重 | MCP 网关强制正则拦截 `sk-*`、`ghp_*`、`AIza*`、`AKIA*`、私钥块及明文密码；自动补齐 `[L1-Pref]` / `[L4-SOP]` 前缀并检索同名旧文档。 | `has_secret() -> format_title() -> dedup` |
+| **步骤 3/3** | 删旧建新写入 WeKnora | 若存在同名旧文档先执行 `DELETE` 清除旧向量，再 `POST` 发布最新 Markdown 文档，全端秒级同步且零重复碎片。 | `POST /knowledge/manual -> { action: "updated" }` |
+
+#### 场景 3：冲突淘汰（偏好变更与旧决策下线）
+
+| 步骤 | 阶段名称 | 详细流转说明 | 核心调用 / 返回 |
+| :--- | :--- | :--- | :--- |
+| **步骤 1/3** | 定位过时的旧文档 `doc_id` | 当你决定切换技术栈或推翻旧方案时，AI 先调用 `memory_list` 或 `memory_search` 精准找到需要淘汰的旧文档 ID。 | `memory_list(prefix="[L2-ADR]")` |
+| **步骤 2/3** | 彻底删除过时旧文档 | 调用 `memory_supersede` 传入 `old_doc_id`，服务端通过凭据校验后调用 `DELETE` 彻底移除旧文档及关联向量切片。 | `memory_supersede(old_doc_id, title, content, reason)` |
+| **步骤 3/3** | 写入带演进说明的新版 | 新文档自动记录 `Supersedes: <old_doc_id>` 与替代原因，彻底杜绝新旧矛盾偏好在未来对话中被同时召回。 | `{ action: "superseded", deleted_old_doc_id, new_doc_id }` |
+
+#### 场景 4：Mac 关机手机用（7×24 云端远程直连）
+
+| 步骤 | 阶段名称 | 详细流转说明 | 核心调用 / 返回 |
+| :--- | :--- | :--- | :--- |
+| **步骤 1/3** | 手机 / ChatGPT 发起请求 | 外出或 Mac 彻底关机时，在 iPhone / ChatGPT Web / 任意支持 Remote MCP 的客户端携带 `Authorization: Bearer <token>` 请求公网端点。 | `POST https://<your-host>/memory-mcp` |
+| **步骤 2/3** | HTTPS 证书终结 + Token 鉴权 | Tailscale Funnel（443）或 Caddy 自动签发 Let's Encrypt 正式证书并反代至本机 `:3789`；MCP 网关执行 `hmac.compare_digest` 恒定时间校验，非法请求直接返回 `HTTP 401`。 | `TLS 443 -> 127.0.0.1:3789 (401 on invalid)` |
+| **步骤 3/3** | 云端同机内网读写 WeKnora | Docker / systemd 常驻的 Memory MCP 直接通过 `127.0.0.1:8080` 内网读写同机 WeKnora（`<2ms`），手机端写入的记忆回到电脑端立即生效。 | `127.0.0.1:8080 -> 200 OK JSON-RPC 2.0` |
+
+---
+
+## 3. 五层记忆模型说明
+
+系统在单个 WeKnora 知识库（建议命名 `mem`）内，通过标题前缀实现严格分层：
+
+| 层级前缀 | 对应 `type` | 适用内容 | 更新策略 |
+| :--- | :--- | :--- | :--- |
+| `[L0-Profile]` | `profile` | 个人核心画像（身份、常用技术栈、本机环境、长期原则） | 固定单文档 `[L0-Profile] 个人核心画像`，写入自动覆盖 |
+| `[L1-Pref]` | `preference` / `habit` | 沟通偏好、代码风格、工作习惯、AI 协作规范 | 同名精确匹配覆盖；推翻时走 `memory_supersede` |
+| `[L2-ADR]` | `decision` | 关键架构决策记录（自动附加 `YYYY-MM-DD` 日期） | 推翻旧决策时调用 `memory_supersede` 淘汰旧版 |
+| `[L3-Project]` | `project` | 跨会话项目上下文、关键架构总结、里程碑复盘 | 按项目名聚合，持续迭代更新 |
+| `[L4-SOP]` | `playbook` | 可复用的排障手册、部署踩坑记录、标准操作流程 | 同名精确匹配覆盖升级 |
+
+---
+
+## 4. 准备工作（3 分钟）
+
+开始部署前，请准备以下 3 项 WeKnora 参数：
+
+1. **`WEKNORA_BASE_URL`**：你的 WeKnora API 地址（云主机同机裸机填 `http://127.0.0.1:8080`，Docker 同机填 `http://host.docker.internal:8080`，远程填 `https://your-weknora-host`）。
+2. **`WEKNORA_API_KEY`**：在 WeKnora 控制台工作空间设置中获取的 API Key（用于 `X-API-Key` 请求头）。
+3. **`WEKNORA_KB_ID`**：在 WeKnora 中新建一个专用于记忆的知识库（推荐名称 `mem`），复制其 UUID。
+
+---
+
+## 5. 一键部署指南
+
+### 方式 A：交互式一键脚本（最推荐）
+
+```bash
+git clone https://github.com/yuyang-lion/Personal-Memory-MCP-App.git
+cd Personal-Memory-MCP-App
+./install.sh
+```
+
+按屏幕提示选择 `1) docker`、`2) systemd` 或 `3) local`，填入 WeKnora 参数后脚本将自动完成：
+- 生成高强度随机 `MEMORY_MCP_TOKEN` 并以 `chmod 600` 权限写入 `.env`；
+- 校验 WeKnora 连通性或容器 `/health` 探活；
+- 打印可直接粘贴的多端 MCP 配置。
+
+### 方式 B：Docker Compose（推荐云主机 7×24）
+
+```bash
+cp .env.example .env && chmod 600 .env
+# 编辑 .env 填入 WeKnora 参数与 MEMORY_MCP_TOKEN
+
+# 启动 HTTP MCP（默认绑定 127.0.0.1:3789）
+docker compose up -d
+
+# 如需自带域名自动签发 Let's Encrypt HTTPS 证书：
+# 先在 .env 中设置 MCP_DOMAIN=memory.yourdomain.com 并解析 DNS 到本机
+docker compose --profile caddy up -d
+```
+
+### 方式 C：Linux 裸机 `systemd` + Tailscale Funnel（零 Docker）
+
+```bash
+./install.sh --mode systemd
+# 通过 Tailscale Funnel 一键开启公网 HTTPS（自动签发正式证书）：
+tailscale funnel --bg --https=443 --set-path /memory-mcp http://127.0.0.1:3789
+```
+
+### 方式 D：云平台一键托管（Render / Railway）
+
+1. Fork 仓库 `https://github.com/yuyang-lion/Personal-Memory-MCP-App`。
+2. 在 **Render**（Blueprint 模式，自动读取 `render.yaml`）或 **Railway**（自动读取 `railway.json`）导入仓库。
+3. 在平台环境变量面板填入 `WEKNORA_BASE_URL`、`WEKNORA_API_KEY`、`WEKNORA_KB_ID`，等待 `/health` 通过即可获得 HTTPS 公网端点。
+
+### 方式 E：本地 `stdio` 模式（macOS / Linux）
+
+```bash
+cp .env.example .env && chmod 600 .env
+python3 src/server.py --check   # 验证配置与 WeKnora 连通性
+```
+
+---
+
+## 6. 多端客户端接入配置
+
+### 6.1 Antigravity / Claude Desktop / Cursor / Gemini / Muse AI / dsh（本地 stdio）
+
+```json
+{
+  "mcpServers": {
+    "personal-memory": {
+      "command": "python3",
+      "args": ["/path/to/Personal-Memory-MCP-App/src/server.py"]
+    }
+  }
+}
+```
+
+### 6.2 OpenCode（本地 stdio）
+
+```json
+{
+  "mcp": {
+    "personal-memory": {
+      "type": "local",
+      "command": ["python3", "/path/to/Personal-Memory-MCP-App/src/server.py"],
+      "enabled": true
+    }
+  }
+}
+```
+
+### 6.3 ChatGPT Web / iOS 及其他远程 MCP 客户端（Streamable HTTP）
+
+- **Server URL**：`https://<your-domain-or-tailscale-host>/memory-mcp`（或 `/mcp`）
+- **Authentication**：Bearer Token → 填入 `.env` 中的 `MEMORY_MCP_TOKEN`
+
+### 6.4 推荐配置的全局 AI 规则（实现全自动无感读写）
+
+将以下提示词添加到你的 AI 客户端全局规则（System Rules / Custom Instructions）中：
+
+```markdown
+# 长期记忆规则
+1. 读取时机：当任务涉及我的个人偏好、本机环境、历史技术决策或跨项目背景时，自动调用 `memory_get_core_profile` 读取核心画像，或调用 `memory_search` 检索历史记忆。
+2. 写入时机：当我表达新的长期偏好/习惯、做出重要架构决策、解决可复用的复杂故障，或明确说「记住这个」时，自动调用 `memory_upsert` 归档（推翻旧结论时先查出旧 doc_id 再调用 `memory_supersede`），并在回复末尾用一句话提示已归档标题。
+3. 安全红线：严禁写入任何 API Key、密码、Cookie、Token、私钥等敏感凭据。
+```
+
+---
+
+## 7. 日常运维与数据灾备
+
+| 操作目标 | 命令 | 说明 |
+| :--- | :--- | :--- |
+| 诊断配置与连通性 | `make check` 或 `python3 src/server.py --check` | 校验 `.env` 必填项并实测 WeKnora 知识库文档数 |
+| 生成新 Bearer Token | `make token` 或 `python3 src/server.py --generate-token` | 生成高强度随机 `mmcp_` 令牌 |
+| 单向只读 Markdown 备份 | `make backup` 或 `python3 src/backup_to_markdown.py` | 将 WeKnora 全部记忆导出为本地 `.md` 文件（默认 `./backups`） |
+| 运行单元测试 | `make test` | 运行全部零依赖 `unittest` 套件 |
+| 查看容器日志 | `make logs` | 实时查看 Docker Compose 运行日志 |
+
+---
+
+## 8. 常见问题排查（FAQ）
+
+1. **`--check` 报错 `Missing or placeholder configuration`**
+   - 请确认已在项目根目录创建 `.env`，且已将 `WEKNORA_BASE_URL`、`WEKNORA_API_KEY`、`WEKNORA_KB_ID` 替换为真实值（非示例占位符）。
+2. **远程 HTTP 请求返回 `401 Unauthorized`**
+   - 请检查客户端请求头是否为 `Authorization: Bearer <MEMORY_MCP_TOKEN>`，且 Token 与服务端 `.env` 完全一致（无多余空格）。
+3. **自签名证书环境报 `SSL: CERTIFICATE_VERIFY_FAILED`**
+   - 在 `.env` 中设置 `WEKNORA_VERIFY_SSL=false` 并重启服务。
+4. **写入时报错 `Refused: potential secret/credential detected`**
+   - 触发了写前安全门控（检测到 `sk-*`、`ghp_*`、`AIza*`、`AKIA*`、私钥或明文密码）。请脱敏替换后再写入。
+5. **Docker 内连接宿主机 WeKnora 失败**
+   - 请在 `.env` 中将 `WEKNORA_BASE_URL` 设为 `http://host.docker.internal:8080`（根目录 `docker-compose.yml` 已配置 `host-gateway` 映射，Linux 与 macOS 均适用）。

@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: personal-memory-mcp
+    runtime: docker
+    dockerfilePath: ./deploy/Dockerfile
+    dockerContext: .
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: WEKNORA_BASE_URL
+        sync: false
+      - key: WEKNORA_API_KEY
+        sync: false
+      - key: WEKNORA_KB_ID
+        sync: false
+      - key: WEKNORA_VERIFY_SSL
+        value: "true"
+      - key: MEMORY_MCP_HOST
+        value: "0.0.0.0"
+      - key: MEMORY_MCP_PORT
+        value: "3789"
+      - key: MEMORY_MCP_TOKEN
+        generateValue: true

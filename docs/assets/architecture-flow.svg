@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1060 430" width="1060" height="430">
+  <defs>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#3b82f6"/>
+    </marker>
+    <marker id="arr-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#22c55e"/>
+    </marker>
+    <marker id="arr-slate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b"/>
+    </marker>
+    <style>
+      .t { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif; }
+      .m { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    </style>
+  </defs>
+
+  <!-- Background -->
+  <rect width="1060" height="430" rx="14" fill="#0d1119" stroke="#263043" stroke-width="1.5"/>
+
+  <!-- Top Header Pills (4 Interactive Scenarios) -->
+  <rect x="20" y="16" width="1020" height="42" rx="8" fill="#121722" stroke="#222c3e"/>
+  <rect x="30" y="24" width="108" height="26" rx="6" fill="#2563eb"/>
+  <text x="84" y="41" text-anchor="middle" fill="#ffffff" font-size="12" font-weight="600" class="t">1. 自动读取</text>
+  <rect x="148" y="24" width="128" height="26" rx="6" fill="#1a2233" stroke="#2c384e"/>
+  <text x="212" y="41" text-anchor="middle" fill="#94a3b8" font-size="12" class="t">2. 自动写入查重</text>
+  <rect x="286" y="24" width="108" height="26" rx="6" fill="#1a2233" stroke="#2c384e"/>
+  <text x="340" y="41" text-anchor="middle" fill="#94a3b8" font-size="12" class="t">3. 冲突淘汰</text>
+  <rect x="404" y="24" width="136" height="26" rx="6" fill="#1a2233" stroke="#2c384e"/>
+  <text x="472" y="41" text-anchor="middle" fill="#94a3b8" font-size="12" class="t">4. Mac关机手机用</text>
+  <text x="1024" y="41" text-anchor="end" fill="#64748b" font-size="12" class="t">Memory Flow Interactive · v2.0</text>
+
+  <!-- Cloud Server Dashed Container -->
+  <rect x="308" y="74" width="732" height="292" rx="14" fill="#101520" stroke="#2d3a52" stroke-width="1.5" stroke-dasharray="6 6"/>
+  <text x="328" y="98" fill="#94a3b8" font-size="13" font-weight="600" class="t">云服务器 (Linux · Docker / systemd) · 7×24 小时在线</text>
+
+  <!-- Local Clients -->
+  <rect x="22" y="108" width="240" height="118" rx="12" fill="#141b28" stroke="#3b82f6" stroke-width="2.2"/>
+  <text x="40" y="138" fill="#f8fafc" font-size="15.5" font-weight="700" class="t">本地 7 端 (macOS / Linux)</text>
+  <text x="40" y="164" fill="#94a3b8" font-size="12.5" class="t">Antigravity · OpenCode · Cursor</text>
+  <text x="40" y="186" fill="#94a3b8" font-size="12.5" class="t">WorkBuddy · Paseo · Claude</text>
+  <text x="40" y="208" fill="#94a3b8" font-size="12.5" class="t">Gemini · Muse · dsh</text>
+
+  <!-- Mobile / ChatGPT -->
+  <rect x="22" y="248" width="240" height="106" rx="12" fill="#141b28" stroke="#2a364d" stroke-width="1.5"/>
+  <text x="40" y="278" fill="#f8fafc" font-size="15.5" font-weight="700" class="t">手机 / ChatGPT 端</text>
+  <text x="40" y="303" fill="#94a3b8" font-size="12.5" class="t">iOS / Web / 任意远程设备</text>
+  <text x="40" y="330" fill="#60a5fa" font-size="12.5" font-weight="600" class="t">HTTPS + Bearer Token</text>
+
+  <!-- Tailscale Funnel / Caddy -->
+  <rect x="330" y="248" width="206" height="106" rx="12" fill="#141b28" stroke="#2a364d" stroke-width="1.5"/>
+  <text x="348" y="278" fill="#f8fafc" font-size="15" font-weight="700" class="t">Tailscale Funnel / Caddy</text>
+  <text x="348" y="303" fill="#94a3b8" font-size="12.5" class="m">&lt;your-host&gt;.ts.net</text>
+  <text x="348" y="330" fill="#4ade80" font-size="12.5" font-weight="600" class="t">Let's Encrypt 443 HTTPS</text>
+
+  <!-- Memory MCP v2.0 -->
+  <rect x="572" y="114" width="218" height="240" rx="12" fill="#141b28" stroke="#3b82f6" stroke-width="2.2"/>
+  <text x="590" y="144" fill="#f8fafc" font-size="15.5" font-weight="700" class="t">Memory MCP v2.0</text>
+  <text x="590" y="167" fill="#94a3b8" font-size="12" class="m">Docker / systemd :3789 / stdio</text>
+  <text x="590" y="202" fill="#e2e8f0" font-size="12.5" class="t">• 写前敏感凭据拦截</text>
+  <text x="590" y="227" fill="#e2e8f0" font-size="12.5" class="t">• 标题前缀自动查重</text>
+  <text x="590" y="252" fill="#e2e8f0" font-size="12.5" class="t">• 冲突淘汰旧文档</text>
+  <text x="590" y="277" fill="#e2e8f0" font-size="12.5" class="t">• 5 个精简 MCP 工具</text>
+  <text x="590" y="328" fill="#60a5fa" font-size="12.5" font-weight="600" class="m">127.0.0.1:8080 内网直连</text>
+
+  <!-- WeKnora (mem) -->
+  <rect x="828" y="114" width="194" height="240" rx="12" fill="#141b28" stroke="#2a364d" stroke-width="1.5"/>
+  <text x="846" y="144" fill="#f8fafc" font-size="15.5" font-weight="700" class="t">WeKnora (mem)</text>
+  <text x="846" y="167" fill="#94a3b8" font-size="12" class="t">Vector + BM25 混合检索</text>
+  <text x="846" y="204" fill="#60a5fa" font-size="12.5" font-weight="600" class="t">[L0-Profile] 核心画像</text>
+  <text x="846" y="231" fill="#fbbf24" font-size="12.5" font-weight="600" class="t">[L1-Pref] 偏好习惯</text>
+  <text x="846" y="258" fill="#4ade80" font-size="12.5" font-weight="600" class="t">[L2-ADR] 关键决策</text>
+  <text x="846" y="285" fill="#c084fc" font-size="12.5" font-weight="600" class="t">[L3-Project] 项目复盘</text>
+  <text x="846" y="312" fill="#f472b6" font-size="12.5" font-weight="600" class="t">[L4-SOP] 排障手册</text>
+
+  <!-- Arrows -->
+  <path d="M 262 164 C 395 164, 445 198, 566 206" fill="none" stroke="#3b82f6" stroke-width="2.5" stroke-dasharray="7 5" marker-end="url(#arr-blue)"/>
+  <text x="382" y="156" fill="#94a3b8" font-size="12" class="t">stdio / HTTPS API</text>
+
+  <path d="M 262 301 L 324 301" fill="none" stroke="#22c55e" stroke-width="2" marker-end="url(#arr-green)"/>
+  <path d="M 536 301 C 554 301, 554 274, 566 274" fill="none" stroke="#22c55e" stroke-width="2" marker-end="url(#arr-green)"/>
+
+  <path d="M 790 216 L 822 216" fill="none" stroke="#3b82f6" stroke-width="2.2" marker-end="url(#arr-blue)"/>
+  <text x="793" y="205" fill="#94a3b8" font-size="11.5" class="m">&lt;2ms</text>
+  <path d="M 828 248 L 796 248" fill="none" stroke="#64748b" stroke-width="1.8" marker-end="url(#arr-slate)"/>
+
+  <!-- Bottom Step Bar -->
+  <rect x="20" y="378" width="1020" height="38" rx="8" fill="#121722" stroke="#222c3e"/>
+  <rect x="30" y="386" width="66" height="22" rx="5" fill="#2563eb"/>
+  <text x="63" y="401" text-anchor="middle" fill="#ffffff" font-size="11.5" font-weight="700" class="t">4 大场景</text>
+  <text x="108" y="401" fill="#cbd5e1" font-size="12" class="t">1. 自动读取  →  2. 自动写入查重  →  3. 冲突淘汰  →  4. Mac 关机手机 7×24 直连（打开 docs/memory-flow-interactive.html 交互演示）</text>
+</svg>

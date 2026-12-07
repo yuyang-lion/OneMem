@@ -1,0 +1,53 @@
+services:
+  personal-memory-mcp:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile
+    image: personal-memory-mcp:latest
+    container_name: personal-memory-mcp
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      - "${MEMORY_MCP_BIND_ADDR:-127.0.0.1}:${MEMORY_MCP_PORT:-3789}:${MEMORY_MCP_PORT:-3789}"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      MEMORY_MCP_HOST: "0.0.0.0"
+      MEMORY_MCP_PORT: "${MEMORY_MCP_PORT:-3789}"
+    volumes:
+      - ./backups:/app/backups
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python3",
+          "-c",
+          "import os, urllib.request; port=os.environ.get('MEMORY_MCP_PORT','3789'); urllib.request.urlopen(f'http://127.0.0.1:{port}/health', timeout=3)",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: personal-memory-caddy
+    profiles: ["caddy"]
+    restart: unless-stopped
+    depends_on:
+      personal-memory-mcp:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      MCP_DOMAIN: "${MCP_DOMAIN:-localhost}"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:

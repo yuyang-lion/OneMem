@@ -1,0 +1,698 @@
+#!/usr/bin/env python3
+"""
+Personal Long-Term Memory MCP Server (Pure WeKnora).
+Zero external dependencies (Python 3.9+ stdlib).
+
+Usage:
+  - stdio mode (default):   python3 src/server.py
+  - Streamable HTTP mode:   python3 src/server.py --http
+  - Connectivity check:     python3 src/server.py --check
+  - Generate Bearer token:  python3 src/server.py --generate-token
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import hmac
+import json
+import os
+import re
+import secrets
+import signal
+import ssl
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+VERSION = "2.0.0-weknora"
+
+DEFAULT_ENV_PATHS = [
+    Path.cwd() / ".env",
+    Path(__file__).resolve().parent.parent / ".env",
+    Path(__file__).resolve().parent / ".env",
+    Path.home() / ".config" / "memory-mcp" / ".env",
+]
+
+_CUSTOM_ENV_FILE: Path | None = None
+
+SECRET_PATTERNS = [
+    re.compile(r"\bsk-[A-Za-z0-9_\-]{16,}\b"),
+    re.compile(r"\bghp_[A-Za-z0-9]{20,}\b"),
+    re.compile(r"\bgho_[A-Za-z0-9]{20,}\b"),
+    re.compile(r"\bAIza[0-9A-Za-z\-_]{25,}\b"),
+    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+    re.compile(r"(?i)\b(password|passwd|secret_key|access_token)\s*[:=]\s*['\"]?[^\s'\"]{8,}"),
+]
+
+TYPE_TO_PREFIX = {
+    "profile": "[L0-Profile]",
+    "preference": "[L1-Pref]",
+    "habit": "[L1-Pref]",
+    "decision": "[L2-ADR]",
+    "project": "[L3-Project]",
+    "playbook": "[L4-SOP]",
+}
+
+ENV_KEYS = (
+    "WEKNORA_BASE_URL",
+    "WEKNORA_API_KEY",
+    "WEKNORA_KB_ID",
+    "WEKNORA_VERIFY_SSL",
+    "MEMORY_MCP_HOST",
+    "MEMORY_MCP_PORT",
+    "MEMORY_MCP_TOKEN",
+    "BACKUP_DIR",
+)
+
+
+def _strip_quotes(val: str) -> str:
+    val = val.strip()
+    if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+        return val[1:-1]
+    return val
+
+
+def load_config(env_file: Path | None = None) -> dict:
+    cfg: dict[str, str] = {}
+    paths = list(DEFAULT_ENV_PATHS)
+    explicit = env_file or _CUSTOM_ENV_FILE
+    if not explicit and os.environ.get("MEMORY_MCP_ENV_FILE"):
+        explicit = Path(os.environ["MEMORY_MCP_ENV_FILE"])
+    if explicit:
+        paths = [explicit] + paths
+
+    for p in reversed(paths):
+        try:
+            if not (p.exists() and p.is_file()):
+                continue
+            lines = p.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            cfg[k.strip()] = _strip_quotes(v)
+    for key in ENV_KEYS:
+        if os.environ.get(key) is not None and os.environ.get(key) != "":
+            cfg[key] = os.environ[key]
+    return cfg
+
+
+def validate_config(cfg: dict) -> list[str]:
+    missing = []
+    for key in ("WEKNORA_BASE_URL", "WEKNORA_API_KEY", "WEKNORA_KB_ID"):
+        val = (cfg.get(key) or "").strip()
+        if not val or "replace-with-your" in val or "your-weknora-host" in val:
+            missing.append(key)
+    return missing
+
+
+def has_secret(text: str) -> bool:
+    return any(pat.search(text) for pat in SECRET_PATTERNS)
+
+
+def _build_ssl_context(cfg: dict) -> ssl.SSLContext:
+    verify = (cfg.get("WEKNORA_VERIFY_SSL", "true") or "true").strip().lower()
+    if verify in ("0", "false", "no", "off"):
+        return ssl._create_unverified_context()
+    return ssl.create_default_context()
+
+
+def api_request(cfg: dict, method: str, path: str, payload=None):
+    missing = validate_config(cfg)
+    if missing:
+        raise RuntimeError(
+            f"Missing or placeholder configuration: {', '.join(missing)}. "
+            "Set them in .env or environment variables (see .env.example)."
+        )
+    ctx = _build_ssl_context(cfg)
+    url = cfg["WEKNORA_BASE_URL"].rstrip("/") + path
+    headers = {"X-API-Key": cfg["WEKNORA_API_KEY"]}
+    data = None
+    if payload is not None:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+
+    last_err = None
+    for attempt in range(3):
+        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, context=ctx, timeout=20) as resp:
+                raw = resp.read().decode("utf-8", errors="replace")
+                return resp.status, json.loads(raw) if raw.strip() else {}
+        except urllib.error.HTTPError as e:
+            raw = e.read().decode("utf-8", errors="replace")
+            return e.code, raw
+        except (urllib.error.URLError, ssl.SSLError, TimeoutError, ConnectionResetError) as e:
+            last_err = e
+            if attempt < 2:
+                time.sleep(0.8 * (attempt + 1))
+    raise last_err
+
+
+def list_all_docs(cfg: dict) -> list[dict]:
+    kb_id = cfg["WEKNORA_KB_ID"]
+    docs = []
+    page = 1
+    while page <= 10:
+        st, res = api_request(
+            cfg,
+            "GET",
+            f"/api/v1/knowledge-bases/{kb_id}/knowledge?page={page}&page_size=100",
+        )
+        if st != 200 or not isinstance(res, dict):
+            break
+        batch = res.get("data") or []
+        docs.extend(batch)
+        total = int(res.get("total", len(docs)))
+        if len(docs) >= total or not batch:
+            break
+        page += 1
+    return docs
+
+
+def read_doc_content(cfg: dict, doc_id: str) -> str:
+    st, res = api_request(cfg, "GET", f"/api/v1/chunks/{doc_id}?page=1&page_size=50")
+    if st != 200 or not isinstance(res, dict):
+        return ""
+    chunks = res.get("data") or []
+    seen = set()
+    parts = []
+    for ch in chunks:
+        txt = (ch.get("content") or "").strip()
+        if txt and txt not in seen:
+            seen.add(txt)
+            parts.append(txt)
+    return "\n\n".join(parts)
+
+
+def format_title(mtype: str, raw_title: str) -> str:
+    prefix = TYPE_TO_PREFIX.get(mtype, "[L4-SOP]")
+    t = raw_title.strip()
+    for p in TYPE_TO_PREFIX.values():
+        if t.startswith(p):
+            t = t[len(p) :].strip()
+            break
+    if mtype == "profile":
+        return f"{prefix} 个人核心画像"
+    if mtype == "decision" and not re.match(r"^\d{4}-\d{2}-\d{2}\b", t):
+        t = f"{datetime.date.today().isoformat()} {t}"
+    return f"{prefix} {t}"
+
+
+def tool_get_core_profile(_args: dict) -> dict:
+    cfg = load_config()
+    docs = list_all_docs(cfg)
+    core_doc = None
+    catalog = []
+    for d in docs:
+        title = d.get("title") or ""
+        catalog.append(
+            {
+                "doc_id": d.get("id"),
+                "title": title,
+                "parse_status": d.get("parse_status"),
+                "updated_at": d.get("updated_at"),
+            }
+        )
+        if title.startswith("[L0-Profile]") or "个人核心画像" in title:
+            core_doc = d
+    core_text = read_doc_content(cfg, core_doc["id"]) if core_doc else ""
+    return {
+        "core_profile_doc_id": core_doc["id"] if core_doc else None,
+        "core_profile": core_text,
+        "total_memories": len(catalog),
+        "memory_catalog": catalog,
+    }
+
+
+def tool_search(args: dict) -> dict:
+    cfg = load_config()
+    kb_id = cfg["WEKNORA_KB_ID"]
+    query = str(args.get("query", "")).strip()
+    top_k = int(args.get("top_k", 5))
+    type_filter = str(args.get("type", "")).strip().lower()
+    prefix_filter = TYPE_TO_PREFIX.get(type_filter, "") if type_filter else ""
+
+    if not query:
+        return {"error": "query is required"}
+
+    qs = urllib.parse.urlencode({"query_text": query, "match_count": max(top_k * 2, 10)})
+    st, res = api_request(cfg, "GET", f"/api/v1/knowledge-bases/{kb_id}/hybrid-search?{qs}")
+    items = []
+    if st == 200 and isinstance(res, dict):
+        data = res.get("data") or []
+        if isinstance(data, dict):
+            data = data.get("results") or data.get("chunks") or []
+        items = data
+
+    cleaned = []
+    for it in items:
+        title = it.get("knowledge_title") or it.get("title") or ""
+        if prefix_filter and not title.startswith(prefix_filter):
+            continue
+        cleaned.append(
+            {
+                "doc_id": it.get("knowledge_id") or it.get("doc_id"),
+                "title": title,
+                "score": it.get("score"),
+                "content": it.get("content", ""),
+            }
+        )
+        if len(cleaned) >= top_k:
+            break
+    return {"query": query, "type_filter": type_filter or "all", "results": cleaned}
+
+
+def tool_upsert(args: dict) -> dict:
+    mtype = str(args.get("type", "playbook")).strip().lower()
+    raw_title = str(args.get("title", "")).strip()
+    content = str(args.get("content", "")).strip()
+    scope = str(args.get("scope", "global")).strip()
+    tags = args.get("tags") or []
+    source_agent = str(args.get("source_agent", "unknown")).strip()
+
+    if not raw_title or not content:
+        return {"error": "title and content are required"}
+    if has_secret(raw_title + "\n" + content):
+        return {
+            "error": "Refused: potential secret/credential detected. Redact sensitive values before archiving."
+        }
+
+    cfg = load_config()
+    kb_id = cfg.get("WEKNORA_KB_ID", "")
+
+    full_title = format_title(mtype, raw_title)
+    today = datetime.date.today().isoformat()
+    tags_str = "[" + ", ".join(str(t).strip() for t in tags) + "]" if isinstance(tags, list) else str(tags)
+
+    existing_docs = list_all_docs(cfg)
+    replaced_id = None
+    for d in existing_docs:
+        dtitle = d.get("title") or ""
+        if dtitle == full_title or (mtype == "profile" and dtitle.startswith("[L0-Profile]")):
+            replaced_id = d.get("id")
+            api_request(cfg, "DELETE", f"/api/v1/knowledge/{replaced_id}")
+            break
+
+    body = f"""# {full_title}
+
+> Type: {mtype} | Scope: {scope} | Status: active | Updated: {today}
+> Tags: {tags_str} | Source-Agent: {source_agent}
+
+{content}
+"""
+    st, res = api_request(
+        cfg,
+        "POST",
+        f"/api/v1/knowledge-bases/{kb_id}/knowledge/manual",
+        {"title": full_title, "content": body, "status": "publish"},
+    )
+    if not (200 <= st < 300) or not isinstance(res, dict):
+        return {"error": f"WeKnora upload failed ({st}): {str(res)[:300]}"}
+
+    return {
+        "action": "updated" if replaced_id else "created",
+        "doc_id": (res.get("data") or {}).get("id"),
+        "replaced_doc_id": replaced_id,
+        "title": full_title,
+    }
+
+
+def tool_supersede(args: dict) -> dict:
+    old_doc_id = str(args.get("old_doc_id", "")).strip()
+    mtype = str(args.get("type", "decision")).strip().lower()
+    raw_title = str(args.get("title", "")).strip()
+    content = str(args.get("content", "")).strip()
+    reason = str(args.get("reason", "更新/替代旧结论")).strip()
+    scope = str(args.get("scope", "global")).strip()
+    tags = args.get("tags") or []
+    source_agent = str(args.get("source_agent", "unknown")).strip()
+
+    if not old_doc_id or not raw_title or not content:
+        return {"error": "old_doc_id, title, and content are required"}
+    if has_secret(raw_title + "\n" + content):
+        return {"error": "Refused: potential secret/credential detected."}
+
+    cfg = load_config()
+    kb_id = cfg.get("WEKNORA_KB_ID", "")
+
+    del_st, _ = api_request(cfg, "DELETE", f"/api/v1/knowledge/{old_doc_id}")
+
+    full_title = format_title(mtype, raw_title)
+    today = datetime.date.today().isoformat()
+    tags_str = "[" + ", ".join(str(t).strip() for t in tags) + "]" if isinstance(tags, list) else str(tags)
+    body = f"""# {full_title}
+
+> Type: {mtype} | Scope: {scope} | Status: active | Supersedes: {old_doc_id} | Updated: {today}
+> Tags: {tags_str} | Source-Agent: {source_agent}
+> 替代说明：{reason}
+
+{content}
+"""
+    st, res = api_request(
+        cfg,
+        "POST",
+        f"/api/v1/knowledge-bases/{kb_id}/knowledge/manual",
+        {"title": full_title, "content": body, "status": "publish"},
+    )
+    if not (200 <= st < 300) or not isinstance(res, dict):
+        return {"error": f"WeKnora upload failed ({st}): {str(res)[:300]}"}
+
+    return {
+        "action": "superseded",
+        "deleted_old_doc_id": old_doc_id,
+        "delete_status": del_st,
+        "new_doc_id": (res.get("data") or {}).get("id"),
+        "title": full_title,
+    }
+
+
+def tool_list(args: dict) -> dict:
+    cfg = load_config()
+    prefix = str(args.get("prefix", "")).strip()
+    docs = list_all_docs(cfg)
+    result = []
+    for d in docs:
+        title = d.get("title") or ""
+        if prefix and not title.startswith(prefix):
+            continue
+        result.append(
+            {
+                "doc_id": d.get("id"),
+                "title": title,
+                "parse_status": d.get("parse_status"),
+                "updated_at": d.get("updated_at"),
+            }
+        )
+    return {"total": len(result), "memories": result}
+
+
+TOOLS = [
+    {
+        "name": "memory_get_core_profile",
+        "description": "Load the user's [L0-Profile] Core Profile and catalog of all active long-term memories directly from WeKnora.",
+        "inputSchema": {"type": "object", "properties": {}, "required": []},
+    },
+    {
+        "name": "memory_search",
+        "description": "Hybrid semantic + keyword search across the user's WeKnora long-term memory knowledge base.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Search query in Chinese or English"},
+                "type": {
+                    "type": "string",
+                    "enum": ["profile", "preference", "habit", "decision", "project", "playbook"],
+                    "description": "Optional memory category filter",
+                },
+                "top_k": {"type": "integer", "default": 5},
+            },
+            "required": ["query"],
+        },
+    },
+    {
+        "name": "memory_upsert",
+        "description": "Create or update a durable long-term memory directly in WeKnora (with automatic secret sanitization and title-based deduplication).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "type": {
+                    "type": "string",
+                    "enum": ["profile", "preference", "habit", "decision", "project", "playbook"],
+                },
+                "title": {"type": "string", "description": "Concise title (prefix like [L1-Pref] is added automatically)"},
+                "content": {"type": "string", "description": "Markdown body"},
+                "scope": {"type": "string", "default": "global"},
+                "tags": {"type": "array", "items": {"type": "string"}},
+                "source_agent": {"type": "string", "default": "unknown"},
+            },
+            "required": ["type", "title", "content"],
+        },
+    },
+    {
+        "name": "memory_supersede",
+        "description": "Delete an outdated preference or decision by doc_id from WeKnora and store the new active replacement.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "old_doc_id": {"type": "string", "description": "WeKnora doc_id of the outdated memory"},
+                "type": {
+                    "type": "string",
+                    "enum": ["preference", "habit", "decision", "project", "playbook"],
+                },
+                "title": {"type": "string"},
+                "content": {"type": "string"},
+                "reason": {"type": "string"},
+                "scope": {"type": "string", "default": "global"},
+                "tags": {"type": "array", "items": {"type": "string"}},
+                "source_agent": {"type": "string", "default": "unknown"},
+            },
+            "required": ["old_doc_id", "type", "title", "content"],
+        },
+    },
+    {
+        "name": "memory_list",
+        "description": "List all stored long-term memories in WeKnora (optionally filtered by prefix such as [L1-Pref], [L2-ADR], [L3-Project], [L4-SOP]).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "prefix": {"type": "string", "description": "Optional title prefix filter"},
+            },
+            "required": [],
+        },
+    },
+]
+
+TOOL_HANDLERS = {
+    "memory_get_core_profile": tool_get_core_profile,
+    "memory_search": tool_search,
+    "memory_upsert": tool_upsert,
+    "memory_supersede": tool_supersede,
+    "memory_list": tool_list,
+}
+
+
+def handle_rpc(msg: dict) -> dict | None:
+    method = msg.get("method")
+    req_id = msg.get("id")
+    params = msg.get("params") or {}
+
+    if method == "notifications/initialized":
+        return None
+    if method == "initialize":
+        return {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "personal-memory-mcp", "version": VERSION},
+            },
+        }
+    if method == "ping":
+        return {"jsonrpc": "2.0", "id": req_id, "result": {}}
+    if method == "tools/list":
+        return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOLS}}
+    if method == "tools/call":
+        name = params.get("name")
+        args = params.get("arguments") or {}
+        handler = TOOL_HANDLERS.get(name)
+        if not handler:
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32601, "message": f"Unknown tool: {name}"},
+            }
+        try:
+            res = handler(args)
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "content": [
+                        {"type": "text", "text": json.dumps(res, ensure_ascii=False, indent=2)}
+                    ]
+                },
+            }
+        except Exception as e:
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "isError": True,
+                    "content": [{"type": "text", "text": f"Error: {e}"}],
+                },
+            }
+    if req_id is None:
+        return None
+    return {
+        "jsonrpc": "2.0",
+        "id": req_id,
+        "error": {"code": -32601, "message": f"Method not found: {method}"},
+    }
+
+
+def run_stdio():
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        resp = handle_rpc(msg)
+        if resp is not None:
+            sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
+            sys.stdout.flush()
+
+
+class MCPHTTPHandler(BaseHTTPRequestHandler):
+    def log_message(self, format, *args):
+        return
+
+    def _send_json(self, status: int, payload: dict):
+        raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self.send_header("Allow", "GET, POST, OPTIONS")
+        self.end_headers()
+
+    def do_GET(self):
+        path = urllib.parse.urlsplit(self.path).path
+        if path in ("/health", "/mcp", "/memory-mcp", "/"):
+            self._send_json(
+                200,
+                {
+                    "status": "ok",
+                    "service": "personal-memory-mcp",
+                    "version": VERSION,
+                    "hint": "Use an MCP client with POST JSON-RPC 2.0 and Authorization: Bearer <token>.",
+                },
+            )
+            return
+        self._send_json(404, {"error": "not_found"})
+
+    def do_POST(self):
+        path = urllib.parse.urlsplit(self.path).path
+        if path not in ("/mcp", "/memory-mcp", "/"):
+            self._send_json(404, {"error": "not_found"})
+            return
+        cfg = load_config()
+        token = cfg.get("MEMORY_MCP_TOKEN", "").strip()
+        if token:
+            auth = self.headers.get("Authorization", "")
+            expected = f"Bearer {token}"
+            if not hmac.compare_digest(auth, expected):
+                self._send_json(401, {"error": "unauthorized"})
+                return
+        length = int(self.headers.get("Content-Length", "0"))
+        body = self.rfile.read(length).decode("utf-8", errors="replace")
+        try:
+            msg = json.loads(body)
+        except json.JSONDecodeError:
+            self._send_json(400, {"error": "invalid_json"})
+            return
+        resp = handle_rpc(msg)
+        if resp is None:
+            self.send_response(202)
+            self.end_headers()
+            return
+        self._send_json(200, resp)
+
+
+def run_http(host_override: str | None = None, port_override: int | None = None):
+    cfg = load_config()
+    host = host_override or cfg.get("MEMORY_MCP_HOST", "127.0.0.1")
+    port = int(port_override or cfg.get("MEMORY_MCP_PORT", "3789"))
+    srv = ThreadingHTTPServer((host, port), MCPHTTPHandler)
+
+    def _shutdown(_signum, _frame):
+        srv.shutdown()
+
+    signal.signal(signal.SIGTERM, _shutdown)
+    print(f"personal-memory-mcp (v{VERSION}) listening on http://{host}:{port}/mcp", flush=True)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()
+
+
+def run_check() -> int:
+    cfg = load_config()
+    missing = validate_config(cfg)
+    if missing:
+        print(f"[FAIL] Missing or placeholder config: {', '.join(missing)}", file=sys.stderr)
+        print("       Copy .env.example to .env and fill in your WeKnora credentials.", file=sys.stderr)
+        return 1
+    print(f"[OK] Config loaded (WEKNORA_BASE_URL={cfg['WEKNORA_BASE_URL']}, KB={cfg['WEKNORA_KB_ID']})")
+    try:
+        st, res = api_request(
+            cfg,
+            "GET",
+            f"/api/v1/knowledge-bases/{cfg['WEKNORA_KB_ID']}/knowledge?page=1&page_size=5",
+        )
+    except Exception as exc:
+        print(f"[FAIL] Unable to connect to WeKnora: {exc}", file=sys.stderr)
+        return 1
+    if st != 200 or not isinstance(res, dict):
+        print(f"[FAIL] WeKnora API returned HTTP {st}: {str(res)[:200]}", file=sys.stderr)
+        return 1
+    total = res.get("total", len(res.get("data") or []))
+    print(f"[OK] WeKnora connection verified! Active memories in KB: {total}")
+    token = (cfg.get("MEMORY_MCP_TOKEN") or "").strip()
+    if not token or "replace-with-random-token" in token:
+        print("[WARN] MEMORY_MCP_TOKEN is not set or still placeholder (required before exposing --http publicly).")
+    else:
+        print("[OK] MEMORY_MCP_TOKEN is configured.")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    global _CUSTOM_ENV_FILE
+    parser = argparse.ArgumentParser(
+        prog="personal-memory-mcp",
+        description="Personal Long-Term Memory MCP Server backed by WeKnora (zero external dependencies).",
+    )
+    parser.add_argument("--http", action="store_true", help="Run in Streamable HTTP mode instead of stdio")
+    parser.add_argument("--host", help="Override HTTP bind host (default: MEMORY_MCP_HOST or 127.0.0.1)")
+    parser.add_argument("--port", type=int, help="Override HTTP bind port (default: MEMORY_MCP_PORT or 3789)")
+    parser.add_argument("--env-file", type=Path, help="Explicit path to .env configuration file")
+    parser.add_argument("--check", action="store_true", help="Validate configuration and WeKnora connectivity")
+    parser.add_argument("--generate-token", action="store_true", help="Generate a cryptographically random Bearer token")
+    parser.add_argument("--version", action="version", version=f"personal-memory-mcp {VERSION}")
+    args = parser.parse_args(argv)
+
+    if args.env_file:
+        _CUSTOM_ENV_FILE = args.env_file
+    if args.generate_token:
+        print("mmcp_" + secrets.token_urlsafe(24))
+        return 0
+    if args.check:
+        return run_check()
+    if args.http:
+        run_http(host_override=args.host, port_override=args.port)
+        return 0
+    run_stdio()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

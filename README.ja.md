@@ -8,6 +8,7 @@
   <strong>日本語</strong>
 </p>
 
+[![CI](https://github.com/yuyang-lion/Personal-Memory-MCP-App/actions/workflows/ci.yml/badge.svg)](https://github.com/yuyang-lion/Personal-Memory-MCP-App/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero%20(stdlib)-2ea44f)](#)
@@ -23,7 +24,7 @@
 
 ![Memory Flow Interactive 構成図](./docs/assets/architecture-flow.svg)
 
-> **インタラクティブデモ（5言語対応）**: ブラウザで [docs/memory-flow-interactive.html](./docs/memory-flow-interactive.html)（`?lang=ja`）を開くと、4つのシナリオをステップごとに確認したり **▶ デモ** で自動再生できます。
+> **オンライン・インタラクティブデモ (GitHub Pages)**: [記憶フロー 4 シナリオ（5言語対応）](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-flow-interactive.html?lang=ja) | [AI 記憶判定・ルーティング](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-decision-flow.html)
 
 | シナリオ | トリガー | 処理フローと安全対策 | 主な呼び出し |
 | :--- | :--- | :--- | :--- |

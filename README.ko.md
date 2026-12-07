@@ -8,6 +8,7 @@
   <a href="./README.ja.md">日本語</a>
 </p>
 
+[![CI](https://github.com/yuyang-lion/Personal-Memory-MCP-App/actions/workflows/ci.yml/badge.svg)](https://github.com/yuyang-lion/Personal-Memory-MCP-App/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero%20(stdlib)-2ea44f)](#)
@@ -23,7 +24,7 @@
 
 ![Memory Flow Interactive 아키텍처](./docs/assets/architecture-flow.svg)
 
-> **인터랙티브 데모 (5개 언어 지원)**: 브라우저에서 [docs/memory-flow-interactive.html](./docs/memory-flow-interactive.html)(`?lang=ko`)을 열면 4가지 시나리오를 단계별로 클릭하거나 **▶ 데모**로 자동 재생할 수 있습니다.
+> **온라인 인터랙티브 데모 (GitHub Pages)**: [메모리 흐름 4대 시나리오 (5개 언어)](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-flow-interactive.html?lang=ko) | [AI 기억 판별·라우팅](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-decision-flow.html)
 
 | 시나리오 | 트리거 조건 | 핵심 흐름 및 보안 장치 | 주요 호출 |
 | :--- | :--- | :--- | :--- |

@@ -8,6 +8,7 @@
   <a href="./README.ja.md">日本語</a>
 </p>
 
+[![CI](https://github.com/yuyang-lion/Personal-Memory-MCP-App/actions/workflows/ci.yml/badge.svg)](https://github.com/yuyang-lion/Personal-Memory-MCP-App/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero%20(stdlib)-2ea44f)](#)
@@ -23,7 +24,7 @@
 
 ![Memory Flow Interactive Архитектура](./docs/assets/architecture-flow.svg)
 
-> **Интерактивная схема (5 языков)**: откройте [docs/memory-flow-interactive.html](./docs/memory-flow-interactive.html) (`?lang=ru`) в браузере, чтобы пошагово пройти все 4 сценария или запустить **▶ Демо**.
+> **Онлайн-демо (GitHub Pages)**: [Интерактивная архитектура (5 языков)](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-flow-interactive.html?lang=ru) | [Схема маршрутизации памяти AI](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-decision-flow.html)
 
 | Сценарий | Триггер | Поток данных и защита | Основной вызов |
 | :--- | :--- | :--- | :--- |

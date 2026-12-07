@@ -8,6 +8,7 @@
   <a href="./README.ja.md">日本語</a>
 </p>
 
+[![CI](https://github.com/yuyang-lion/Personal-Memory-MCP-App/actions/workflows/ci.yml/badge.svg)](https://github.com/yuyang-lion/Personal-Memory-MCP-App/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero%20(stdlib)-2ea44f)](#)
@@ -23,7 +24,7 @@
 
 ![Memory Flow Interactive 架构全景图](./docs/assets/architecture-flow.svg)
 
-> **完整动态交互版**：克隆仓库后用浏览器打开 [docs/memory-flow-interactive.html](./docs/memory-flow-interactive.html)（开启 GitHub Pages 后可直接在线交互），支持 4 大场景切换、逐步高亮与「▶ 演示」自动播放。
+> **在线动态交互演示（GitHub Pages）**：[记忆流转 4 场景（五语言）](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-flow-interactive.html) ｜ [AI 记忆判定与路由](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-decision-flow.html)（本地文件：[docs/memory-flow-interactive.html](./docs/memory-flow-interactive.html)）
 
 | 场景 | 触发条件 | 核心链路与安全机制 | 关键调用 |
 | :--- | :--- | :--- | :--- |

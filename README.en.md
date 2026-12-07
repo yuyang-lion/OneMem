@@ -8,6 +8,7 @@
   <a href="./README.ja.md">日本語</a>
 </p>
 
+[![CI](https://github.com/yuyang-lion/Personal-Memory-MCP-App/actions/workflows/ci.yml/badge.svg)](https://github.com/yuyang-lion/Personal-Memory-MCP-App/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero%20(stdlib)-2ea44f)](#)
@@ -23,7 +24,7 @@ A **zero-dependency** (pure Python 3.9+ standard library) cross-client AI long-t
 
 ![Memory Flow Interactive Architecture](./docs/assets/architecture-flow.svg)
 
-> **Interactive Demo (5 Languages)**: Open [docs/memory-flow-interactive.html](./docs/memory-flow-interactive.html) in your browser (`?lang=en`) to step through all 4 scenarios interactively or click **▶ Play**.
+> **Live Interactive Demos (GitHub Pages)**: [Memory Flow (5 Languages)](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-flow-interactive.html?lang=en) | [AI Memory Decision & Routing](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-decision-flow.html)
 
 | Scenario | Trigger | Core Flow & Safeguards | Key Call |
 | :--- | :--- | :--- | :--- |

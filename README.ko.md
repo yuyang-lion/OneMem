@@ -15,6 +15,8 @@
 
 **외부 의존성이 전혀 없는**(순수 Python 3.9+ 표준 라이브러리) 멀티 클라이언트 AI 장기 기억 MCP 서버입니다. 클라우드 **WeKnora**를 단일 진실 공급원(SSOT)이자 하이브리드 시맨틱 검색 엔진으로 사용하여 **Antigravity / Claude Desktop / Cursor / OpenCode / WorkBuddy / Paseo (Codex & Claude Code) / Gemini / Muse AI / DeepSeek Harness (dsh) / ChatGPT (Web & iOS)** 전체에서 하나의 장기 기억을 공유합니다.
 
+> **주의사항**: 직접 호스팅한 **WeKnora** 서버 또는 소속 회사/조직에서 제공하는 WeKnora 서버가 필요합니다.
+
 ---
 
 ## 동적 아키텍처 및 4대 핵심 메모리 흐름

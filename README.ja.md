@@ -15,6 +15,8 @@
 
 **外部依存ゼロ**（Python 3.9+ 標準ライブラリのみ）で動作する、マルチクライアント対応 AI 長期記憶 MCP サーバーです。クラウド上の **WeKnora** を単一信頼源（SSOT）兼ハイブリッド検索エンジンとして利用し、**Antigravity / Claude Desktop / Cursor / OpenCode / WorkBuddy / Paseo (Codex & Claude Code) / Gemini / Muse AI / DeepSeek Harness (dsh) / ChatGPT（Web・iOS）** 間で長期記憶をシームレスに共有します。
 
+> **ご注意**：ご利用にはご自身で構築した **WeKnora** サーバー、または所属企業・組織から提供される WeKnora サーバーが必要です。
+
 ---
 
 ## インタラクティブ構成図と 4 つの記憶フロー

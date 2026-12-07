@@ -15,6 +15,8 @@
 
 A **zero-dependency** (pure Python 3.9+ standard library) cross-client AI long-term memory MCP server backed by **WeKnora** as the Single Source of Truth (SSOT) and hybrid semantic search engine. Seamlessly share durable memory across **Antigravity / Claude Desktop / Cursor / OpenCode / WorkBuddy / Paseo (Codex & Claude Code) / Gemini / Muse AI / DeepSeek Harness (dsh) / ChatGPT (Web & iOS)**.
 
+> **Important Note**: You need your own self-hosted **WeKnora** server (or a WeKnora server provided by your organization) as the backend knowledge base.
+
 ---
 
 ## Interactive Architecture & 4 Core Memory Flows

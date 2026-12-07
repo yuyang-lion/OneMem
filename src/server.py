@@ -22,6 +22,7 @@ import secrets
 import signal
 import ssl
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -662,8 +663,12 @@ def run_http(host_override: str | None = None, port_override: int | None = None)
     port = int(port_override or cfg.get("MEMORY_MCP_PORT", "3789"))
     srv = ThreadingHTTPServer((host, port), MCPHTTPHandler)
 
+    srv.daemon_threads = True
+
     def _shutdown(_signum, _frame):
-        srv.shutdown()
+        # shutdown() blocks until serve_forever() exits; calling it directly from
+        # the signal handler (same thread) deadlocks, so run it in a helper thread.
+        threading.Thread(target=srv.shutdown, daemon=True).start()
 
     signal.signal(signal.SIGTERM, _shutdown)
     print(f"personal-memory-mcp (v{VERSION}) listening on http://{host}:{port}/mcp", flush=True)

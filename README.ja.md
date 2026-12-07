@@ -25,6 +25,8 @@
 ![Memory Flow Interactive 構成図](./docs/assets/architecture-flow.svg)
 
 > **オンライン・インタラクティブデモ (GitHub Pages)**: [記憶フロー 4 シナリオ（5言語対応）](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-flow-interactive.html?lang=ja) | [AI 記憶判定・ルーティング](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-decision-flow.html)
+>
+> **インストールウィザード**: [SQLite(設定不要)か WeKnora を選んでコマンドを生成](https://yuyang-lion.github.io/Personal-Memory-MCP-App/install-wizard.html?lang=ja)
 
 | シナリオ | トリガー | 処理フローと安全対策 | 主な呼び出し |
 | :--- | :--- | :--- | :--- |

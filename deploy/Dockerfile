@@ -9,7 +9,7 @@ RUN addgroup --system app && adduser --system --ingroup app app
 WORKDIR /app
 COPY src/server.py src/backup_to_markdown.py /app/
 
-RUN chown -R app:app /app
+RUN mkdir -p /app/data && chown -R app:app /app
 USER app
 
 ENV MEMORY_MCP_HOST=0.0.0.0 \

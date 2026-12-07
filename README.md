@@ -25,6 +25,8 @@
 ![Memory Flow Interactive 架构全景图](./docs/assets/architecture-flow.svg)
 
 > **在线动态交互演示（GitHub Pages）**：[记忆流转 4 场景（五语言）](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-flow-interactive.html) ｜ [AI 记忆判定与路由](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-decision-flow.html)（本地文件：[docs/memory-flow-interactive.html](./docs/memory-flow-interactive.html)）
+>
+> **安装向导**：[选择 SQLite（零部署）或 WeKnora，一键生成安装命令](https://yuyang-lion.github.io/Personal-Memory-MCP-App/install-wizard.html?lang=zh)
 
 | 场景 | 触发条件 | 核心链路与安全机制 | 关键调用 |
 | :--- | :--- | :--- | :--- |

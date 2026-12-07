@@ -17,6 +17,7 @@ services:
       MEMORY_MCP_PORT: "${MEMORY_MCP_PORT:-3789}"
     volumes:
       - ./backups:/app/backups
+      - memory_data:/app/data   # SQLite backend database (MEMORY_DB_PATH=/app/data/memory.db)
     healthcheck:
       test:
         [
@@ -49,5 +50,6 @@ services:
       - caddy_config:/config
 
 volumes:
+  memory_data:
   caddy_data:
   caddy_config:

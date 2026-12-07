@@ -25,6 +25,8 @@
 ![Memory Flow Interactive 아키텍처](./docs/assets/architecture-flow.svg)
 
 > **온라인 인터랙티브 데모 (GitHub Pages)**: [메모리 흐름 4대 시나리오 (5개 언어)](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-flow-interactive.html?lang=ko) | [AI 기억 판별·라우팅](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-decision-flow.html)
+>
+> **설치 마법사**: [SQLite(무설정) 또는 WeKnora를 선택해 설치 명령 생성](https://yuyang-lion.github.io/Personal-Memory-MCP-App/install-wizard.html?lang=ko)
 
 | 시나리오 | 트리거 조건 | 핵심 흐름 및 보안 장치 | 주요 호출 |
 | :--- | :--- | :--- | :--- |

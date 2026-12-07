@@ -151,6 +151,82 @@ class TestRPCAndTools(unittest.TestCase):
         self.assertNotIn("DELETE", [c.args[1] for c in mock_api.call_args_list])
 
 
+class TestBackendSelection(unittest.TestCase):
+    def test_default_backend_is_weknora(self):
+        # Existing deployments never set MEMORY_BACKEND and must keep using WeKnora.
+        self.assertIsInstance(server.get_backend({}), server.WeKnoraBackend)
+        self.assertIsInstance(server.get_backend({"MEMORY_BACKEND": ""}), server.WeKnoraBackend)
+        self.assertIsInstance(server.get_backend({"MEMORY_BACKEND": "weknora"}), server.WeKnoraBackend)
+
+    def test_sqlite_backend_selected(self):
+        with tempfile.TemporaryDirectory() as d:
+            be = server.get_backend({"MEMORY_BACKEND": "SQLite", "MEMORY_DB_PATH": os.path.join(d, "m.db")})
+            self.assertIsInstance(be, server.SQLiteBackend)
+
+
+class TestSQLiteTools(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.cfg = {"MEMORY_BACKEND": "sqlite", "MEMORY_DB_PATH": os.path.join(self._tmp.name, "m.db")}
+        p = mock.patch("server.load_config", return_value=self.cfg)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_upsert_list_search_roundtrip(self):
+        r = server.tool_upsert(
+            {"type": "preference", "title": "Python tooling", "content": "Prefer uv over pip.", "tags": ["py"]}
+        )
+        self.assertEqual(r["action"], "created")
+        listing = server.tool_list({})
+        self.assertEqual(listing["total"], 1)
+        self.assertEqual(listing["memories"][0]["title"], "[L1-Pref] Python tooling")
+        hit = server.tool_search({"query": "uv"})  # short term -> LIKE fallback
+        self.assertEqual(len(hit["results"]), 1)
+        hit = server.tool_search({"query": "Prefer", "type": "preference"})
+        self.assertEqual(len(hit["results"]), 1)
+        self.assertEqual(server.tool_search({"query": "Prefer", "type": "decision"})["results"], [])
+
+    def test_upsert_same_title_replaces_without_duplicates(self):
+        a = server.tool_upsert({"type": "preference", "title": "Editor", "content": "vim"})
+        b = server.tool_upsert({"type": "preference", "title": "Editor", "content": "neovim"})
+        self.assertEqual(b["action"], "updated")
+        self.assertEqual(b["replaced_doc_id"], a["doc_id"])
+        self.assertEqual(server.tool_list({})["total"], 1)
+        self.assertIn("neovim", server.tool_search({"query": "neovim"})["results"][0]["content"])
+        self.assertEqual(server.tool_search({"query": "vim"})["results"][0]["doc_id"], b["doc_id"])
+
+    def test_chinese_search(self):
+        server.tool_upsert({"type": "decision", "title": "数据库选型", "content": "决定使用 SQLite 做本地存储方案"})
+        self.assertEqual(len(server.tool_search({"query": "本地存储"})["results"]), 1)  # trigram
+        self.assertEqual(len(server.tool_search({"query": "选型"})["results"]), 1)  # short -> LIKE
+
+    def test_supersede_and_core_profile(self):
+        old = server.tool_upsert({"type": "decision", "title": "Use X", "content": "old"})
+        new = server.tool_supersede(
+            {"old_doc_id": old["doc_id"], "type": "decision", "title": "Use Y", "content": "newer"}
+        )
+        self.assertEqual(new["delete_status"], 200)
+        self.assertEqual(server.tool_list({})["total"], 1)
+        server.tool_upsert({"type": "profile", "title": "me", "content": "I am a developer."})
+        prof = server.tool_get_core_profile({})
+        self.assertIn("developer", prof["core_profile"])
+        self.assertEqual(prof["total_memories"], 2)
+
+    def test_supersede_missing_old_doc_still_keeps_new(self):
+        res = server.tool_supersede({"old_doc_id": "nope", "type": "decision", "title": "Z", "content": "c"})
+        self.assertEqual(res["delete_status"], 404)
+        self.assertEqual(server.tool_list({})["total"], 1)
+
+    def test_secret_still_blocked(self):
+        res = server.tool_upsert({"type": "playbook", "title": "k", "content": "token sk-abcdefghijklmnop12345"})
+        self.assertIn("Refused", res["error"])
+        self.assertEqual(server.tool_list({})["total"], 0)
+
+    def test_check_reports_sqlite(self):
+        self.assertEqual(server.run_check(), 0)
+
+
 class TestHTTPTransport(unittest.TestCase):
     def _invoke_handler(self, method: str, path: str, body: bytes = b"", headers: dict | None = None):
         import io

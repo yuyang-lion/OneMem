@@ -20,6 +20,7 @@ import os
 import re
 import secrets
 import signal
+import sqlite3
 import ssl
 import sys
 import threading
@@ -27,6 +28,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -65,6 +67,8 @@ ENV_KEYS = (
     "WEKNORA_API_KEY",
     "WEKNORA_KB_ID",
     "WEKNORA_VERIFY_SSL",
+    "MEMORY_BACKEND",
+    "MEMORY_DB_PATH",
     "MEMORY_MCP_HOST",
     "MEMORY_MCP_PORT",
     "MEMORY_MCP_TOKEN",
@@ -225,6 +229,207 @@ def read_doc_content(cfg: dict, doc_id: str) -> str:
     return "\n\n".join(parts)
 
 
+# ---------------------------------------------------------------------------
+# Storage backends
+#   weknora (default, when MEMORY_BACKEND is unset) | sqlite (zero-deploy local)
+# Common interface:
+#   list_docs() -> [{id,title,parse_status,updated_at}]
+#   read_doc(doc_id) -> str
+#   create_doc(title, body) -> (new_id | None, error | None)
+#   delete_doc(doc_id) -> http-like status int
+#   search(query, top_k) -> [{doc_id,title,score,content}]
+# ---------------------------------------------------------------------------
+
+
+class WeKnoraBackend:
+    name = "weknora"
+
+    def __init__(self, cfg: dict):
+        self.cfg = cfg
+
+    def list_docs(self) -> list[dict]:
+        return list_all_docs(self.cfg)
+
+    def read_doc(self, doc_id: str) -> str:
+        return read_doc_content(self.cfg, doc_id)
+
+    def create_doc(self, title: str, body: str):
+        kb_id = self.cfg.get("WEKNORA_KB_ID", "")
+        st, res = api_request(
+            self.cfg,
+            "POST",
+            f"/api/v1/knowledge-bases/{kb_id}/knowledge/manual",
+            {"title": title, "content": body, "status": "publish"},
+        )
+        if not (200 <= st < 300) or not isinstance(res, dict):
+            return None, f"WeKnora upload failed ({st}): {str(res)[:300]}"
+        return (res.get("data") or {}).get("id"), None
+
+    def delete_doc(self, doc_id: str) -> int:
+        st, _ = api_request(self.cfg, "DELETE", f"/api/v1/knowledge/{doc_id}")
+        return st
+
+    def search(self, query: str, top_k: int) -> list[dict]:
+        kb_id = self.cfg["WEKNORA_KB_ID"]
+        qs = urllib.parse.urlencode({"query_text": query, "match_count": max(top_k * 2, 10)})
+        st, res = api_request(self.cfg, "GET", f"/api/v1/knowledge-bases/{kb_id}/hybrid-search?{qs}")
+        items: list = []
+        if st == 200 and isinstance(res, dict):
+            data = res.get("data") or []
+            if isinstance(data, dict):
+                data = data.get("results") or data.get("chunks") or []
+            items = data
+        return [
+            {
+                "doc_id": it.get("knowledge_id") or it.get("doc_id"),
+                "title": it.get("knowledge_title") or it.get("title") or "",
+                "score": it.get("score"),
+                "content": it.get("content", ""),
+            }
+            for it in items
+        ]
+
+
+class SQLiteBackend:
+    """Zero-dependency local backend: one SQLite file, FTS5 trigram search with LIKE fallback."""
+
+    name = "sqlite"
+
+    def __init__(self, cfg: dict):
+        raw = (cfg.get("MEMORY_DB_PATH") or "").strip()
+        self.path = Path(raw).expanduser() if raw else Path.home() / ".config" / "memory-mcp" / "memory.db"
+        self._init_schema()
+
+    def _connect(self) -> sqlite3.Connection:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(self.path), timeout=10)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+        except sqlite3.DatabaseError:
+            pass
+        return conn
+
+    def _init_schema(self) -> None:
+        conn = self._connect()
+        try:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS docs ("
+                "id TEXT PRIMARY KEY, title TEXT NOT NULL, content TEXT NOT NULL, "
+                "created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"
+            )
+            self.fts = True
+            try:
+                conn.execute(
+                    "CREATE VIRTUAL TABLE IF NOT EXISTS docs_fts USING fts5(title, content, tokenize='trigram')"
+                )
+            except sqlite3.OperationalError:
+                self.fts = False  # FTS5/trigram unavailable -> LIKE fallback
+            conn.commit()
+        finally:
+            conn.close()
+
+    def list_docs(self) -> list[dict]:
+        conn = self._connect()
+        try:
+            rows = conn.execute("SELECT id, title, updated_at FROM docs ORDER BY updated_at DESC").fetchall()
+        finally:
+            conn.close()
+        return [
+            {"id": r["id"], "title": r["title"], "parse_status": "completed", "updated_at": r["updated_at"]}
+            for r in rows
+        ]
+
+    def read_doc(self, doc_id: str) -> str:
+        conn = self._connect()
+        try:
+            row = conn.execute("SELECT content FROM docs WHERE id = ?", (doc_id,)).fetchone()
+        finally:
+            conn.close()
+        return row["content"] if row else ""
+
+    def create_doc(self, title: str, body: str):
+        new_id = uuid.uuid4().hex
+        now = datetime.datetime.now().isoformat(timespec="seconds")
+        conn = self._connect()
+        try:
+            cur = conn.execute(
+                "INSERT INTO docs (id, title, content, created_at, updated_at) VALUES (?,?,?,?,?)",
+                (new_id, title, body, now, now),
+            )
+            if self.fts:
+                conn.execute(
+                    "INSERT INTO docs_fts (rowid, title, content) VALUES (?,?,?)", (cur.lastrowid, title, body)
+                )
+            conn.commit()
+        except sqlite3.Error as e:
+            conn.rollback()
+            return None, f"SQLite write failed: {e}"
+        finally:
+            conn.close()
+        return new_id, None
+
+    def delete_doc(self, doc_id: str) -> int:
+        conn = self._connect()
+        try:
+            row = conn.execute("SELECT rowid FROM docs WHERE id = ?", (doc_id,)).fetchone()
+            if not row:
+                return 404
+            if self.fts:
+                conn.execute("DELETE FROM docs_fts WHERE rowid = ?", (row[0],))
+            conn.execute("DELETE FROM docs WHERE id = ?", (doc_id,))
+            conn.commit()
+            return 200
+        except sqlite3.Error:
+            conn.rollback()
+            return 500
+        finally:
+            conn.close()
+
+    def search(self, query: str, top_k: int) -> list[dict]:
+        terms = [t for t in query.split() if t]
+        if not terms:
+            return []
+        limit = max(top_k * 2, 10)
+        conn = self._connect()
+        try:
+            rows: list = []
+            fts_terms = [t for t in terms if len(t) >= 3]
+            if self.fts and fts_terms:
+                match = " OR ".join('"' + t.replace('"', '""') + '"' for t in fts_terms)
+                try:
+                    rows = conn.execute(
+                        "SELECT d.id, d.title, d.content, -bm25(docs_fts) AS score FROM docs_fts "
+                        "JOIN docs d ON d.rowid = docs_fts.rowid WHERE docs_fts MATCH ? "
+                        "ORDER BY bm25(docs_fts) LIMIT ?",
+                        (match, limit),
+                    ).fetchall()
+                except sqlite3.OperationalError:
+                    rows = []
+            if not rows:  # short CJK terms / no FTS / no hits
+                clause = " OR ".join(["title LIKE ? OR content LIKE ?"] * len(terms))
+                params: list = []
+                for t in terms:
+                    params += [f"%{t}%", f"%{t}%"]
+                rows = conn.execute(
+                    f"SELECT id, title, content, 0.0 AS score FROM docs WHERE {clause} "
+                    "ORDER BY updated_at DESC LIMIT ?",
+                    params + [limit],
+                ).fetchall()
+        finally:
+            conn.close()
+        return [
+            {"doc_id": r["id"], "title": r["title"], "score": r["score"], "content": r["content"]} for r in rows
+        ]
+
+
+def get_backend(cfg: dict):
+    name = (cfg.get("MEMORY_BACKEND") or "weknora").strip().lower()
+    if name == "sqlite":
+        return SQLiteBackend(cfg)
+    return WeKnoraBackend(cfg)
+
+
 def format_title(mtype: str, raw_title: str, lang: str = "zh") -> str:
     prefix = TYPE_TO_PREFIX.get(mtype, "[L4-SOP]")
     t = raw_title.strip()
@@ -241,7 +446,8 @@ def format_title(mtype: str, raw_title: str, lang: str = "zh") -> str:
 
 def tool_get_core_profile(_args: dict) -> dict:
     cfg = load_config()
-    docs = list_all_docs(cfg)
+    be = get_backend(cfg)
+    docs = be.list_docs()
     core_doc = None
     catalog = []
     for d in docs:
@@ -256,7 +462,7 @@ def tool_get_core_profile(_args: dict) -> dict:
         )
         if title.startswith("[L0-Profile]") or "个人核心画像" in title:
             core_doc = d
-    core_text = read_doc_content(cfg, core_doc["id"]) if core_doc else ""
+    core_text = be.read_doc(core_doc["id"]) if core_doc else ""
     return {
         "core_profile_doc_id": core_doc["id"] if core_doc else None,
         "core_profile": core_text,
@@ -267,7 +473,7 @@ def tool_get_core_profile(_args: dict) -> dict:
 
 def tool_search(args: dict) -> dict:
     cfg = load_config()
-    kb_id = cfg["WEKNORA_KB_ID"]
+    be = get_backend(cfg)
     query = str(args.get("query", "")).strip()
     top_k = int(args.get("top_k", 5))
     type_filter = str(args.get("type", "")).strip().lower()
@@ -276,23 +482,14 @@ def tool_search(args: dict) -> dict:
     if not query:
         return {"error": "query is required"}
 
-    qs = urllib.parse.urlencode({"query_text": query, "match_count": max(top_k * 2, 10)})
-    st, res = api_request(cfg, "GET", f"/api/v1/knowledge-bases/{kb_id}/hybrid-search?{qs}")
-    items = []
-    if st == 200 and isinstance(res, dict):
-        data = res.get("data") or []
-        if isinstance(data, dict):
-            data = data.get("results") or data.get("chunks") or []
-        items = data
-
     cleaned = []
-    for it in items:
-        title = it.get("knowledge_title") or it.get("title") or ""
+    for it in be.search(query, top_k):
+        title = it.get("title") or ""
         if prefix_filter and not title.startswith(prefix_filter):
             continue
         cleaned.append(
             {
-                "doc_id": it.get("knowledge_id") or it.get("doc_id"),
+                "doc_id": it.get("doc_id"),
                 "title": title,
                 "score": it.get("score"),
                 "content": it.get("content", ""),
@@ -319,14 +516,14 @@ def tool_upsert(args: dict) -> dict:
         }
 
     cfg = load_config()
-    kb_id = cfg.get("WEKNORA_KB_ID", "")
+    be = get_backend(cfg)
     lang = _normalize_lang(cfg.get("MEMORY_MCP_LANG"))
 
     full_title = format_title(mtype, raw_title, lang=lang)
     today = datetime.date.today().isoformat()
     tags_str = "[" + ", ".join(str(t).strip() for t in tags) + "]" if isinstance(tags, list) else str(tags)
 
-    existing_docs = list_all_docs(cfg)
+    existing_docs = be.list_docs()
     replaced_id = None
     for d in existing_docs:
         dtitle = d.get("title") or ""
@@ -341,16 +538,10 @@ def tool_upsert(args: dict) -> dict:
 
 {content}
 """
-    st, res = api_request(
-        cfg,
-        "POST",
-        f"/api/v1/knowledge-bases/{kb_id}/knowledge/manual",
-        {"title": full_title, "content": body, "status": "publish"},
-    )
-    if not (200 <= st < 300) or not isinstance(res, dict):
-        return {"error": f"WeKnora upload failed ({st}): {str(res)[:300]}"}
+    new_id, err = be.create_doc(full_title, body)
+    if err:
+        return {"error": err}
 
-    new_id = (res.get("data") or {}).get("id")
     out = {
         "action": "updated" if replaced_id else "created",
         "doc_id": new_id,
@@ -359,7 +550,7 @@ def tool_upsert(args: dict) -> dict:
     }
     # Write-then-delete: old doc is removed only after the new one is safely stored.
     if replaced_id and replaced_id != new_id:
-        del_st, _ = api_request(cfg, "DELETE", f"/api/v1/knowledge/{replaced_id}")
+        del_st = be.delete_doc(replaced_id)
         if not (200 <= del_st < 300):
             out["warning"] = f"new doc saved but old doc delete failed ({del_st}); duplicate may remain"
     return out
@@ -381,7 +572,7 @@ def tool_supersede(args: dict) -> dict:
         return {"error": "Refused: potential secret/credential detected."}
 
     cfg = load_config()
-    kb_id = cfg.get("WEKNORA_KB_ID", "")
+    be = get_backend(cfg)
     lang = _normalize_lang(cfg.get("MEMORY_MCP_LANG"))
     if not reason:
         reason = DEFAULT_SUPERSEDE_REASONS.get(lang, DEFAULT_SUPERSEDE_REASONS["zh"])
@@ -397,22 +588,17 @@ def tool_supersede(args: dict) -> dict:
 
 {content}
 """
-    st, res = api_request(
-        cfg,
-        "POST",
-        f"/api/v1/knowledge-bases/{kb_id}/knowledge/manual",
-        {"title": full_title, "content": body, "status": "publish"},
-    )
-    if not (200 <= st < 300) or not isinstance(res, dict):
-        return {"error": f"WeKnora upload failed ({st}): {str(res)[:300]}; old doc kept"}
+    new_id, err = be.create_doc(full_title, body)
+    if err:
+        return {"error": f"{err}; old doc kept"}
 
     # Write-then-delete: remove old doc only after the new one is stored.
-    del_st, _ = api_request(cfg, "DELETE", f"/api/v1/knowledge/{old_doc_id}")
+    del_st = be.delete_doc(old_doc_id)
     return {
         "action": "superseded",
         "deleted_old_doc_id": old_doc_id,
         "delete_status": del_st,
-        "new_doc_id": (res.get("data") or {}).get("id"),
+        "new_doc_id": new_id,
         "title": full_title,
     }
 
@@ -420,7 +606,7 @@ def tool_supersede(args: dict) -> dict:
 def tool_list(args: dict) -> dict:
     cfg = load_config()
     prefix = str(args.get("prefix", "")).strip()
-    docs = list_all_docs(cfg)
+    docs = get_backend(cfg).list_docs()
     result = []
     for d in docs:
         title = d.get("title") or ""
@@ -682,6 +868,21 @@ def run_http(host_override: str | None = None, port_override: int | None = None)
 
 def run_check() -> int:
     cfg = load_config()
+    if (cfg.get("MEMORY_BACKEND") or "weknora").strip().lower() == "sqlite":
+        try:
+            be = SQLiteBackend(cfg)
+            total = len(be.list_docs())
+        except Exception as exc:
+            print(f"[FAIL] Unable to open SQLite database: {exc}", file=sys.stderr)
+            return 1
+        mode = "FTS5 trigram" if be.fts else "LIKE fallback (FTS5 unavailable)"
+        print(f"[OK] SQLite backend ready: {be.path} (search: {mode}, memories: {total})")
+        token = (cfg.get("MEMORY_MCP_TOKEN") or "").strip()
+        if not token or "replace-with-random-token" in token:
+            print("[WARN] MEMORY_MCP_TOKEN is not set or still placeholder (required before exposing --http publicly).")
+        else:
+            print("[OK] MEMORY_MCP_TOKEN is configured.")
+        return 0
     missing = validate_config(cfg)
     if missing:
         print(f"[FAIL] Missing or placeholder config: {', '.join(missing)}", file=sys.stderr)

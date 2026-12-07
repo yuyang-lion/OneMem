@@ -7,9 +7,14 @@
 #   2) systemd - Linux systemd service (7x24 bare-metal HTTP MCP + optional Tailscale Funnel)
 #   3) local   - Local stdio setup for macOS/Linux IDE & CLI clients
 #
+# Storage backends:
+#   sqlite   - zero-deploy local SQLite file (default for new users, no WeKnora needed)
+#   weknora  - WeKnora knowledge base (semantic search, needs a running WeKnora)
+#
 # Usage:
 #   ./install.sh
-#   ./install.sh --mode docker
+#   ./install.sh --backend sqlite --mode local
+#   ./install.sh --backend weknora --mode docker
 #   ./install.sh --mode systemd
 #   ./install.sh --mode local
 #   curl -fsSL https://raw.githubusercontent.com/yuyang-lion/Personal-Memory-MCP-App/main/install.sh | bash
@@ -20,6 +25,7 @@ set -euo pipefail
 REPO_URL="${PERSONAL_MEMORY_REPO_URL:-https://github.com/yuyang-lion/Personal-Memory-MCP-App.git}"
 INSTALL_DIR="${PERSONAL_MEMORY_DIR:-$HOME/.local/share/personal-memory-mcp}"
 MODE=""
+BACKEND=""
 ENABLE_CADDY="false"
 SKIP_CHECK="false"
 
@@ -45,6 +51,7 @@ usage() {
 Personal Long-Term Memory MCP — One-Click Installer
 
 Options:
+  --backend <sqlite|weknora>      Storage backend (interactive prompt if omitted)
   --mode <docker|systemd|local>   Deployment mode (interactive prompt if omitted)
   --dir <path>                    Target directory when run via curl | bash
   --caddy                         Enable Caddy automatic HTTPS profile (docker mode)
@@ -55,6 +62,7 @@ EOF
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --backend)    BACKEND="${2:-}"; shift 2 ;;
     --mode)       MODE="${2:-}"; shift 2 ;;
     --dir)        INSTALL_DIR="${2:-}"; shift 2 ;;
     --caddy)      ENABLE_CADDY="true"; shift ;;
@@ -94,7 +102,26 @@ fi
 }
 ok "Python detected: $("$PYTHON_BIN" --version) ($PYTHON_BIN)"
 
-# 3. Choose deployment mode
+# 3a. Choose storage backend
+if [[ -z "$BACKEND" ]]; then
+  printf "\n${C_BOLD}Select storage backend:${C_RESET}\n"
+  printf "  1) ${C_GREEN}sqlite${C_RESET}  — Local SQLite file, zero setup (recommended to get started in 1 minute)\n"
+  printf "  2) ${C_GREEN}weknora${C_RESET} — WeKnora knowledge base (semantic search; requires a running WeKnora + API key)\n"
+  printf "\nEnter choice [1-2] (default: 1): "
+  read -r bchoice || bchoice="1"
+  case "${bchoice:-1}" in
+    1|sqlite)  BACKEND="sqlite" ;;
+    2|weknora) BACKEND="weknora" ;;
+    *)         err "Invalid choice: $bchoice"; exit 1 ;;
+  esac
+fi
+case "$BACKEND" in
+  sqlite|weknora) ;;
+  *) err "Invalid --backend: $BACKEND (use sqlite or weknora)"; exit 1 ;;
+esac
+info "Selected backend: $BACKEND"
+
+# 3b. Choose deployment mode
 if [[ -z "$MODE" ]]; then
   printf "\n${C_BOLD}Select deployment mode:${C_RESET}\n"
   printf "  1) ${C_GREEN}docker${C_RESET}  — Docker Compose 7x24 HTTP MCP (recommended for servers / VPS)\n"
@@ -127,6 +154,8 @@ else
 fi
 
 if [[ "${overwrite:-n}" =~ ^[Yy]$ ]]; then
+  WEKNORA_BASE_URL="" WEKNORA_API_KEY="" WEKNORA_KB_ID="" WEKNORA_VERIFY_SSL="true" MEMORY_DB_PATH=""
+  if [[ "$BACKEND" == "weknora" ]]; then
   printf "\n${C_BOLD}Configure WeKnora Connection:${C_RESET}\n"
   default_url="https://your-weknora-host"
   if [[ "$MODE" == "docker" ]]; then
@@ -153,6 +182,14 @@ if [[ "${overwrite:-n}" =~ ^[Yy]$ ]]; then
   else
     WEKNORA_VERIFY_SSL="true"
   fi
+  else
+    if [[ "$MODE" == "docker" ]]; then
+      MEMORY_DB_PATH="/app/data/memory.db"
+    else
+      MEMORY_DB_PATH="$WORK_DIR/data/memory.db"
+    fi
+    info "SQLite database: $MEMORY_DB_PATH (no WeKnora configuration needed)"
+  fi
 
   printf "MEMORY_MCP_PORT [3789]: "
   read -r port_in || port_in=""
@@ -176,6 +213,8 @@ if [[ "${overwrite:-n}" =~ ^[Yy]$ ]]; then
   fi
 
   cat > "$ENV_FILE" <<EOF
+MEMORY_BACKEND=${BACKEND}
+MEMORY_DB_PATH=${MEMORY_DB_PATH}
 WEKNORA_BASE_URL=${WEKNORA_BASE_URL}
 WEKNORA_API_KEY=${WEKNORA_API_KEY}
 WEKNORA_KB_ID=${WEKNORA_KB_ID}
@@ -195,14 +234,17 @@ fi
 # shellcheck disable=SC1090
 set -a; source "$ENV_FILE"; set +a
 MEMORY_MCP_PORT="${MEMORY_MCP_PORT:-3789}"
+# Honour backend recorded in an existing .env (kept when not overwritten)
+BACKEND="${MEMORY_BACKEND:-weknora}"
 
 # 5. Connectivity check (unless skipped)
-if [[ "$SKIP_CHECK" != "true" && "$MODE" != "docker" ]]; then
-  info "Verifying WeKnora connectivity..."
-  if "$PYTHON_BIN" "$WORK_DIR/src/server.py" --env-file "$ENV_FILE" --check; then
-    ok "WeKnora connectivity check passed."
+if [[ "$SKIP_CHECK" != "true" && ( "$MODE" != "docker" ) ]]; then
+  info "Verifying ${BACKEND} backend..."
+  CHECK_ENV="$ENV_FILE"
+  if "$PYTHON_BIN" "$WORK_DIR/src/server.py" --env-file "$CHECK_ENV" --check; then
+    ok "Backend check passed."
   else
-    warn "Connectivity check failed. Please verify WEKNORA_BASE_URL / API_KEY / KB_ID in $ENV_FILE."
+    warn "Backend check failed. Please review $ENV_FILE."
   fi
 fi
 

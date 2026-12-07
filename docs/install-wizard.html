@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Install Wizard — Personal Long-Term Memory MCP</title>
+  <style>
+    :root {
+      --bg: #0b0e14; --panel: #121722; --panel-2: #171d2b; --border: #263043;
+      --text: #e2e8f0; --muted: #8b9bb4; --blue: #3b82f6; --green: #22c55e; --amber: #f59e0b;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg); color: var(--text); min-height: 100vh; padding: 24px 16px;
+      display: flex; flex-direction: column; align-items: center;
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Apple SD Gothic Neo", "Hiragino Sans", "Segoe UI", Roboto, sans-serif;
+    }
+    .app { width: 100%; max-width: 960px; background: #0f131c; border: 1px solid var(--border); border-radius: 16px; overflow: hidden; box-shadow: 0 24px 60px rgba(0,0,0,.5); }
+    .topbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 20px; background: var(--panel); border-bottom: 1px solid var(--border); }
+    .title { font-size: 15.5px; font-weight: 700; }
+    .langs button { background: transparent; color: var(--muted); border: 1px solid var(--border); border-radius: 8px; padding: 4px 10px; margin-left: 4px; cursor: pointer; font-size: 12.5px; }
+    .langs button.active { color: #fff; background: var(--blue); border-color: var(--blue); }
+    .body { padding: 20px; display: grid; gap: 22px; }
+    h2 { font-size: 14px; margin-bottom: 10px; }
+    h2 .n { display: inline-block; width: 22px; height: 22px; line-height: 22px; text-align: center; border-radius: 50%; background: var(--blue); color: #fff; font-size: 12px; margin-right: 8px; }
+    .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
+    .card { background: var(--panel-2); border: 1px solid var(--border); border-radius: 12px; padding: 14px; cursor: pointer; transition: border-color .15s, box-shadow .15s; }
+    .card:hover { border-color: #3a4a66; }
+    .card.sel { border-color: var(--blue); box-shadow: 0 0 0 2px rgba(59,130,246,.35); }
+    .card b { display: block; margin-bottom: 4px; }
+    .card span { color: var(--muted); font-size: 12.5px; line-height: 1.5; display: block; }
+    .tag { display: inline-block; font-size: 11px; color: var(--green); border: 1px solid var(--green); border-radius: 6px; padding: 0 6px; margin-left: 6px; vertical-align: middle; }
+    .opt { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 13px; color: var(--muted); }
+    .opt input[type=text] { background: var(--panel-2); border: 1px solid var(--border); color: var(--text); border-radius: 8px; padding: 6px 10px; min-width: 240px; }
+    .out { background: #090c12; border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; position: relative; }
+    .out pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; line-height: 1.6; white-space: pre-wrap; word-break: break-all; color: #cbd5e1; }
+    .out button { position: absolute; top: 8px; right: 8px; background: var(--panel-2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 3px 10px; font-size: 12px; cursor: pointer; }
+    .note { font-size: 12.5px; color: var(--amber); line-height: 1.6; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+<div class="app">
+  <div class="topbar">
+    <div class="title" id="t-title"></div>
+    <div class="langs" id="langs"></div>
+  </div>
+  <div class="body">
+    <section>
+      <h2><span class="n">1</span><span id="t-s1"></span></h2>
+      <div class="cards" id="backend-cards"></div>
+    </section>
+    <section>
+      <h2><span class="n">2</span><span id="t-s2"></span></h2>
+      <div class="cards" id="mode-cards"></div>
+      <div class="opt hidden" id="caddy-row" style="margin-top:12px">
+        <label><input type="checkbox" id="caddy" /> <span id="t-caddy"></span></label>
+      </div>
+    </section>
+    <section>
+      <h2><span class="n">3</span><span id="t-s3"></span></h2>
+      <p class="note" id="t-hint" style="margin-bottom:10px"></p>
+      <div class="out"><button data-copy="cmd" id="b-cmd"></button><pre id="cmd"></pre></div>
+    </section>
+    <section>
+      <h2><span class="n">4</span><span id="t-s4"></span></h2>
+      <div class="out"><button data-copy="env" class="cp"></button><pre id="env"></pre></div>
+    </section>
+    <section>
+      <h2><span class="n">5</span><span id="t-s5"></span></h2>
+      <div class="out"><button data-copy="client" class="cp"></button><pre id="client"></pre></div>
+      <p class="note" id="t-share" style="margin-top:10px"></p>
+    </section>
+  </div>
+</div>
+
+<script>
+  const REPO = "yuyang-lion/Personal-Memory-MCP-App";
+  const RAW = "https://raw.githubusercontent.com/" + REPO + "/main/install.sh";
+
+  const I18N = {
+    zh: {
+      title: "安装向导 — Personal Long-Term Memory MCP",
+      s1: "选择存储后端", s2: "选择部署方式", s3: "复制安装命令", s4: ".env 预览(安装脚本会自动生成)", s5: "MCP 客户端配置",
+      sqlite: ["SQLite(本地文件)", "零部署,回车即用,1 分钟上手。关键词/中文子串搜索。无需 WeKnora。", "推荐新用户"],
+      weknora: ["WeKnora(知识库)", "语义混合检索,适合已有或愿意部署 WeKnora 的进阶用户。需要 BASE_URL / API_KEY / KB_ID。", ""],
+      local: ["本机 stdio", "macOS / Linux 的 IDE 与 CLI 客户端直接调用,无需常驻服务。", ""],
+      docker: ["Docker Compose", "7×24 HTTP MCP,可选 Caddy 自动 HTTPS,适合 VPS。", ""],
+      systemd: ["systemd", "Linux 裸机 7×24 HTTP MCP,不需要 Docker。", ""],
+      caddy: "启用 Caddy 自动 HTTPS(需要域名已解析到本机)",
+      hint: "在终端粘贴运行(使用进程替换,保证交互提示可用):",
+      copy: "复制", copied: "已复制",
+      share: { sqlite: "提示:SQLite 数据是本机单文件,多台设备不会自动同步。跨设备共享请用 docker/systemd 部署到一台服务器,各端远程连接;不要用 iCloud/Dropbox 同步 memory.db。",
+               weknora: "提示:所有端连接同一个 WeKnora 与同一个 MCP 服务,即可共用一份记忆。" },
+    },
+    en: {
+      title: "Install Wizard — Personal Long-Term Memory MCP",
+      s1: "Choose a storage backend", s2: "Choose a deployment mode", s3: "Copy the install command", s4: ".env preview (generated by the installer)", s5: "MCP client config",
+      sqlite: ["SQLite (local file)", "Zero setup, up and running in a minute. Keyword / CJK substring search. No WeKnora needed.", "Recommended to start"],
+      weknora: ["WeKnora (knowledge base)", "Hybrid semantic search for users who run (or will deploy) WeKnora. Needs BASE_URL / API_KEY / KB_ID.", ""],
+      local: ["Local stdio", "Used directly by IDE / CLI clients on macOS / Linux, no always-on service.", ""],
+      docker: ["Docker Compose", "24/7 HTTP MCP with optional Caddy auto-HTTPS, ideal for a VPS.", ""],
+      systemd: ["systemd", "24/7 HTTP MCP on bare-metal Linux, no Docker.", ""],
+      caddy: "Enable Caddy automatic HTTPS (domain must point to this server)",
+      hint: "Run in your terminal (process substitution keeps the interactive prompts working):",
+      copy: "Copy", copied: "Copied",
+      share: { sqlite: "Note: SQLite is a single local file and does not sync across devices. To share one memory, deploy with docker/systemd on one server and connect every client remotely. Do not sync memory.db via iCloud/Dropbox.",
+               weknora: "Note: point every client at the same WeKnora and the same MCP service to share one memory." },
+    },
+    ko: {
+      title: "설치 마법사 — Personal Long-Term Memory MCP",
+      s1: "저장소 백엔드 선택", s2: "배포 방식 선택", s3: "설치 명령 복사", s4: ".env 미리보기 (설치 스크립트가 자동 생성)", s5: "MCP 클라이언트 설정",
+      sqlite: ["SQLite (로컬 파일)", "설정 없이 1분 만에 시작. 키워드/CJK 부분 문자열 검색. WeKnora 불필요.", "처음이라면 추천"],
+      weknora: ["WeKnora (지식베이스)", "WeKnora를 운영 중이거나 배포할 고급 사용자용 하이브리드 시맨틱 검색. BASE_URL / API_KEY / KB_ID 필요.", ""],
+      local: ["로컬 stdio", "macOS / Linux의 IDE·CLI 클라이언트가 직접 호출. 상주 서비스 불필요.", ""],
+      docker: ["Docker Compose", "24시간 HTTP MCP, 선택적 Caddy 자동 HTTPS. VPS에 적합.", ""],
+      systemd: ["systemd", "Docker 없이 베어메탈 Linux에서 24시간 HTTP MCP.", ""],
+      caddy: "Caddy 자동 HTTPS 사용 (도메인이 이 서버를 가리켜야 함)",
+      hint: "터미널에서 실행하세요 (프로세스 치환으로 대화형 입력이 유지됩니다):",
+      copy: "복사", copied: "복사됨",
+      share: { sqlite: "참고: SQLite는 로컬 단일 파일이라 기기 간 동기화되지 않습니다. 하나의 메모리를 공유하려면 서버에 docker/systemd로 배포하고 모든 클라이언트를 원격 연결하세요. iCloud/Dropbox로 memory.db를 동기화하지 마세요.",
+               weknora: "참고: 모든 클라이언트가 같은 WeKnora와 같은 MCP 서비스를 사용하면 하나의 메모리를 공유합니다." },
+    },
+    ru: {
+      title: "Мастер установки — Personal Long-Term Memory MCP",
+      s1: "Выберите хранилище", s2: "Выберите способ развёртывания", s3: "Скопируйте команду установки", s4: "Предпросмотр .env (создаётся установщиком)", s5: "Конфигурация MCP-клиента",
+      sqlite: ["SQLite (локальный файл)", "Без настройки, старт за минуту. Поиск по ключевым словам / подстрокам CJK. WeKnora не нужен.", "Для начала"],
+      weknora: ["WeKnora (база знаний)", "Гибридный семантический поиск для тех, у кого есть или будет WeKnora. Нужны BASE_URL / API_KEY / KB_ID.", ""],
+      local: ["Локальный stdio", "Прямой вызов из IDE / CLI на macOS / Linux, без постоянного сервиса.", ""],
+      docker: ["Docker Compose", "HTTP MCP 24/7 с опциональным автоматическим HTTPS (Caddy), подходит для VPS.", ""],
+      systemd: ["systemd", "HTTP MCP 24/7 на Linux без Docker.", ""],
+      caddy: "Включить автоматический HTTPS через Caddy (домен должен указывать на сервер)",
+      hint: "Выполните в терминале (подстановка процесса сохраняет интерактивные вопросы):",
+      copy: "Копировать", copied: "Скопировано",
+      share: { sqlite: "Примечание: SQLite — один локальный файл, между устройствами не синхронизируется. Чтобы делить одну память, разверните docker/systemd на одном сервере и подключайте клиентов удалённо. Не синхронизируйте memory.db через iCloud/Dropbox.",
+               weknora: "Примечание: направьте всех клиентов на один WeKnora и один MCP-сервис, чтобы делить общую память." },
+    },
+    ja: {
+      title: "インストールウィザード — Personal Long-Term Memory MCP",
+      s1: "ストレージバックエンドを選択", s2: "デプロイ方式を選択", s3: "インストールコマンドをコピー", s4: ".env プレビュー(インストーラが自動生成)", s5: "MCP クライアント設定",
+      sqlite: ["SQLite(ローカルファイル)", "設定不要で 1 分で開始。キーワード/CJK 部分文字列検索。WeKnora 不要。", "初めての方におすすめ"],
+      weknora: ["WeKnora(ナレッジベース)", "WeKnora を運用中/導入予定の上級者向けハイブリッド意味検索。BASE_URL / API_KEY / KB_ID が必要。", ""],
+      local: ["ローカル stdio", "macOS / Linux の IDE・CLI クライアントから直接利用。常駐サービス不要。", ""],
+      docker: ["Docker Compose", "24 時間 HTTP MCP。Caddy による自動 HTTPS(任意)。VPS 向け。", ""],
+      systemd: ["systemd", "Docker 不要。ベアメタル Linux で 24 時間 HTTP MCP。", ""],
+      caddy: "Caddy 自動 HTTPS を有効化(ドメインがこのサーバーを指している必要あり)",
+      hint: "ターミナルで実行してください(プロセス置換により対話入力が使えます):",
+      copy: "コピー", copied: "コピー済み",
+      share: { sqlite: "注意: SQLite はローカルの単一ファイルで、端末間では同期されません。1 つの記憶を共有するには、サーバーに docker/systemd でデプロイし各クライアントをリモート接続してください。memory.db を iCloud/Dropbox で同期しないでください。",
+               weknora: "注意: すべてのクライアントを同じ WeKnora・同じ MCP サービスに向けると、記憶を共有できます。" },
+    },
+  };
+  const LANG_NAMES = { zh: "中文", en: "EN", ko: "한국어", ru: "RU", ja: "日本語" };
+  const HTML_LANG = { zh: "zh-CN", en: "en", ko: "ko", ru: "ru", ja: "ja" };
+
+  const state = { lang: "zh", backend: "sqlite", mode: "local", caddy: false };
+  const $ = (id) => document.getElementById(id);
+
+  function detectLang() {
+    const q = new URLSearchParams(location.search).get("lang");
+    const nav = (q || navigator.language || "zh").toLowerCase().slice(0, 2);
+    return I18N[nav] ? nav : "zh";
+  }
+
+  function makeCard(group, key, t) {
+    const [name, desc, tag] = t[key];
+    const el = document.createElement("div");
+    el.className = "card" + (state[group] === key ? " sel" : "");
+    const b = document.createElement("b");
+    b.textContent = name;
+    if (tag) { const s = document.createElement("i"); s.className = "tag"; s.style.fontStyle = "normal"; s.textContent = tag; b.appendChild(s); }
+    const d = document.createElement("span");
+    d.textContent = desc;
+    el.append(b, d);
+    el.onclick = () => { state[group] = key; render(); };
+    return el;
+  }
+
+  function buildOutputs() {
+    const flags = ["--backend " + state.backend, "--mode " + state.mode];
+    if (state.mode === "docker" && state.caddy) flags.push("--caddy");
+    $("cmd").textContent = "bash <(curl -fsSL " + RAW + ") " + flags.join(" ");
+
+    const lines = ["MEMORY_BACKEND=" + state.backend];
+    if (state.backend === "sqlite") {
+      lines.push("MEMORY_DB_PATH=" + (state.mode === "docker" ? "/app/data/memory.db" : "<install-dir>/data/memory.db"));
+    } else {
+      lines.push("WEKNORA_BASE_URL=http://127.0.0.1:8080", "WEKNORA_API_KEY=<your-api-key>", "WEKNORA_KB_ID=<your-kb-uuid>", "WEKNORA_VERIFY_SSL=true");
+    }
+    lines.push("MEMORY_MCP_PORT=3789", "MEMORY_MCP_TOKEN=<auto-generated>");
+    $("env").textContent = lines.join("\n");
+
+    if (state.mode === "local") {
+      $("client").textContent = JSON.stringify({ mcpServers: { "personal-memory": { command: "python3", args: ["<install-dir>/src/server.py"] } } }, null, 2);
+    } else {
+      const endpoint = state.mode === "docker" && state.caddy ? "https://<your-domain>/memory-mcp" : "http://127.0.0.1:3789/mcp";
+      $("client").textContent = "Endpoint: " + endpoint + "\nAuthorization: Bearer <MEMORY_MCP_TOKEN from .env>";
+    }
+  }
+
+  function render() {
+    const t = I18N[state.lang];
+    document.documentElement.lang = HTML_LANG[state.lang];
+    document.title = t.title;
+    $("t-title").textContent = t.title;
+    ["s1", "s2", "s3", "s4", "s5"].forEach((k) => ($("t-" + k).textContent = t[k]));
+    $("t-hint").textContent = t.hint;
+    $("t-caddy").textContent = t.caddy;
+    $("t-share").textContent = t.share[state.backend];
+    document.querySelectorAll(".out button").forEach((b) => { b.textContent = t.copy; });
+
+    const bc = $("backend-cards"); bc.replaceChildren();
+    ["sqlite", "weknora"].forEach((k) => bc.appendChild(makeCard("backend", k, t)));
+    const mc = $("mode-cards"); mc.replaceChildren();
+    ["local", "docker", "systemd"].forEach((k) => mc.appendChild(makeCard("mode", k, t)));
+    $("caddy-row").classList.toggle("hidden", state.mode !== "docker");
+
+    const lg = $("langs"); lg.replaceChildren();
+    Object.keys(I18N).forEach((k) => {
+      const b = document.createElement("button");
+      b.textContent = LANG_NAMES[k];
+      b.className = k === state.lang ? "active" : "";
+      b.onclick = () => { state.lang = k; render(); };
+      lg.appendChild(b);
+    });
+    buildOutputs();
+  }
+
+  document.addEventListener("click", (e) => {
+    const btn = e.target.closest(".out button");
+    if (!btn) return;
+    const id = btn.dataset.copy;
+    navigator.clipboard.writeText($(id).textContent).then(() => {
+      const t = I18N[state.lang];
+      btn.textContent = t.copied;
+      setTimeout(() => (btn.textContent = t.copy), 1200);
+    });
+  });
+  $("caddy").addEventListener("change", (e) => { state.caddy = e.target.checked; buildOutputs(); });
+
+  state.lang = detectLang();
+  render();
+</script>
+</body>
+</html>

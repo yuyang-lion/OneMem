@@ -5,6 +5,10 @@ __pycache__/
 *.pyc
 *.log
 backups/
+data/
+*.db
+*.db-wal
+*.db-shm
 .DS_Store
 ._*
 memscan.md

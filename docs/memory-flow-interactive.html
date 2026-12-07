@@ -16,15 +16,13 @@
       --blue-glow: rgba(59, 130, 246, 0.35);
       --green: #22c55e;
       --amber: #f59e0b;
-      --purple: #a855f7;
-      --pink: #ec4899;
       --cyan: #38bdf8;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
       background: var(--bg);
       color: var(--text);
-      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", Roboto, sans-serif;
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Apple SD Gothic Neo", "Hiragino Sans", "Segoe UI", Roboto, sans-serif;
       min-height: 100vh;
       display: flex;
       flex-direction: column;
@@ -46,14 +44,13 @@
       align-items: center;
       justify-content: space-between;
       gap: 12px;
-      padding: 16px 20px;
+      padding: 14px 20px;
       background: var(--panel);
       border-bottom: 1px solid var(--border);
     }
     .title {
-      font-size: 16px;
+      font-size: 15.5px;
       font-weight: 700;
-      letter-spacing: 0.2px;
       display: flex;
       align-items: center;
       gap: 10px;
@@ -62,6 +59,23 @@
       width: 10px; height: 10px; border-radius: 50%;
       background: var(--blue);
       box-shadow: 0 0 10px var(--blue);
+    }
+    .lang-bar { display: flex; flex-wrap: wrap; gap: 6px; }
+    .lang-btn {
+      background: var(--panel-2);
+      color: var(--muted);
+      border: 1px solid var(--border);
+      padding: 4px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      cursor: pointer;
+      transition: all 0.2s ease;
+    }
+    .lang-btn:hover { color: var(--text); border-color: #3b4b68; }
+    .lang-btn.active {
+      background: #1d4ed8;
+      color: #fff;
+      border-color: var(--blue);
     }
     .toolbar {
       display: flex;
@@ -73,11 +87,7 @@
       border-bottom: 1px solid var(--border);
       background: #0d1119;
     }
-    .tabs {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-    }
+    .tabs { display: flex; flex-wrap: wrap; gap: 8px; }
     .tab-btn {
       background: var(--panel-2);
       color: var(--muted);
@@ -105,7 +115,6 @@
       border-radius: 8px;
       font-size: 13px;
       cursor: pointer;
-      transition: all 0.2s ease;
     }
     .ctrl-btn:hover { border-color: var(--blue); }
     .ctrl-btn.primary {
@@ -114,81 +123,18 @@
       color: #fff;
       font-weight: 600;
     }
-    .stage {
-      position: relative;
-      padding: 28px 24px;
-      overflow-x: auto;
-    }
-    svg.diagram {
-      width: 100%;
-      min-width: 900px;
-      height: auto;
-      display: block;
-    }
-    .node-box {
-      fill: #141a26;
-      stroke: #2a364d;
-      stroke-width: 1.5;
-      rx: 12;
-      transition: all 0.35s ease;
-    }
-    .node-box.active {
-      stroke: #3b82f6;
-      stroke-width: 2.5;
-      filter: drop-shadow(0 0 12px rgba(59, 130, 246, 0.45));
-    }
-    .node-box.active-green {
-      stroke: #22c55e;
-      stroke-width: 2.5;
-      filter: drop-shadow(0 0 12px rgba(34, 197, 94, 0.45));
-    }
-    .node-box.active-amber {
-      stroke: #f59e0b;
-      stroke-width: 2.5;
-      filter: drop-shadow(0 0 12px rgba(245, 158, 11, 0.45));
-    }
-    .cloud-box {
-      fill: rgba(20, 26, 38, 0.35);
-      stroke: #2d3a52;
-      stroke-width: 1.5;
-      stroke-dasharray: 6 6;
-      rx: 14;
-    }
-    .edge {
-      fill: none;
-      stroke: #2c384e;
-      stroke-width: 2;
-      transition: stroke 0.3s ease;
-    }
-    .edge.active {
-      stroke: #3b82f6;
-      stroke-width: 3;
-      stroke-dasharray: 8 6;
-      animation: flow 0.9s linear infinite;
-    }
-    .edge.active-green {
-      stroke: #22c55e;
-      stroke-width: 3;
-      stroke-dasharray: 8 6;
-      animation: flow 0.9s linear infinite;
-    }
-    .edge.active-amber {
-      stroke: #f59e0b;
-      stroke-width: 3;
-      stroke-dasharray: 8 6;
-      animation: flow 0.9s linear infinite;
-    }
-    .edge.reverse {
-      animation: flow-rev 0.9s linear infinite;
-    }
-    @keyframes flow {
-      from { stroke-dashoffset: 28; }
-      to { stroke-dashoffset: 0; }
-    }
-    @keyframes flow-rev {
-      from { stroke-dashoffset: 0; }
-      to { stroke-dashoffset: 28; }
-    }
+    .stage { padding: 28px 24px; overflow-x: auto; }
+    svg.diagram { width: 100%; min-width: 900px; height: auto; display: block; }
+    .node-box { fill: #141a26; stroke: #2a364d; stroke-width: 1.5; rx: 12; transition: all 0.35s ease; }
+    .node-box.active { stroke: #3b82f6; stroke-width: 2.5; filter: drop-shadow(0 0 12px rgba(59, 130, 246, 0.45)); }
+    .node-box.active-green { stroke: #22c55e; stroke-width: 2.5; filter: drop-shadow(0 0 12px rgba(34, 197, 94, 0.45)); }
+    .node-box.active-amber { stroke: #f59e0b; stroke-width: 2.5; filter: drop-shadow(0 0 12px rgba(245, 158, 11, 0.45)); }
+    .cloud-box { fill: rgba(20, 26, 38, 0.35); stroke: #2d3a52; stroke-width: 1.5; stroke-dasharray: 6 6; rx: 14; }
+    .edge { fill: none; stroke: #2c384e; stroke-width: 2; transition: stroke 0.3s ease; }
+    .edge.active { stroke: #3b82f6; stroke-width: 3; stroke-dasharray: 8 6; animation: flow 0.9s linear infinite; }
+    .edge.active-green { stroke: #22c55e; stroke-width: 3; stroke-dasharray: 8 6; animation: flow 0.9s linear infinite; }
+    .edge.active-amber { stroke: #f59e0b; stroke-width: 3; stroke-dasharray: 8 6; animation: flow 0.9s linear infinite; }
+    @keyframes flow { from { stroke-dashoffset: 28; } to { stroke-dashoffset: 0; } }
     .footer-bar {
       display: flex;
       flex-wrap: wrap;
@@ -200,20 +146,8 @@
       border-top: 1px solid var(--border);
     }
     .step-info { flex: 1; min-width: 280px; }
-    .step-head {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      margin-bottom: 6px;
-    }
-    .step-badge {
-      background: var(--blue);
-      color: #fff;
-      font-size: 12px;
-      font-weight: 700;
-      padding: 2px 9px;
-      border-radius: 6px;
-    }
+    .step-head { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
+    .step-badge { background: var(--blue); color: #fff; font-size: 12px; font-weight: 700; padding: 2px 9px; border-radius: 6px; }
     .step-title { font-size: 14px; font-weight: 600; color: #f8fafc; }
     .step-desc { font-size: 13px; color: var(--muted); line-height: 1.55; }
     .code-pill {
@@ -226,12 +160,7 @@
       border-radius: 8px;
       white-space: nowrap;
     }
-    .sub-caption {
-      margin-top: 14px;
-      font-size: 12px;
-      color: var(--muted);
-      text-align: center;
-    }
+    .sub-caption { margin-top: 14px; font-size: 12px; color: var(--muted); text-align: center; }
     .sub-caption a { color: var(--cyan); text-decoration: none; }
   </style>
 </head>
@@ -240,16 +169,16 @@
     <div class="topbar">
       <div class="title">
         <span class="dot"></span>
-        <span>Memory Flow Interactive — 跨多端 AI 长期记忆系统动态架构图</span>
+        <span id="uiTitle">Memory Flow Interactive</span>
       </div>
-      <div style="font-size:12px;color:#8b9bb4;">Personal Long-Term Memory MCP v2.0 (Pure WeKnora)</div>
+      <div class="lang-bar" id="langBar"></div>
     </div>
 
     <div class="toolbar">
       <div class="tabs" id="tabs"></div>
       <div class="controls">
-        <button class="ctrl-btn" id="btnNext">下一步</button>
-        <button class="ctrl-btn primary" id="btnPlay">▶ 演示</button>
+        <button class="ctrl-btn" id="btnNext"></button>
+        <button class="ctrl-btn primary" id="btnPlay"></button>
       </div>
     </div>
 
@@ -270,75 +199,59 @@
           </marker>
         </defs>
 
-        <!-- Cloud Server Boundary -->
         <rect class="cloud-box" x="300" y="16" width="722" height="338" />
-        <text x="320" y="42" fill="#94a3b8" font-size="13" font-weight="600">云服务器 (Linux · Docker / systemd) · 7×24 小时在线</text>
+        <text id="svgCloudLabel" x="320" y="42" fill="#94a3b8" font-size="13" font-weight="600"></text>
 
-        <!-- Node 1: Local Clients -->
         <g id="node-local">
           <rect class="node-box" x="18" y="64" width="236" height="122" />
-          <text x="36" y="94" fill="#f8fafc" font-size="16" font-weight="700">本地 7 端 (macOS / Linux)</text>
+          <text id="svgLocalTitle" x="36" y="94" fill="#f8fafc" font-size="15.5" font-weight="700"></text>
           <text x="36" y="120" fill="#94a3b8" font-size="12.5">Antigravity · OpenCode · Cursor</text>
           <text x="36" y="142" fill="#94a3b8" font-size="12.5">WorkBuddy · Paseo · Claude</text>
           <text x="36" y="164" fill="#94a3b8" font-size="12.5">Gemini · Muse · dsh</text>
         </g>
 
-        <!-- Node 2: Mobile / ChatGPT -->
         <g id="node-mobile">
           <rect class="node-box" x="18" y="216" width="236" height="114" />
-          <text x="36" y="248" fill="#f8fafc" font-size="16" font-weight="700">手机 / ChatGPT 端</text>
-          <text x="36" y="274" fill="#94a3b8" font-size="12.5">iOS / Web / 任意远程设备</text>
+          <text id="svgMobileTitle" x="36" y="248" fill="#f8fafc" font-size="15.5" font-weight="700"></text>
+          <text id="svgMobileSub" x="36" y="274" fill="#94a3b8" font-size="12.5"></text>
           <text x="36" y="302" fill="#60a5fa" font-size="12.5" font-weight="600">HTTPS + Bearer Token</text>
         </g>
 
-        <!-- Node 3: Tailscale Funnel / Caddy -->
         <g id="node-gateway">
           <rect class="node-box" x="322" y="216" width="204" height="114" />
-          <text x="340" y="248" fill="#f8fafc" font-size="15.5" font-weight="700">Tailscale Funnel / Caddy</text>
+          <text x="340" y="248" fill="#f8fafc" font-size="15" font-weight="700">Tailscale Funnel / Caddy</text>
           <text x="340" y="274" fill="#94a3b8" font-size="12.5">&lt;your-host&gt;.ts.net</text>
           <text x="340" y="302" fill="#4ade80" font-size="12.5" font-weight="600">Let's Encrypt 443 HTTPS</text>
         </g>
 
-        <!-- Node 4: Memory MCP v2.0 -->
         <g id="node-mcp">
           <rect class="node-box" x="562" y="84" width="212" height="246" />
           <text x="580" y="114" fill="#f8fafc" font-size="16" font-weight="700">Memory MCP v2.0</text>
-          <text x="580" y="138" fill="#94a3b8" font-size="12.5">Docker / systemd :3789 / stdio</text>
-          <text x="580" y="174" fill="#e2e8f0" font-size="12.5">• 写前敏感凭据拦截</text>
-          <text x="580" y="200" fill="#e2e8f0" font-size="12.5">• 标题前缀自动查重</text>
-          <text x="580" y="226" fill="#e2e8f0" font-size="12.5">• 冲突淘汰旧文档</text>
-          <text x="580" y="252" fill="#e2e8f0" font-size="12.5">• 5 个精简 MCP 工具</text>
-          <text x="580" y="298" fill="#60a5fa" font-size="12.5" font-weight="600">127.0.0.1:8080 内网直连</text>
+          <text x="580" y="138" fill="#94a3b8" font-size="12">Docker / systemd :3789 / stdio</text>
+          <text id="svgMcp1" x="580" y="174" fill="#e2e8f0" font-size="12"></text>
+          <text id="svgMcp2" x="580" y="200" fill="#e2e8f0" font-size="12"></text>
+          <text id="svgMcp3" x="580" y="226" fill="#e2e8f0" font-size="12"></text>
+          <text id="svgMcp4" x="580" y="252" fill="#e2e8f0" font-size="12"></text>
+          <text id="svgMcpNet" x="580" y="298" fill="#60a5fa" font-size="12" font-weight="600"></text>
         </g>
 
-        <!-- Node 5: WeKnora (mem) -->
         <g id="node-weknora">
           <rect class="node-box" x="814" y="84" width="192" height="246" />
           <text x="832" y="114" fill="#f8fafc" font-size="16" font-weight="700">WeKnora (mem)</text>
-          <text x="832" y="138" fill="#94a3b8" font-size="12.5">Vector + BM25 混合检索</text>
-          <text x="832" y="176" fill="#60a5fa" font-size="12.5" font-weight="600">[L0-Profile] 核心画像</text>
-          <text x="832" y="204" fill="#fbbf24" font-size="12.5" font-weight="600">[L1-Pref] 偏好习惯</text>
-          <text x="832" y="232" fill="#4ade80" font-size="12.5" font-weight="600">[L2-ADR] 关键决策</text>
-          <text x="832" y="260" fill="#c084fc" font-size="12.5" font-weight="600">[L3-Project] 项目复盘</text>
-          <text x="832" y="288" fill="#f472b6" font-size="12.5" font-weight="600">[L4-SOP] 排障手册</text>
+          <text id="svgWkSub" x="832" y="138" fill="#94a3b8" font-size="12"></text>
+          <text id="svgL0" x="832" y="176" fill="#60a5fa" font-size="12" font-weight="600"></text>
+          <text id="svgL1" x="832" y="204" fill="#fbbf24" font-size="12" font-weight="600"></text>
+          <text id="svgL2" x="832" y="232" fill="#4ade80" font-size="12" font-weight="600"></text>
+          <text id="svgL3" x="832" y="260" fill="#c084fc" font-size="12" font-weight="600"></text>
+          <text id="svgL4" x="832" y="288" fill="#f472b6" font-size="12" font-weight="600"></text>
         </g>
 
-        <!-- Edges -->
-        <!-- Local -> MCP -->
         <path id="edge-local-mcp" class="edge" d="M 254 125 C 390 125, 440 165, 558 175" marker-end="url(#arrow-muted)" />
         <text x="372" y="116" fill="#94a3b8" font-size="12.5">stdio / HTTPS API</text>
-
-        <!-- Mobile -> Gateway -->
         <path id="edge-mobile-gw" class="edge" d="M 254 273 L 318 273" marker-end="url(#arrow-muted)" />
-
-        <!-- Gateway -> MCP -->
         <path id="edge-gw-mcp" class="edge" d="M 526 273 C 544 273, 544 240, 558 240" marker-end="url(#arrow-muted)" />
-
-        <!-- MCP -> WeKnora (forward) -->
         <path id="edge-mcp-wk" class="edge" d="M 774 188 L 810 188" marker-end="url(#arrow-muted)" />
         <text x="777" y="176" fill="#94a3b8" font-size="11.5">&lt;2ms</text>
-
-        <!-- WeKnora -> MCP (return) -->
         <path id="edge-wk-mcp" class="edge" d="M 814 224 L 778 224" marker-end="url(#arrow-muted)" />
       </svg>
     </div>
@@ -346,7 +259,7 @@
     <div class="footer-bar">
       <div class="step-info">
         <div class="step-head">
-          <span class="step-badge" id="stepBadge">步骤 1/3</span>
+          <span class="step-badge" id="stepBadge"></span>
           <span class="step-title" id="stepTitle"></span>
         </div>
         <div class="step-desc" id="stepDesc"></div>
@@ -356,137 +269,208 @@
   </div>
 
   <div class="sub-caption">
-    开源仓库：<a href="https://github.com/yuyang-lion/Personal-Memory-MCP-App" target="_blank" rel="noopener">yuyang-lion/Personal-Memory-MCP-App</a> · 点击上方场景标签或「下一步 / ▶ 演示」交互浏览完整记忆流转
+    GitHub: <a href="https://github.com/yuyang-lion/Personal-Memory-MCP-App" target="_blank" rel="noopener">yuyang-lion/Personal-Memory-MCP-App</a>
   </div>
 
   <script>
-    const SCENARIOS = [
-      {
-        id: "read",
-        label: "1. 自动读取",
-        steps: [
-          {
-            title: "新会话触发自动读取",
-            desc: "你在 Antigravity / OpenCode / WorkBuddy / Cursor 提问涉及个人偏好或历史项目时，全局规则自动触发记忆读取，无需手动输入 / 斜杠命令。",
-            code: "memory_get_core_profile()",
-            nodes: ["node-local", "node-mcp"],
-            edges: ["edge-local-mcp"],
-            theme: "blue"
-          },
-          {
-            title: "内网低延迟检索 WeKnora 知识库",
-            desc: "Memory MCP v2.0 通过 127.0.0.1:8080 内网回环（<2ms）拉取 [L0-Profile] 核心画像全文，并按需发起 Vector + BM25 混合语义检索。",
-            code: "memory_search(query, type?, top_k=5)",
-            nodes: ["node-mcp", "node-weknora"],
-            edges: ["edge-mcp-wk"],
-            theme: "blue"
-          },
-          {
-            title: "上下文注入完成，无缝延续历史背景",
-            desc: "WeKnora 返回去重拼接后的核心画像与高相关度历史切片，AI 立即掌握你的技术栈、沟通习惯与历史决策。",
-            code: "{ core_profile, total_memories, results[] }",
-            nodes: ["node-weknora", "node-mcp", "node-local"],
-            edges: ["edge-wk-mcp", "edge-local-mcp"],
-            theme: "green"
-          }
-        ]
-      },
-      {
-        id: "write",
-        label: "2. 自动写入查重",
-        steps: [
-          {
-            title: "识别高价值信息触发自动沉淀",
-            desc: "对话中出现新的长期偏好、架构决策（ADR）、排障 SOP 或你口头说「记住这个」时，AI 自动调用写入工具。",
-            code: 'memory_upsert(type="playbook", title, content)',
-            nodes: ["node-local", "node-mcp"],
-            edges: ["edge-local-mcp"],
-            theme: "blue"
-          },
-          {
-            title: "写前安全门控 + 标题前缀规范化查重",
-            desc: "MCP 网关强制正则拦截 sk-* / ghp_* / AIza* / 私钥 / 明文密码，自动补齐 [L1-Pref] / [L4-SOP] 前缀，并检索同名旧文档。",
-            code: "has_secret() -> format_title() -> dedup",
-            nodes: ["node-mcp"],
-            edges: [],
-            theme: "amber"
-          },
-          {
-            title: "删旧建新写入 WeKnora，零重复垃圾切片",
-            desc: "若存在同名旧文档先执行 DELETE 清除旧向量，再 POST 发布最新 Markdown 文档；全端秒级同步可查。",
-            code: 'POST /knowledge/manual -> { action: "updated" }',
-            nodes: ["node-mcp", "node-weknora"],
-            edges: ["edge-mcp-wk"],
-            theme: "green"
-          }
-        ]
-      },
-      {
-        id: "supersede",
-        label: "3. 冲突淘汰",
-        steps: [
-          {
-            title: "发现偏好变更或旧技术选型被推翻",
-            desc: "当你决定切换技术栈或推翻历史方案时，AI 先调用 memory_list / memory_search 精准定位过时的旧文档 doc_id。",
-            code: 'memory_list(prefix="[L2-ADR]")',
-            nodes: ["node-local", "node-mcp", "node-weknora"],
-            edges: ["edge-local-mcp", "edge-mcp-wk"],
-            theme: "blue"
-          },
-          {
-            title: "执行冲突淘汰：彻底删除过时旧文档",
-            desc: "调用 memory_supersede 传入 old_doc_id，服务端先安全校验新内容，再调用 DELETE 彻底移除旧文档及关联向量切片。",
-            code: "memory_supersede(old_doc_id, title, content, reason)",
-            nodes: ["node-mcp", "node-weknora"],
-            edges: ["edge-mcp-wk"],
-            theme: "amber"
-          },
-          {
-            title: "写入带演进说明的新版结论",
-            desc: "新文档自动记录 Supersedes: <old_doc_id> 与替代原因，彻底杜绝新旧矛盾偏好在未来对话中被同时召回。",
-            code: '{ action: "superseded", deleted_old_doc_id, new_doc_id }',
-            nodes: ["node-weknora", "node-mcp"],
-            edges: ["edge-wk-mcp"],
-            theme: "green"
-          }
-        ]
-      },
-      {
-        id: "mobile",
-        label: "4. Mac关机手机用",
-        steps: [
-          {
-            title: "Mac 彻底关机，手机 / ChatGPT 发起远程请求",
-            desc: "外出或电脑关机时，在 iPhone / ChatGPT Web / 任意支持 Remote MCP 的客户端发起对话，携带 Authorization: Bearer Token 请求公网端点。",
-            code: "POST https://<your-host>/memory-mcp (Bearer Token)",
-            nodes: ["node-mobile", "node-gateway"],
-            edges: ["edge-mobile-gw"],
-            theme: "blue"
-          },
-          {
-            title: "HTTPS 正式证书终结 + 恒定时间 Token 鉴权",
-            desc: "Tailscale Funnel（443）或 Caddy 自动签发 Let's Encrypt 证书并反代至本机 :3789；MCP 网关执行 hmac.compare_digest 校验，非法请求直接 401 拦截。",
-            code: "TLS 443 -> 127.0.0.1:3789 (401 on invalid token)",
-            nodes: ["node-gateway", "node-mcp"],
-            edges: ["edge-gw-mcp"],
-            theme: "amber"
-          },
-          {
-            title: "云端 7×24 同机内网读写 WeKnora",
-            desc: "Docker / systemd 常驻的 Memory MCP 直接通过 127.0.0.1:8080 内网读写同机 WeKnora（<2ms），手机端写入的记忆回到电脑端立即生效。",
-            code: "127.0.0.1:8080 -> 200 OK JSON-RPC 2.0",
-            nodes: ["node-mcp", "node-weknora", "node-mobile"],
-            edges: ["edge-mcp-wk", "edge-wk-mcp"],
-            theme: "green"
-          }
-        ]
-      }
+    const LANGS = [
+      { id: "zh", label: "简体中文" },
+      { id: "en", label: "English" },
+      { id: "ko", label: "한국어" },
+      { id: "ru", label: "Русский" },
+      { id: "ja", label: "日本語" }
     ];
 
+    const I18N = {
+      zh: {
+        title: "Memory Flow Interactive — 跨多端 AI 长期记忆系统动态架构图",
+        next: "下一步", play: "▶ 演示", pause: "⏸ 暂停", stepPrefix: "步骤",
+        svg: {
+          cloud: "云服务器 (Linux · Docker / systemd) · 7×24 小时在线",
+          localTitle: "本地 7 端 (macOS / Linux)",
+          mobileTitle: "手机 / ChatGPT 端", mobileSub: "iOS / Web / 任意远程设备",
+          mcp1: "• 写前敏感凭据拦截", mcp2: "• 标题前缀自动查重", mcp3: "• 冲突淘汰旧文档", mcp4: "• 5 个精简 MCP 工具",
+          mcpNet: "127.0.0.1:8080 内网直连", wkSub: "Vector + BM25 混合检索",
+          l0: "[L0-Profile] 核心画像", l1: "[L1-Pref] 偏好习惯", l2: "[L2-ADR] 关键决策", l3: "[L3-Project] 项目复盘", l4: "[L4-SOP] 排障手册"
+        },
+        scenarios: [
+          { label: "1. 自动读取", steps: [
+            { title: "新会话触发自动读取", desc: "在本地客户端提问涉及个人偏好或历史项目时，全局规则自动触发记忆读取，无需手动输入 / 命令。", code: "memory_get_core_profile()", nodes: ["node-local","node-mcp"], edges: ["edge-local-mcp"], theme: "blue" },
+            { title: "内网低延迟检索 WeKnora", desc: "Memory MCP v2.0 通过 127.0.0.1:8080 内网回环（<2ms）拉取 [L0-Profile] 核心画像并按需发起混合语义检索。", code: "memory_search(query, type?, top_k=5)", nodes: ["node-mcp","node-weknora"], edges: ["edge-mcp-wk"], theme: "blue" },
+            { title: "上下文注入完成", desc: "WeKnora 返回核心画像与高相关度历史切片，AI 立即掌握你的技术栈、偏好与历史决策。", code: "{ core_profile, total_memories, results[] }", nodes: ["node-weknora","node-mcp","node-local"], edges: ["edge-wk-mcp","edge-local-mcp"], theme: "green" }
+          ]},
+          { label: "2. 自动写入查重", steps: [
+            { title: "识别高价值信息触发沉淀", desc: "对话中出现新的长期偏好、架构决策（ADR）、排障 SOP 或口头说「记住这个」时，自动调用写入工具。", code: 'memory_upsert(type="playbook", title, content)', nodes: ["node-local","node-mcp"], edges: ["edge-local-mcp"], theme: "blue" },
+            { title: "写前安全门控 + 前缀查重", desc: "强制拦截 sk-* / ghp_* / AIza* / 私钥 / 明文密码，自动补齐层级前缀并检索同名旧文档。", code: "has_secret() -> format_title() -> dedup", nodes: ["node-mcp"], edges: [], theme: "amber" },
+            { title: "删旧建新写入 WeKnora", desc: "同名旧文档先 DELETE 再 POST 发布新版 Markdown，全端秒级同步且零重复碎片。", code: 'POST /knowledge/manual -> { action: "updated" }', nodes: ["node-mcp","node-weknora"], edges: ["edge-mcp-wk"], theme: "green" }
+          ]},
+          { label: "3. 冲突淘汰", steps: [
+            { title: "定位过时的旧文档 doc_id", desc: "偏好变更或推翻旧技术选型时，先通过 memory_list / memory_search 精准定位旧文档 ID。", code: 'memory_list(prefix="[L2-ADR]")', nodes: ["node-local","node-mcp","node-weknora"], edges: ["edge-local-mcp","edge-mcp-wk"], theme: "blue" },
+            { title: "彻底删除过时旧文档", desc: "调用 memory_supersede 传入 old_doc_id，安全校验后 DELETE 移除旧文档与旧向量。", code: "memory_supersede(old_doc_id, title, content, reason)", nodes: ["node-mcp","node-weknora"], edges: ["edge-mcp-wk"], theme: "amber" },
+            { title: "写入带演进说明的新版", desc: "新文档记录 Supersedes 演进说明，彻底杜绝新旧矛盾记忆被同时召回。", code: '{ action: "superseded", deleted_old_doc_id, new_doc_id }', nodes: ["node-weknora","node-mcp"], edges: ["edge-wk-mcp"], theme: "green" }
+          ]},
+          { label: "4. Mac关机手机用", steps: [
+            { title: "Mac 关机，手机 / ChatGPT 远程请求", desc: "外出或电脑关机时，手机端携带 Authorization: Bearer Token 直连云端公网 HTTPS 端点。", code: "POST https://<your-host>/memory-mcp (Bearer)", nodes: ["node-mobile","node-gateway"], edges: ["edge-mobile-gw"], theme: "blue" },
+            { title: "HTTPS 443 终结 + Token 鉴权", desc: "Tailscale Funnel / Caddy 签发 Let's Encrypt 证书并反代至 :3789，恒定时间校验 Token（非法返回 401）。", code: "TLS 443 -> 127.0.0.1:3789 (401 on invalid)", nodes: ["node-gateway","node-mcp"], edges: ["edge-gw-mcp"], theme: "amber" },
+            { title: "云端 7×24 同机内网读写 WeKnora", desc: "常驻 Memory MCP 通过 127.0.0.1:8080 内网读写同机 WeKnora（<2ms），手机写入回到电脑立即生效。", code: "127.0.0.1:8080 -> 200 OK JSON-RPC 2.0", nodes: ["node-mcp","node-weknora","node-mobile"], edges: ["edge-mcp-wk","edge-wk-mcp"], theme: "green" }
+          ]}
+        ]
+      },
+      en: {
+        title: "Memory Flow Interactive — Cross-Client AI Long-Term Memory Architecture",
+        next: "Next", play: "▶ Play", pause: "⏸ Pause", stepPrefix: "Step",
+        svg: {
+          cloud: "Cloud Server (Linux · Docker / systemd) · 24/7 Online",
+          localTitle: "Local Clients (macOS / Linux)",
+          mobileTitle: "Mobile / ChatGPT Clients", mobileSub: "iOS / Web / Any Remote Device",
+          mcp1: "• Pre-write secret blocking", mcp2: "• Auto-prefix deduplication", mcp3: "• Conflict supersede", mcp4: "• 5 streamlined MCP tools",
+          mcpNet: "127.0.0.1:8080 Local Loopback", wkSub: "Vector + BM25 Hybrid Search",
+          l0: "[L0-Profile] Core Profile", l1: "[L1-Pref] Preferences", l2: "[L2-ADR] Key Decisions", l3: "[L3-Project] Projects", l4: "[L4-SOP] Playbooks"
+        },
+        scenarios: [
+          { label: "1. Auto Read", steps: [
+            { title: "New Session Triggers Auto Read", desc: "When you ask about preferences or past projects in any local client, global rules automatically load your long-term memory—no slash commands needed.", code: "memory_get_core_profile()", nodes: ["node-local","node-mcp"], edges: ["edge-local-mcp"], theme: "blue" },
+            { title: "Low-Latency WeKnora Lookup", desc: "Memory MCP v2.0 fetches [L0-Profile] over local loopback (<2ms) and runs hybrid Vector + BM25 search on demand.", code: "memory_search(query, type?, top_k=5)", nodes: ["node-mcp","node-weknora"], edges: ["edge-mcp-wk"], theme: "blue" },
+            { title: "Context Injected Seamlessly", desc: "WeKnora returns your core profile and top matching snippets so the AI immediately knows your stack, habits, and decisions.", code: "{ core_profile, total_memories, results[] }", nodes: ["node-weknora","node-mcp","node-local"], edges: ["edge-wk-mcp","edge-local-mcp"], theme: "green" }
+          ]},
+          { label: "2. Auto Write & Dedup", steps: [
+            { title: "High-Value Knowledge Captured", desc: "New preferences, architecture decisions (ADRs), reusable SOPs, or explicit 'remember this' requests trigger automatic archiving.", code: 'memory_upsert(type="playbook", title, content)', nodes: ["node-local","node-mcp"], edges: ["edge-local-mcp"], theme: "blue" },
+            { title: "Secret Gate + Title Dedup", desc: "Regex scanner blocks sk-* / ghp_* / AIza* / private keys / plaintext passwords, normalizes prefixes, and locates duplicates.", code: "has_secret() -> format_title() -> dedup", nodes: ["node-mcp"], edges: [], theme: "amber" },
+            { title: "Replace-on-Write to WeKnora", desc: "Existing same-title docs are deleted before publishing the fresh Markdown note—zero duplicate bloat across all clients.", code: 'POST /knowledge/manual -> { action: "updated" }', nodes: ["node-mcp","node-weknora"], edges: ["edge-mcp-wk"], theme: "green" }
+          ]},
+          { label: "3. Conflict Supersede", steps: [
+            { title: "Locate Outdated Memory doc_id", desc: "When a preference or technical decision changes, the AI finds the obsolete doc_id via memory_list or memory_search.", code: 'memory_list(prefix="[L2-ADR]")', nodes: ["node-local","node-mcp","node-weknora"], edges: ["edge-local-mcp","edge-mcp-wk"], theme: "blue" },
+            { title: "Delete Obsolete Document", desc: "memory_supersede validates the new content and deletes the outdated document and its vectors from WeKnora.", code: "memory_supersede(old_doc_id, title, content, reason)", nodes: ["node-mcp","node-weknora"], edges: ["edge-mcp-wk"], theme: "amber" },
+            { title: "Publish Updated Replacement", desc: "The new document records Supersedes metadata and reason, preventing conflicting memories from ever being recalled together.", code: '{ action: "superseded", deleted_old_doc_id, new_doc_id }', nodes: ["node-weknora","node-mcp"], edges: ["edge-wk-mcp"], theme: "green" }
+          ]},
+          { label: "4. Mobile 24/7 Access", steps: [
+            { title: "Mac Powered Off — Remote Access", desc: "From iPhone or ChatGPT Web, remote clients send JSON-RPC requests over HTTPS with Authorization: Bearer Token.", code: "POST https://<your-host>/memory-mcp (Bearer)", nodes: ["node-mobile","node-gateway"], edges: ["edge-mobile-gw"], theme: "blue" },
+            { title: "TLS 443 + Constant-Time Auth", desc: "Tailscale Funnel or Caddy terminates Let's Encrypt TLS and proxies to :3789; invalid tokens are rejected with HTTP 401.", code: "TLS 443 -> 127.0.0.1:3789 (401 on invalid)", nodes: ["node-gateway","node-mcp"], edges: ["edge-gw-mcp"], theme: "amber" },
+            { title: "24/7 Cloud Loopback to WeKnora", desc: "Always-on Docker/systemd Memory MCP reads and writes co-located WeKnora (<2ms); mobile updates sync instantly to desktop.", code: "127.0.0.1:8080 -> 200 OK JSON-RPC 2.0", nodes: ["node-mcp","node-weknora","node-mobile"], edges: ["edge-mcp-wk","edge-wk-mcp"], theme: "green" }
+          ]}
+        ]
+      },
+      ko: {
+        title: "Memory Flow Interactive — 멀티 클라이언트 AI 장기 기억 아키텍처",
+        next: "다음", play: "▶ 데모", pause: "⏸ 일시정지", stepPrefix: "단계",
+        svg: {
+          cloud: "클라우드 서버 (Linux · Docker / systemd) · 24/7 온라인",
+          localTitle: "로컬 클라이언트 (macOS / Linux)",
+          mobileTitle: "모바일 / ChatGPT 클라이언트", mobileSub: "iOS / Web / 모든 원격 기기",
+          mcp1: "• 쓰기 전 민감 정보 차단", mcp2: "• 제목 접두사 자동 중복 제거", mcp3: "• 충돌 시 구 문서 폐기", mcp4: "• 5개 핵심 MCP 도구",
+          mcpNet: "127.0.0.1:8080 내부 통신", wkSub: "Vector + BM25 하이브리드 검색",
+          l0: "[L0-Profile] 핵심 프로필", l1: "[L1-Pref] 선호/습관", l2: "[L2-ADR] 핵심 결정", l3: "[L3-Project] 프로젝트", l4: "[L4-SOP] 트러블슈팅"
+        },
+        scenarios: [
+          { label: "1. 자동 읽기", steps: [
+            { title: "새 세션에서 자동 기억 로드", desc: "로컬 클라이언트에서 개인 선호나 과거 프로젝트에 대해 질문하면 전역 규칙이 자동으로 기억을 불러옵니다.", code: "memory_get_core_profile()", nodes: ["node-local","node-mcp"], edges: ["edge-local-mcp"], theme: "blue" },
+            { title: "초저지연 WeKnora 검색", desc: "Memory MCP v2.0이 내부 루프백(<2ms)으로 [L0-Profile]과 Vector + BM25 하이브리드 검색 결과를 조회합니다.", code: "memory_search(query, type?, top_k=5)", nodes: ["node-mcp","node-weknora"], edges: ["edge-mcp-wk"], theme: "blue" },
+            { title: "컨텍스트 자동 주입 완료", desc: "WeKnora가 핵심 프로필과 관련 문서를 반환하여 AI가 즉시 기술 스택과 결정 이력을 파악합니다.", code: "{ core_profile, total_memories, results[] }", nodes: ["node-weknora","node-mcp","node-local"], edges: ["edge-wk-mcp","edge-local-mcp"], theme: "green" }
+          ]},
+          { label: "2. 자동 쓰기·중복 제거", steps: [
+            { title: "핵심 지식 자동 아카이빙", desc: "새로운 선호, 아키텍처 결정(ADR), 재사용 가능한 SOP 또는 '기억해줘' 요청 시 자동으로 저장을 실행합니다.", code: 'memory_upsert(type="playbook", title, content)', nodes: ["node-local","node-mcp"], edges: ["edge-local-mcp"], theme: "blue" },
+            { title: "보안 게이트 + 접두사 중복 검사", desc: "sk-* / ghp_* / 개인키 / 평문 비밀번호를 정규식으로 차단하고 계층 접두사를 정규화해 중복 문서를 찾습니다.", code: "has_secret() -> format_title() -> dedup", nodes: ["node-mcp"], edges: [], theme: "amber" },
+            { title: "기존 문서 삭제 후 최신본 저장", desc: "동일 제목의 구 문서를 삭제한 뒤 최신 Markdown을 저장하여 중복 조각 없이 모든 클라이언트에 즉시 동기화합니다.", code: 'POST /knowledge/manual -> { action: "updated" }', nodes: ["node-mcp","node-weknora"], edges: ["edge-mcp-wk"], theme: "green" }
+          ]},
+          { label: "3. 충돌 폐기", steps: [
+            { title: "구 문서 doc_id 조회", desc: "선호나 기술 선택이 바뀌면 memory_list / memory_search로 폐기할 기존 문서 ID를 찾습니다.", code: 'memory_list(prefix="[L2-ADR]")', nodes: ["node-local","node-mcp","node-weknora"], edges: ["edge-local-mcp","edge-mcp-wk"], theme: "blue" },
+            { title: "구 문서 및 벡터 완전 삭제", desc: "memory_supersede가 보안 검사 후 기존 문서와 관련 벡터를 WeKnora에서 완전히 제거합니다.", code: "memory_supersede(old_doc_id, title, content, reason)", nodes: ["node-mcp","node-weknora"], edges: ["edge-mcp-wk"], theme: "amber" },
+            { title: "변경 사유가 포함된 신버전 저장", desc: "Supersedes 메타데이터와 변경 사유를 기록해 모순되는 기억이 함께 검색되는 문제를 근본적으로 방지합니다.", code: '{ action: "superseded", deleted_old_doc_id, new_doc_id }', nodes: ["node-weknora","node-mcp"], edges: ["edge-wk-mcp"], theme: "green" }
+          ]},
+          { label: "4. Mac 꺼져도 모바일 사용", steps: [
+            { title: "Mac 전원 꺼짐 — 모바일/ChatGPT 원격 요청", desc: "외출 중에도 iOS / ChatGPT Web에서 Bearer Token과 함께 HTTPS 엔드포인트로 직접 요청합니다.", code: "POST https://<your-host>/memory-mcp (Bearer)", nodes: ["node-mobile","node-gateway"], edges: ["edge-mobile-gw"], theme: "blue" },
+            { title: "HTTPS 443 + 상수 시간 토큰 인증", desc: "Tailscale Funnel / Caddy가 Let's Encrypt 인증서를 처리하고 :3789로 프록시하며 잘못된 토큰은 401로 차단합니다.", code: "TLS 443 -> 127.0.0.1:3789 (401 on invalid)", nodes: ["node-gateway","node-mcp"], edges: ["edge-gw-mcp"], theme: "amber" },
+            { title: "클라우드 24/7 내부 WeKnora 연동", desc: "상시 실행 중인 Memory MCP가 동일 호스트 WeKnora(<2ms)에 읽고 쓰며, 모바일 기록이 데스크톱에 즉시 반영됩니다.", code: "127.0.0.1:8080 -> 200 OK JSON-RPC 2.0", nodes: ["node-mcp","node-weknora","node-mobile"], edges: ["edge-mcp-wk","edge-wk-mcp"], theme: "green" }
+          ]}
+        ]
+      },
+      ru: {
+        title: "Memory Flow Interactive — Архитектура долговременной памяти AI",
+        next: "Далее", play: "▶ Демо", pause: "⏸ Пауза", stepPrefix: "Шаг",
+        svg: {
+          cloud: "Облачный сервер (Linux · Docker / systemd) · 24/7 Онлайн",
+          localTitle: "Локальные клиенты (macOS / Linux)",
+          mobileTitle: "Мобильные / ChatGPT клиенты", mobileSub: "iOS / Web / Любые устройства",
+          mcp1: "• Блокировка секретов", mcp2: "• Дедупликация по префиксу", mcp3: "• Вытеснение устаревшего", mcp4: "• 5 компактных MCP-инструментов",
+          mcpNet: "127.0.0.1:8080 локальная сеть", wkSub: "Гибридный поиск Vector + BM25",
+          l0: "[L0-Profile] Профиль", l1: "[L1-Pref] Предпочтения", l2: "[L2-ADR] Решения (ADR)", l3: "[L3-Project] Проекты", l4: "[L4-SOP] Инструкции SOP"
+        },
+        scenarios: [
+          { label: "1. Авточтение", steps: [
+            { title: "Автозагрузка в новой сессии", desc: "При вопросах о предпочтениях или прошлых проектах глобальные правила автоматически вызывают загрузку памяти без слэш-команд.", code: "memory_get_core_profile()", nodes: ["node-local","node-mcp"], edges: ["edge-local-mcp"], theme: "blue" },
+            { title: "Быстрый поиск в WeKnora", desc: "Memory MCP v2.0 загружает [L0-Profile] по локальной петле (<2ms) и выполняет гибридный поиск Vector + BM25.", code: "memory_search(query, type?, top_k=5)", nodes: ["node-mcp","node-weknora"], edges: ["edge-mcp-wk"], theme: "blue" },
+            { title: "Контекст мгновенно внедрён", desc: "WeKnora возвращает профиль и релевантные фрагменты — ИИ сразу знает ваш стек, привычки и прошлые решения.", code: "{ core_profile, total_memories, results[] }", nodes: ["node-weknora","node-mcp","node-local"], edges: ["edge-wk-mcp","edge-local-mcp"], theme: "green" }
+          ]},
+          { label: "2. Автозапись и дедуп", steps: [
+            { title: "Фиксация ценных знаний", desc: "Новые предпочтения, архитектурные решения (ADR), SOP или фраза «запомни это» автоматически запускают сохранение.", code: 'memory_upsert(type="playbook", title, content)', nodes: ["node-local","node-mcp"], edges: ["edge-local-mcp"], theme: "blue" },
+            { title: "Фильтр секретов + проверка дублей", desc: "Регулярные выражения блокируют sk-* / ghp_* / ключи / пароли, добавляется префикс уровня и ищутся дубликаты.", code: "has_secret() -> format_title() -> dedup", nodes: ["node-mcp"], edges: [], theme: "amber" },
+            { title: "Замена старой версии в WeKnora", desc: "Старая запись с тем же заголовком удаляется перед публикацией новой — никакой фрагментации и дублей.", code: 'POST /knowledge/manual -> { action: "updated" }', nodes: ["node-mcp","node-weknora"], edges: ["edge-mcp-wk"], theme: "green" }
+          ]},
+          { label: "3. Вытеснение конфликтов", steps: [
+            { title: "Поиск устаревшего doc_id", desc: "При смене предпочтений или технологий ИИ находит ID устаревшей записи через memory_list / memory_search.", code: 'memory_list(prefix="[L2-ADR]")', nodes: ["node-local","node-mcp","node-weknora"], edges: ["edge-local-mcp","edge-mcp-wk"], theme: "blue" },
+            { title: "Удаление устаревшего документа", desc: "memory_supersede проверяет контент и полностью удаляет старый документ вместе с его векторами из WeKnora.", code: "memory_supersede(old_doc_id, title, content, reason)", nodes: ["node-mcp","node-weknora"], edges: ["edge-mcp-wk"], theme: "amber" },
+            { title: "Публикация актуальной версии", desc: "Новый документ сохраняет пометку Supersedes и причину замены, исключая противоречивые ответы в будущем.", code: '{ action: "superseded", deleted_old_doc_id, new_doc_id }', nodes: ["node-weknora","node-mcp"], edges: ["edge-wk-mcp"], theme: "green" }
+          ]},
+          { label: "4. Мобильный доступ 24/7", steps: [
+            { title: "Mac выключен — доступ с телефона", desc: "С iPhone или ChatGPT Web клиент отправляет HTTPS-запрос с заголовком Authorization: Bearer Token.", code: "POST https://<your-host>/memory-mcp (Bearer)", nodes: ["node-mobile","node-gateway"], edges: ["edge-mobile-gw"], theme: "blue" },
+            { title: "TLS 443 + проверка токена", desc: "Tailscale Funnel / Caddy завершает TLS (Let's Encrypt) и проксирует на :3789; неверный токен получает HTTP 401.", code: "TLS 443 -> 127.0.0.1:3789 (401 on invalid)", nodes: ["node-gateway","node-mcp"], edges: ["edge-gw-mcp"], theme: "amber" },
+            { title: "Облачный доступ к WeKnora 24/7", desc: "Постоянно работающий Memory MCP обращается к локальному WeKnora (<2ms); изменения с телефона сразу доступны на ПК.", code: "127.0.0.1:8080 -> 200 OK JSON-RPC 2.0", nodes: ["node-mcp","node-weknora","node-mobile"], edges: ["edge-mcp-wk","edge-wk-mcp"], theme: "green" }
+          ]}
+        ]
+      },
+      ja: {
+        title: "Memory Flow Interactive — マルチクライアント AI 長期記憶アーキテクチャ",
+        next: "次へ", play: "▶ デモ", pause: "⏸ 停止", stepPrefix: "ステップ",
+        svg: {
+          cloud: "クラウドサーバー (Linux · Docker / systemd) · 24時間稼働",
+          localTitle: "ローカルクライアント (macOS / Linux)",
+          mobileTitle: "モバイル / ChatGPT 端末", mobileSub: "iOS / Web / あらゆるリモート端末",
+          mcp1: "• 書き込み前シークレット遮断", mcp2: "• 接頭辞による自動重複排除", mcp3: "• 競合する旧ドキュメント置換", mcp4: "• 厳選5つの MCP ツール",
+          mcpNet: "127.0.0.1:8080 内部直結", wkSub: "Vector + BM25 ハイブリッド検索",
+          l0: "[L0-Profile] コアプロフィール", l1: "[L1-Pref] 好み・習慣", l2: "[L2-ADR] 技術決定", l3: "[L3-Project] プロジェクト", l4: "[L4-SOP] 障害対応手順"
+        },
+        scenarios: [
+          { label: "1. 自動読み込み", steps: [
+            { title: "新規セッションで記憶を自動取得", desc: "ローカルクライアントで好みや過去プロジェクトについて質問すると、グローバルルールが自動で記憶を読み込みます。", code: "memory_get_core_profile()", nodes: ["node-local","node-mcp"], edges: ["edge-local-mcp"], theme: "blue" },
+            { title: "低遅延で WeKnora を検索", desc: "Memory MCP v2.0 がローカルループバック（<2ms）で [L0-Profile] と Vector + BM25 検索結果を取得します。", code: "memory_search(query, type?, top_k=5)", nodes: ["node-mcp","node-weknora"], edges: ["edge-mcp-wk"], theme: "blue" },
+            { title: "コンテキスト注入完了", desc: "コアプロフィールと関連ドキュメントが返却され、AI は即座に技術スタックや過去の意思決定を把握します。", code: "{ core_profile, total_memories, results[] }", nodes: ["node-weknora","node-mcp","node-local"], edges: ["edge-wk-mcp","edge-local-mcp"], theme: "green" }
+          ]},
+          { label: "2. 自動書き込み・重複排除", steps: [
+            { title: "重要な知見を自動で蓄積", desc: "新しい好み、アーキテクチャ決定（ADR）、再利用可能な SOP、「これを覚えて」の指示で自動保存が発動します。", code: 'memory_upsert(type="playbook", title, content)', nodes: ["node-local","node-mcp"], edges: ["edge-local-mcp"], theme: "blue" },
+            { title: "シークレット遮断＋タイトル重複チェック", desc: "sk-* / ghp_* / 秘密鍵 / 平文パスワードを正規表現でブロックし、階層プレフィックスを補完して重複を検出します。", code: "has_secret() -> format_title() -> dedup", nodes: ["node-mcp"], edges: [], theme: "amber" },
+            { title: "旧版を削除し最新版を保存", desc: "同名ドキュメントを削除してから新しい Markdown を公開するため、重複ゴミを生まず全端末へ即時同期されます。", code: 'POST /knowledge/manual -> { action: "updated" }', nodes: ["node-mcp","node-weknora"], edges: ["edge-mcp-wk"], theme: "green" }
+          ]},
+          { label: "3. 競合の淘汰", steps: [
+            { title: "古いドキュメントの doc_id を特定", desc: "好みや技術選定が変更された際、memory_list / memory_search で廃止すべき旧 doc_id を特定します。", code: 'memory_list(prefix="[L2-ADR]")', nodes: ["node-local","node-mcp","node-weknora"], edges: ["edge-local-mcp","edge-mcp-wk"], theme: "blue" },
+            { title: "旧ドキュメントを完全削除", desc: "memory_supersede が安全性検証後に旧ドキュメントと関連ベクトルを WeKnora から完全に削除します。", code: "memory_supersede(old_doc_id, title, content, reason)", nodes: ["node-mcp","node-weknora"], edges: ["edge-mcp-wk"], theme: "amber" },
+            { title: "更新理由付きで最新版を保存", desc: "Supersedes 情報と変更理由を記録することで、新旧の矛盾した記憶が同時に検索されるのを防ぎます。", code: '{ action: "superseded", deleted_old_doc_id, new_doc_id }', nodes: ["node-weknora","node-mcp"], edges: ["edge-wk-mcp"], theme: "green" }
+          ]},
+          { label: "4. Mac 停止時もスマホ利用", steps: [
+            { title: "Mac 電源オフでもスマホから接続", desc: "外出先や PC 停止時でも、iOS / ChatGPT Web から Bearer Token 付きで HTTPS エンドポイントへ接続します。", code: "POST https://<your-host>/memory-mcp (Bearer)", nodes: ["node-mobile","node-gateway"], edges: ["edge-mobile-gw"], theme: "blue" },
+            { title: "HTTPS 443 終端＋定数時間認証", desc: "Tailscale Funnel / Caddy が Let's Encrypt 証明書を処理して :3789 へ転送し、不正トークンは HTTP 401 で拒否します。", code: "TLS 443 -> 127.0.0.1:3789 (401 on invalid)", nodes: ["node-gateway","node-mcp"], edges: ["edge-gw-mcp"], theme: "amber" },
+            { title: "クラウド 24時間稼働で WeKnora 連携", desc: "常駐する Memory MCP が同一ホストの WeKnora（<2ms）を読み書きし、スマホでの記録が PC にも即反映されます。", code: "127.0.0.1:8080 -> 200 OK JSON-RPC 2.0", nodes: ["node-mcp","node-weknora","node-mobile"], edges: ["edge-mcp-wk","edge-wk-mcp"], theme: "green" }
+          ]}
+        ]
+      }
+    };
+
+    function detectInitialLang() {
+      const q = new URLSearchParams(window.location.search).get("lang");
+      if (q && I18N[q]) return q;
+      const nav = (navigator.language || "zh").toLowerCase();
+      if (nav.startsWith("en")) return "en";
+      if (nav.startsWith("ko")) return "ko";
+      if (nav.startsWith("ru")) return "ru";
+      if (nav.startsWith("ja")) return "ja";
+      return "zh";
+    }
+
+    let currentLang = detectInitialLang();
     let currentScenario = 0;
     let currentStep = 0;
     let timer = null;
 
+    const langBar = document.getElementById("langBar");
     const tabsEl = document.getElementById("tabs");
     const btnNext = document.getElementById("btnNext");
     const btnPlay = document.getElementById("btnPlay");
@@ -495,9 +479,45 @@
     const stepDesc = document.getElementById("stepDesc");
     const stepCode = document.getElementById("stepCode");
 
-    function renderTabs() {
+    function renderLangBar() {
+      langBar.innerHTML = "";
+      LANGS.forEach(l => {
+        const b = document.createElement("button");
+        b.className = "lang-btn" + (l.id === currentLang ? " active" : "");
+        b.textContent = l.label;
+        b.onclick = () => {
+          currentLang = l.id;
+          render();
+        };
+        langBar.appendChild(b);
+      });
+    }
+
+    function render() {
+      const pack = I18N[currentLang];
+      renderLangBar();
+      document.getElementById("uiTitle").textContent = pack.title;
+      btnNext.textContent = pack.next;
+      btnPlay.textContent = timer ? pack.pause : pack.play;
+
+      document.getElementById("svgCloudLabel").textContent = pack.svg.cloud;
+      document.getElementById("svgLocalTitle").textContent = pack.svg.localTitle;
+      document.getElementById("svgMobileTitle").textContent = pack.svg.mobileTitle;
+      document.getElementById("svgMobileSub").textContent = pack.svg.mobileSub;
+      document.getElementById("svgMcp1").textContent = pack.svg.mcp1;
+      document.getElementById("svgMcp2").textContent = pack.svg.mcp2;
+      document.getElementById("svgMcp3").textContent = pack.svg.mcp3;
+      document.getElementById("svgMcp4").textContent = pack.svg.mcp4;
+      document.getElementById("svgMcpNet").textContent = pack.svg.mcpNet;
+      document.getElementById("svgWkSub").textContent = pack.svg.wkSub;
+      document.getElementById("svgL0").textContent = pack.svg.l0;
+      document.getElementById("svgL1").textContent = pack.svg.l1;
+      document.getElementById("svgL2").textContent = pack.svg.l2;
+      document.getElementById("svgL3").textContent = pack.svg.l3;
+      document.getElementById("svgL4").textContent = pack.svg.l4;
+
       tabsEl.innerHTML = "";
-      SCENARIOS.forEach((sc, idx) => {
+      pack.scenarios.forEach((sc, idx) => {
         const b = document.createElement("button");
         b.className = "tab-btn" + (idx === currentScenario ? " active" : "");
         b.textContent = sc.label;
@@ -509,24 +529,18 @@
         };
         tabsEl.appendChild(b);
       });
-    }
 
-    function render() {
-      renderTabs();
-      const sc = SCENARIOS[currentScenario];
+      const sc = pack.scenarios[currentScenario];
       const st = sc.steps[currentStep];
 
-      // Reset all nodes & edges
-      document.querySelectorAll(".node-box").forEach(el => {
-        el.classList.remove("active", "active-green", "active-amber");
-      });
+      document.querySelectorAll(".node-box").forEach(el => el.classList.remove("active","active-green","active-amber"));
       document.querySelectorAll(".edge").forEach(el => {
-        el.classList.remove("active", "active-green", "active-amber");
+        el.classList.remove("active","active-green","active-amber");
         el.setAttribute("marker-end", "url(#arrow-muted)");
       });
 
       const nodeCls = st.theme === "green" ? "active-green" : (st.theme === "amber" ? "active-amber" : "active");
-      const edgeCls = st.theme === "green" ? "active-green" : (st.theme === "amber" ? "active-amber" : "active");
+      const edgeCls = nodeCls;
       const markerUrl = st.theme === "green" ? "url(#arrow-green)" : (st.theme === "amber" ? "url(#arrow-amber)" : "url(#arrow-blue)");
 
       st.nodes.forEach(id => {
@@ -541,18 +555,18 @@
         }
       });
 
-      stepBadge.textContent = `步骤 ${currentStep + 1}/${sc.steps.length}`;
+      stepBadge.textContent = `${pack.stepPrefix} ${currentStep + 1}/${sc.steps.length}`;
       stepTitle.textContent = st.title;
       stepDesc.textContent = st.desc;
       stepCode.textContent = st.code;
     }
 
     function nextStep() {
-      const sc = SCENARIOS[currentScenario];
+      const sc = I18N[currentLang].scenarios[currentScenario];
       if (currentStep + 1 < sc.steps.length) {
         currentStep += 1;
       } else {
-        currentScenario = (currentScenario + 1) % SCENARIOS.length;
+        currentScenario = (currentScenario + 1) % I18N[currentLang].scenarios.length;
         currentStep = 0;
       }
       render();
@@ -562,20 +576,16 @@
       if (timer) {
         clearInterval(timer);
         timer = null;
-        btnPlay.textContent = "▶ 演示";
       }
+      btnPlay.textContent = I18N[currentLang].play;
     }
 
-    btnNext.onclick = () => {
-      stopPlay();
-      nextStep();
-    };
-
+    btnNext.onclick = () => { stopPlay(); nextStep(); };
     btnPlay.onclick = () => {
       if (timer) {
         stopPlay();
       } else {
-        btnPlay.textContent = "⏸ 暂停";
+        btnPlay.textContent = I18N[currentLang].pause;
         timer = setInterval(nextStep, 2600);
       }
     };

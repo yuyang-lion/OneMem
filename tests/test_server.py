@@ -24,6 +24,10 @@ import server  # noqa: E402
 class TestFormattingAndSecurity(unittest.TestCase):
     def test_format_title_prefixes(self):
         self.assertEqual(server.format_title("profile", "anything"), "[L0-Profile] 个人核心画像")
+        self.assertEqual(server.format_title("profile", "anything", lang="en"), "[L0-Profile] Core Profile")
+        self.assertEqual(server.format_title("profile", "anything", lang="ko"), "[L0-Profile] 핵심 프로필")
+        self.assertEqual(server.format_title("profile", "anything", lang="ru"), "[L0-Profile] Основной профиль")
+        self.assertEqual(server.format_title("profile", "anything", lang="ja"), "[L0-Profile] コアプロフィール")
         self.assertEqual(server.format_title("preference", "Python Style"), "[L1-Pref] Python Style")
         self.assertEqual(server.format_title("habit", "[L1-Pref] Git Workflow"), "[L1-Pref] Git Workflow")
         self.assertEqual(server.format_title("project", "my-app"), "[L3-Project] my-app")

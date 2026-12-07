@@ -1,0 +1,113 @@
+# Personal Long-Term Memory MCP
+
+<p align="center">
+  <a href="./README.md">简体中文</a> |
+  <a href="./README.en.md">English</a> |
+  <a href="./README.ko.md">한국어</a> |
+  <strong>Русский</strong> |
+  <a href="./README.ja.md">日本語</a>
+</p>
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero%20(stdlib)-2ea44f)](#)
+[![MCP Protocol](https://img.shields.io/badge/MCP-2024--11--05-6f42c1)](https://modelcontextprotocol.io/)
+
+Кроссплатформенный MCP-сервер долговременной памяти для ИИ с **нулевыми внешними зависимостями** (только стандартная библиотека Python 3.9+). Использует облачный **WeKnora** как единый источник истины (SSOT) и гибридный поисковый движок (Vector + BM25), объединяя память между **Antigravity / Claude Desktop / Cursor / OpenCode / WorkBuddy / Paseo (Codex & Claude Code) / Gemini / Muse AI / DeepSeek Harness (dsh) / ChatGPT (Web и iOS)**.
+
+---
+
+## Интерактивная архитектура и 4 сценария работы памяти
+
+![Memory Flow Interactive Архитектура](./docs/assets/architecture-flow.svg)
+
+> **Интерактивная схема (5 языков)**: откройте [docs/memory-flow-interactive.html](./docs/memory-flow-interactive.html) (`?lang=ru`) в браузере, чтобы пошагово пройти все 4 сценария или запустить **▶ Демо**.
+
+| Сценарий | Триггер | Поток данных и защита | Основной вызов |
+| :--- | :--- | :--- | :--- |
+| **1. Авточтение** | Новая сессия с вопросом о предпочтениях или проектах | Локальные клиенты (`stdio` / API) → Memory MCP v2.0 → WeKnora `<2ms` (`[L0-Profile]` + гибридный поиск) | `memory_get_core_profile()` / `memory_search()` |
+| **2. Автозапись и дедуп** | Новое предпочтение, ADR, SOP или «запомни это» | Блокировка секретов (`sk-*`, `ghp_*`, ключи, пароли) → префикс уровня → удаление дубля перед записью | `memory_upsert(type, title, content)` |
+| **3. Вытеснение конфликтов** | Смена предпочтений или пересмотр решения | Поиск старого `doc_id` через `memory_list` → `DELETE` старого документа → публикация новой версии с `Supersedes` | `memory_supersede(old_doc_id, ...)` |
+| **4. Мобильный доступ 24/7** | Mac выключен; работа с iOS / ChatGPT Web | `HTTPS + Bearer Token` → Tailscale Funnel / Caddy (Let's Encrypt 443) → Облако `:3789` → WeKnora `127.0.0.1:8080` | `POST /memory-mcp` (constant-time auth) |
+
+---
+
+## Ключевые возможности
+
+- **Единый источник истины (SSOT)**: прямое подключение к WeKnora для хранения и гибридного поиска Vector + BM25 без рассинхронизации.
+- **5-уровневая структура памяти**: автоматические префиксы `[L0-Profile]`, `[L1-Pref]`, `[L2-ADR]`, `[L3-Project]`, `[L4-SOP]`.
+- **Фильтр секретов и защита от дублей**: блокировка открытых ключей/паролей до записи, дедупликация по заголовку и вытеснение устаревших записей.
+- **Двойной транспорт**: локальный `stdio` и облачный 24/7 `Streamable HTTP` с Bearer-авторизацией и `/health`.
+- **Поддержка 5 языков (`zh` / `en` / `ko` / `ru` / `ja`)**: укажите `MEMORY_MCP_LANG=ru` в `.env`.
+
+---
+
+## Развёртывание в один клик
+
+### Способ 1: Интерактивный установщик (рекомендуется)
+
+```bash
+git clone https://github.com/yuyang-lion/Personal-Memory-MCP-App.git
+cd Personal-Memory-MCP-App
+./install.sh
+```
+
+Или одной командой через `curl`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/yuyang-lion/Personal-Memory-MCP-App/main/install.sh | bash
+```
+
+### Способ 2: Docker Compose (сервер 24/7)
+
+```bash
+cp .env.example .env && chmod 600 .env
+# Заполните WEKNORA_BASE_URL, WEKNORA_API_KEY, WEKNORA_KB_ID, MEMORY_MCP_TOKEN, MEMORY_MCP_LANG=ru
+docker compose up -d
+# Или с автоматическим HTTPS через Caddy:
+docker compose --profile caddy up -d
+```
+
+### Способ 3: Облачный деплой (Render / Railway)
+
+- **Render**: импортируйте репозиторий как Blueprint (`render.yaml`).
+- **Railway**: развёртывание напрямую из GitHub (`railway.json` + `deploy/Dockerfile`).
+
+### Способ 4: Linux `systemd` + Tailscale Funnel
+
+```bash
+./install.sh --mode systemd
+tailscale funnel --bg --https=443 --set-path /memory-mcp http://127.0.0.1:3789
+```
+
+### Способ 5: Локальный `stdio`
+
+```bash
+cp .env.example .env && chmod 600 .env
+python3 src/server.py --check
+python3 src/server.py
+```
+
+---
+
+## 5 инструментов MCP
+
+| Инструмент | Назначение |
+| :--- | :--- |
+| `memory_get_core_profile` | Загрузка профиля `[L0-Profile]` и каталога активных записей |
+| `memory_search` | Гибридный поиск Vector + BM25 по базе WeKnora |
+| `memory_upsert` | Проверка секретов + префикс + дедупликация и запись |
+| `memory_supersede` | Удаление устаревшего `doc_id` и запись новой версии с пояснением |
+| `memory_list` | Список всех активных записей (с фильтром по префиксу) |
+
+---
+
+## Документация
+
+- **Руководство пользователя**: [Markdown](./docs/USER_MANUAL.md) | [Word (.docx)](./docs/Personal-Memory-MCP-User-Manual.docx)
+- **Интерактивная архитектура**: [docs/memory-flow-interactive.html](./docs/memory-flow-interactive.html)
+- **PRD / SPEC**: [PRD.md](./docs/PRD.md) | [SPEC.md](./docs/SPEC.md)
+
+## Лицензия
+
+[MIT](./LICENSE)

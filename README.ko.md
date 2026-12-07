@@ -1,0 +1,113 @@
+# Personal Long-Term Memory MCP
+
+<p align="center">
+  <a href="./README.md">简体中文</a> |
+  <a href="./README.en.md">English</a> |
+  <strong>한국어</strong> |
+  <a href="./README.ru.md">Русский</a> |
+  <a href="./README.ja.md">日本語</a>
+</p>
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero%20(stdlib)-2ea44f)](#)
+[![MCP Protocol](https://img.shields.io/badge/MCP-2024--11--05-6f42c1)](https://modelcontextprotocol.io/)
+
+**외부 의존성이 전혀 없는**(순수 Python 3.9+ 표준 라이브러리) 멀티 클라이언트 AI 장기 기억 MCP 서버입니다. 클라우드 **WeKnora**를 단일 진실 공급원(SSOT)이자 하이브리드 시맨틱 검색 엔진으로 사용하여 **Antigravity / Claude Desktop / Cursor / OpenCode / WorkBuddy / Paseo (Codex & Claude Code) / Gemini / Muse AI / DeepSeek Harness (dsh) / ChatGPT (Web & iOS)** 전체에서 하나의 장기 기억을 공유합니다.
+
+---
+
+## 동적 아키텍처 및 4대 핵심 메모리 흐름
+
+![Memory Flow Interactive 아키텍처](./docs/assets/architecture-flow.svg)
+
+> **인터랙티브 데모 (5개 언어 지원)**: 브라우저에서 [docs/memory-flow-interactive.html](./docs/memory-flow-interactive.html)(`?lang=ko`)을 열면 4가지 시나리오를 단계별로 클릭하거나 **▶ 데모**로 자동 재생할 수 있습니다.
+
+| 시나리오 | 트리거 조건 | 핵심 흐름 및 보안 장치 | 주요 호출 |
+| :--- | :--- | :--- | :--- |
+| **1. 자동 읽기** | 새 세션에서 선호나 과거 프로젝트 질문 | 로컬 클라이언트(`stdio` / API) → Memory MCP v2.0 → WeKnora `<2ms` 내부 통신으로 `[L0-Profile]` + 하이브리드 검색 | `memory_get_core_profile()` / `memory_search()` |
+| **2. 자동 쓰기·중복 제거** | 새 선호, ADR, SOP 또는 "기억해줘" 요청 | 쓰기 전 정규식 민감 정보 차단(`sk-*`, `ghp_*`, 개인키, 비밀번호) → 접두사 자동 부여 → 동일 제목 삭제 후 저장 | `memory_upsert(type, title, content)` |
+| **3. 충돌 폐기** | 선호 변경 또는 기존 기술 결정 철회 | `memory_list`로 구 `doc_id` 조회 → `DELETE`로 구 문서·벡터 삭제 → `Supersedes` 사유 포함 신버전 저장 | `memory_supersede(old_doc_id, ...)` |
+| **4. Mac 꺼져도 모바일 사용** | Mac 전원 꺼짐 / 외출 중 iOS·ChatGPT 사용 | 원격 `HTTPS + Bearer Token` → Tailscale Funnel / Caddy(Let's Encrypt 443) → 클라우드 `:3789` → WeKnora `127.0.0.1:8080` | `POST /memory-mcp` (상수 시간 인증) |
+
+---
+
+## 주요 기능
+
+- **단일 진실 공급원(SSOT)**: WeKnora에 직접 연결하여 저장과 Vector + BM25 하이브리드 검색을 동시에 처리합니다.
+- **5계층 메모리 모델**: `[L0-Profile]`, `[L1-Pref]`, `[L2-ADR]`, `[L3-Project]`, `[L4-SOP]` 접두사로 단일 지식 베이스를 깔끔하게 계층화합니다.
+- **민감 정보 차단 및 중복 방지**: API 키/비밀번호 자동 차단, 제목 기반 중복 제거, 충돌 문서 폐기(`memory_supersede`)를 내장했습니다.
+- **이중 전송 프로토콜**: 로컬 `stdio` + 24시간 클라우드 `Streamable HTTP`(Bearer Token 인증 + `/health`).
+- **5개 언어 지원(`zh` / `en` / `ko` / `ru` / `ja`)**: `.env`에 `MEMORY_MCP_LANG=ko` 설정 시 프로필 제목과 대체 사유가 한국어로 생성됩니다.
+
+---
+
+## 원클릭 배포
+
+### 방법 1: 대화형 원클릭 설치 스크립트 (권장)
+
+```bash
+git clone https://github.com/yuyang-lion/Personal-Memory-MCP-App.git
+cd Personal-Memory-MCP-App
+./install.sh
+```
+
+또는 한 줄 명령으로 원격 설치:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/yuyang-lion/Personal-Memory-MCP-App/main/install.sh | bash
+```
+
+### 방법 2: Docker Compose (24시간 서버)
+
+```bash
+cp .env.example .env && chmod 600 .env
+# .env에 WEKNORA_BASE_URL, WEKNORA_API_KEY, WEKNORA_KB_ID, MEMORY_MCP_TOKEN, MEMORY_MCP_LANG=ko 입력
+docker compose up -d
+# Caddy 자동 HTTPS 사용 시:
+docker compose --profile caddy up -d
+```
+
+### 방법 3: 클라우드 원클릭 배포 (Render / Railway)
+
+- **Render**: `render.yaml` Blueprint로 바로 배포.
+- **Railway**: GitHub 연동 시 `railway.json`과 `deploy/Dockerfile` 자동 인식.
+
+### 방법 4: Linux `systemd` + Tailscale Funnel
+
+```bash
+./install.sh --mode systemd
+tailscale funnel --bg --https=443 --set-path /memory-mcp http://127.0.0.1:3789
+```
+
+### 방법 5: 로컬 `stdio`
+
+```bash
+cp .env.example .env && chmod 600 .env
+python3 src/server.py --check
+python3 src/server.py
+```
+
+---
+
+## 5대 MCP 도구
+
+| 도구명 | 설명 |
+| :--- | :--- |
+| `memory_get_core_profile` | `[L0-Profile]` 핵심 프로필과 전체 활성 메모리 목록 로드 |
+| `memory_search` | WeKnora Vector + BM25 하이브리드 시맨틱 검색 |
+| `memory_upsert` | 민감 정보 차단 + 접두사 정규화 + 중복 제거 저장 |
+| `memory_supersede` | 구 `doc_id` 삭제 후 변경 사유가 포함된 신버전 저장 |
+| `memory_list` | 저장된 전체 활성 메모리 목록 조회(접두사 필터 지원) |
+
+---
+
+## 문서
+
+- **사용자 매뉴얼**: [Markdown](./docs/USER_MANUAL.md) | [Word (.docx)](./docs/Personal-Memory-MCP-User-Manual.docx)
+- **인터랙티브 아키텍처**: [docs/memory-flow-interactive.html](./docs/memory-flow-interactive.html)
+- **PRD / SPEC**: [PRD.md](./docs/PRD.md) | [SPEC.md](./docs/SPEC.md)
+
+## 라이선스
+
+[MIT](./LICENSE)

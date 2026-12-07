@@ -1,0 +1,137 @@
+# Personal Long-Term Memory MCP
+
+<p align="center">
+  <a href="./README.md">简体中文</a> |
+  <strong>English</strong> |
+  <a href="./README.ko.md">한국어</a> |
+  <a href="./README.ru.md">Русский</a> |
+  <a href="./README.ja.md">日本語</a>
+</p>
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero%20(stdlib)-2ea44f)](#)
+[![MCP Protocol](https://img.shields.io/badge/MCP-2024--11--05-6f42c1)](https://modelcontextprotocol.io/)
+
+A **zero-dependency** (pure Python 3.9+ standard library) cross-client AI long-term memory MCP server backed by **WeKnora** as the Single Source of Truth (SSOT) and hybrid semantic search engine. Seamlessly share durable memory across **Antigravity / Claude Desktop / Cursor / OpenCode / WorkBuddy / Paseo (Codex & Claude Code) / Gemini / Muse AI / DeepSeek Harness (dsh) / ChatGPT (Web & iOS)**.
+
+---
+
+## Interactive Architecture & 4 Core Memory Flows
+
+![Memory Flow Interactive Architecture](./docs/assets/architecture-flow.svg)
+
+> **Interactive Demo (5 Languages)**: Open [docs/memory-flow-interactive.html](./docs/memory-flow-interactive.html) in your browser (`?lang=en`) to step through all 4 scenarios interactively or click **▶ Play**.
+
+| Scenario | Trigger | Core Flow & Safeguards | Key Call |
+| :--- | :--- | :--- | :--- |
+| **1. Auto Read** | New session involving preferences or past projects | Local clients (`stdio` / API) → Memory MCP v2.0 → WeKnora `<2ms` loopback fetch `[L0-Profile]` + hybrid search | `memory_get_core_profile()` / `memory_search()` |
+| **2. Auto Write & Dedup** | New preference, ADR, SOP, or "remember this" | Pre-write regex secret blocking (`sk-*`, `ghp_*`, keys, passwords) → auto prefix `[L1-Pref]`/`[L4-SOP]` → replace-on-write dedup | `memory_upsert(type, title, content)` |
+| **3. Conflict Supersede** | Preference change or outdated tech decision | Locate old `doc_id` via `memory_list` → `DELETE` obsolete doc & vectors → publish replacement with `Supersedes` note | `memory_supersede(old_doc_id, ...)` |
+| **4. Mobile 24/7 Access** | Mac powered off; using iPhone / ChatGPT Web | Remote client `HTTPS + Bearer Token` → Tailscale Funnel / Caddy (Let's Encrypt 443) → Cloud `:3789` → Local WeKnora `127.0.0.1:8080` | `POST /memory-mcp` (constant-time auth) |
+
+---
+
+## Key Features
+
+- **Single Source of Truth (SSOT)**: Direct WeKnora backend for both persistence and Vector + BM25 hybrid retrieval—zero sync drift.
+- **5-Tier Memory Taxonomy**: Automatic prefixes (`[L0-Profile]`, `[L1-Pref]`, `[L2-ADR]`, `[L3-Project]`, `[L4-SOP]`) inside a single KB.
+- **Anti-Rot & Pre-Write Secret Gate**: Blocks plaintext secrets (`sk-*`, `ghp_*`, `AIza*`, `AKIA*`, private keys, passwords), deduplicates by title, and cleanly supersedes conflicting memories.
+- **Dual Transport**: Local `stdio` + always-on 24/7 `Streamable HTTP` with constant-time Bearer Token auth and `/health` endpoint.
+- **Multilingual (`zh` / `en` / `ko` / `ru` / `ja`)**: Configure `MEMORY_MCP_LANG=en` in `.env` for localized profile titles and supersede notes.
+- **One-Click Deployment**: Interactive `install.sh`, Docker Compose (+ optional Caddy auto-HTTPS), Linux `systemd`, Render / Railway manifests, and `pip` install.
+
+---
+
+## One-Click Deployment
+
+### Option 1: Interactive Installer (Recommended — Docker / systemd / local)
+
+```bash
+git clone https://github.com/yuyang-lion/Personal-Memory-MCP-App.git
+cd Personal-Memory-MCP-App
+./install.sh
+```
+
+Or run directly via `curl`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/yuyang-lion/Personal-Memory-MCP-App/main/install.sh | bash
+```
+
+### Option 2: Docker Compose (24/7 Cloud Server)
+
+```bash
+cp .env.example .env && chmod 600 .env
+# Edit .env with WEKNORA_BASE_URL, WEKNORA_API_KEY, WEKNORA_KB_ID, MEMORY_MCP_TOKEN, MEMORY_MCP_LANG=en
+
+docker compose up -d
+# Or enable automatic Let's Encrypt HTTPS with Caddy (requires MCP_DOMAIN):
+docker compose --profile caddy up -d
+```
+
+### Option 3: Cloud One-Click Hosting (Render / Railway)
+
+- **Render**: Import this repo as a Blueprint (`render.yaml` auto-generates `MEMORY_MCP_TOKEN`).
+- **Railway**: Deploy directly from GitHub (`railway.json` + `deploy/Dockerfile`).
+
+### Option 4: Linux `systemd` + Tailscale Funnel
+
+```bash
+./install.sh --mode systemd
+tailscale funnel --bg --https=443 --set-path /memory-mcp http://127.0.0.1:3789
+```
+
+### Option 5: Local `stdio` / `pip`
+
+```bash
+cp .env.example .env && chmod 600 .env
+python3 src/server.py --check
+python3 src/server.py
+```
+
+---
+
+## Client Configuration
+
+See [client-configs/mcp-snippets.json](./client-configs/mcp-snippets.json).
+
+- **Local `stdio`** (Antigravity / Claude Desktop / Cursor / Gemini / Muse / dsh):
+```json
+{
+  "mcpServers": {
+    "personal-memory": {
+      "command": "python3",
+      "args": ["/path/to/Personal-Memory-MCP-App/src/server.py"]
+    }
+  }
+}
+```
+- **Remote `Streamable HTTP`** (ChatGPT Web / iOS):
+  - URL: `https://<your-domain-or-tailscale-host>/memory-mcp`
+  - Header: `Authorization: Bearer <YOUR_MEMORY_MCP_TOKEN>`
+
+---
+
+## 5 MCP Tools
+
+| Tool | Purpose |
+| :--- | :--- |
+| `memory_get_core_profile` | Load `[L0-Profile]` core profile and active memory catalog |
+| `memory_search` | Hybrid Vector + BM25 semantic search (optional tier filter) |
+| `memory_upsert` | Secret scan + prefix normalization + title dedup upsert |
+| `memory_supersede` | Delete obsolete `doc_id` and write updated replacement with reason |
+| `memory_list` | List all active memories (optional prefix filter) |
+
+---
+
+## Documentation
+
+- **User Manual**: [Markdown](./docs/USER_MANUAL.md) | [Word (.docx)](./docs/Personal-Memory-MCP-User-Manual.docx)
+- **Interactive Architecture**: [docs/memory-flow-interactive.html](./docs/memory-flow-interactive.html)
+- **PRD**: [Markdown](./docs/PRD.md) | [Word (.docx)](./docs/Personal-Memory-MCP-PRD.docx)
+- **SPEC**: [Markdown](./docs/SPEC.md) | [Word (.docx)](./docs/Personal-Memory-MCP-SPEC.docx)
+
+## License
+
+[MIT](./LICENSE)

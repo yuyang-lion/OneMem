@@ -67,8 +67,38 @@ ENV_KEYS = (
     "MEMORY_MCP_HOST",
     "MEMORY_MCP_PORT",
     "MEMORY_MCP_TOKEN",
+    "MEMORY_MCP_LANG",
     "BACKUP_DIR",
 )
+
+PROFILE_TITLES = {
+    "zh": "个人核心画像",
+    "en": "Core Profile",
+    "ko": "핵심 프로필",
+    "ru": "Основной профиль",
+    "ja": "コアプロフィール",
+}
+
+DEFAULT_SUPERSEDE_REASONS = {
+    "zh": "更新/替代旧结论",
+    "en": "Updated/superseded previous decision",
+    "ko": "이전 결정 업데이트/대체",
+    "ru": "Обновление/замена предыдущего решения",
+    "ja": "以前の決定を更新・置換",
+}
+
+
+def _normalize_lang(lang: str | None) -> str:
+    raw = (lang or "zh").strip().lower()
+    if raw.startswith("en"):
+        return "en"
+    if raw.startswith("ko"):
+        return "ko"
+    if raw.startswith("ru"):
+        return "ru"
+    if raw.startswith("ja"):
+        return "ja"
+    return "zh"
 
 
 def _strip_quotes(val: str) -> str:
@@ -194,7 +224,7 @@ def read_doc_content(cfg: dict, doc_id: str) -> str:
     return "\n\n".join(parts)
 
 
-def format_title(mtype: str, raw_title: str) -> str:
+def format_title(mtype: str, raw_title: str, lang: str = "zh") -> str:
     prefix = TYPE_TO_PREFIX.get(mtype, "[L4-SOP]")
     t = raw_title.strip()
     for p in TYPE_TO_PREFIX.values():
@@ -202,7 +232,7 @@ def format_title(mtype: str, raw_title: str) -> str:
             t = t[len(p) :].strip()
             break
     if mtype == "profile":
-        return f"{prefix} 个人核心画像"
+        return f"{prefix} {PROFILE_TITLES.get(_normalize_lang(lang), PROFILE_TITLES['zh'])}"
     if mtype == "decision" and not re.match(r"^\d{4}-\d{2}-\d{2}\b", t):
         t = f"{datetime.date.today().isoformat()} {t}"
     return f"{prefix} {t}"
@@ -289,8 +319,9 @@ def tool_upsert(args: dict) -> dict:
 
     cfg = load_config()
     kb_id = cfg.get("WEKNORA_KB_ID", "")
+    lang = _normalize_lang(cfg.get("MEMORY_MCP_LANG"))
 
-    full_title = format_title(mtype, raw_title)
+    full_title = format_title(mtype, raw_title, lang=lang)
     today = datetime.date.today().isoformat()
     tags_str = "[" + ", ".join(str(t).strip() for t in tags) + "]" if isinstance(tags, list) else str(tags)
 
@@ -332,7 +363,7 @@ def tool_supersede(args: dict) -> dict:
     mtype = str(args.get("type", "decision")).strip().lower()
     raw_title = str(args.get("title", "")).strip()
     content = str(args.get("content", "")).strip()
-    reason = str(args.get("reason", "更新/替代旧结论")).strip()
+    reason = str(args.get("reason", "")).strip()
     scope = str(args.get("scope", "global")).strip()
     tags = args.get("tags") or []
     source_agent = str(args.get("source_agent", "unknown")).strip()
@@ -344,10 +375,13 @@ def tool_supersede(args: dict) -> dict:
 
     cfg = load_config()
     kb_id = cfg.get("WEKNORA_KB_ID", "")
+    lang = _normalize_lang(cfg.get("MEMORY_MCP_LANG"))
+    if not reason:
+        reason = DEFAULT_SUPERSEDE_REASONS.get(lang, DEFAULT_SUPERSEDE_REASONS["zh"])
 
     del_st, _ = api_request(cfg, "DELETE", f"/api/v1/knowledge/{old_doc_id}")
 
-    full_title = format_title(mtype, raw_title)
+    full_title = format_title(mtype, raw_title, lang=lang)
     today = datetime.date.today().isoformat()
     tags_str = "[" + ", ".join(str(t).strip() for t in tags) + "]" if isinstance(tags, list) else str(tags)
     body = f"""# {full_title}
@@ -408,7 +442,7 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "query": {"type": "string", "description": "Search query in Chinese or English"},
+                "query": {"type": "string", "description": "Search query in any supported language (zh / en / ko / ru / ja)"},
                 "type": {
                     "type": "string",
                     "enum": ["profile", "preference", "habit", "decision", "project", "playbook"],

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Personal Long-Term Memory MCP — One-Click Installer
+# OneMem (Cross-Client AI Long-Term Memory MCP) — One-Click Installer
 #
 # Supports 3 deployment modes:
 #   1) docker  - Docker Compose (7x24 HTTP MCP, optional Caddy auto-HTTPS)
@@ -17,12 +17,12 @@
 #   ./install.sh --backend weknora --mode docker
 #   ./install.sh --mode systemd
 #   ./install.sh --mode local
-#   curl -fsSL https://raw.githubusercontent.com/yuyang-lion/Personal-Memory-MCP-App/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/yuyang-lion/OneMem/main/install.sh | bash
 # ==============================================================================
 
 set -euo pipefail
 
-REPO_URL="${PERSONAL_MEMORY_REPO_URL:-https://github.com/yuyang-lion/Personal-Memory-MCP-App.git}"
+REPO_URL="${PERSONAL_MEMORY_REPO_URL:-https://github.com/yuyang-lion/OneMem.git}"
 INSTALL_DIR="${PERSONAL_MEMORY_DIR:-$HOME/.local/share/personal-memory-mcp}"
 MODE=""
 BACKEND=""
@@ -48,7 +48,7 @@ err()   { printf "${C_RED}[ERR]${C_RESET}  %s\n" "$*" >&2; }
 
 usage() {
   cat <<'EOF'
-Personal Long-Term Memory MCP — One-Click Installer
+OneMem (Cross-Client AI Long-Term Memory MCP) — One-Click Installer
 
 Options:
   --backend <sqlite|weknora>      Storage backend (interactive prompt if omitted)

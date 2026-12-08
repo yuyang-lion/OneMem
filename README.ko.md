@@ -1,4 +1,7 @@
-# Personal Long-Term Memory MCP
+<div align="center">
+  <img src="./docs/assets/logo.jpg" width="110" alt="OneMem Logo" />
+  <h1>OneMem — 멀티 클라이언트 AI 장기 기억 MCP</h1>
+</div>
 
 <p align="center">
   <a href="./README.md">简体中文</a> |
@@ -8,7 +11,7 @@
   <a href="./README.ja.md">日本語</a>
 </p>
 
-[![CI](https://github.com/yuyang-lion/Personal-Memory-MCP-App/actions/workflows/ci.yml/badge.svg)](https://github.com/yuyang-lion/Personal-Memory-MCP-App/actions/workflows/ci.yml)
+[![CI](https://github.com/yuyang-lion/OneMem/actions/workflows/ci.yml/badge.svg)](https://github.com/yuyang-lion/OneMem/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero%20(stdlib)-2ea44f)](#)
@@ -24,11 +27,11 @@
 
 ![Memory Flow Interactive 아키텍처](./docs/assets/architecture-flow.svg)
 
-![Personal-Memory-MCP v2.1 플러그인형 이중 백엔드 동적 아키텍처](./docs/assets/architecture-v2.1-flow.svg)
+![OneMem v2.1 플러그인형 이중 백엔드 동적 아키텍처](./docs/assets/architecture-v2.1-flow.svg)
 
-> **온라인 인터랙티브 데모 (GitHub Pages)**: [메모리 흐름 4대 시나리오 (5개 언어)](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-flow-interactive.html?lang=ko) | [AI 기억 판별·라우팅](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-decision-flow.html?lang=ko)
+> **온라인 인터랙티브 데모 (GitHub Pages)**: [메모리 흐름 4대 시나리오 (5개 언어)](https://yuyang-lion.github.io/OneMem/memory-flow-interactive.html?lang=ko) | [AI 기억 판별·라우팅](https://yuyang-lion.github.io/OneMem/memory-decision-flow.html?lang=ko)
 >
-> **설치 마법사**: [SQLite(무설정) 또는 WeKnora를 선택해 설치 명령 생성](https://yuyang-lion.github.io/Personal-Memory-MCP-App/install-wizard.html?lang=ko)
+> **설치 마법사**: [SQLite(무설정) 또는 WeKnora를 선택해 설치 명령 생성](https://yuyang-lion.github.io/OneMem/install-wizard.html?lang=ko)
 
 | 시나리오 | 트리거 조건 | 핵심 흐름 및 보안 장치 | 주요 호출 |
 | :--- | :--- | :--- | :--- |
@@ -69,7 +72,7 @@
 > [!NOTE]
 > `memory.db`를 iCloud / Dropbox로 동기화하지 마세요(손상·충돌 위험). `MEMORY_BACKEND`가 설정되지 않으면 `weknora`로 처리됩니다.
 
-**어떤 걸 고를지 모르겠다면?** [온라인 설치 마법사](https://yuyang-lion.github.io/Personal-Memory-MCP-App/install-wizard.html?lang=ko)에서 백엔드와 배포 방식을 선택하면 설치 명령, `.env` 미리보기, 클라이언트 설정을 생성해 줍니다.
+**어떤 걸 고를지 모르겠다면?** [온라인 설치 마법사](https://yuyang-lion.github.io/OneMem/install-wizard.html?lang=ko)에서 백엔드와 배포 방식을 선택하면 설치 명령, `.env` 미리보기, 클라이언트 설정을 생성해 줍니다.
 
 ```bash
 # 비대화형 예시
@@ -82,15 +85,15 @@
 ### 방법 1: 대화형 원클릭 설치 스크립트 (권장)
 
 ```bash
-git clone https://github.com/yuyang-lion/Personal-Memory-MCP-App.git
-cd Personal-Memory-MCP-App
+git clone https://github.com/yuyang-lion/OneMem.git
+cd OneMem
 ./install.sh
 ```
 
 또는 한 줄 명령으로 원격 설치:
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/yuyang-lion/Personal-Memory-MCP-App/main/install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/yuyang-lion/OneMem/main/install.sh)
 ```
 
 ### 방법 2: Docker Compose (24시간 서버)

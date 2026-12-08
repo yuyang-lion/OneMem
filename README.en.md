@@ -1,4 +1,7 @@
-# Personal Long-Term Memory MCP
+<div align="center">
+  <img src="./docs/assets/logo.jpg" width="110" alt="OneMem Logo" />
+  <h1>OneMem — Cross-Client AI Long-Term Memory MCP</h1>
+</div>
 
 <p align="center">
   <a href="./README.md">简体中文</a> |
@@ -8,7 +11,7 @@
   <a href="./README.ja.md">日本語</a>
 </p>
 
-[![CI](https://github.com/yuyang-lion/Personal-Memory-MCP-App/actions/workflows/ci.yml/badge.svg)](https://github.com/yuyang-lion/Personal-Memory-MCP-App/actions/workflows/ci.yml)
+[![CI](https://github.com/yuyang-lion/OneMem/actions/workflows/ci.yml/badge.svg)](https://github.com/yuyang-lion/OneMem/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero%20(stdlib)-2ea44f)](#)
@@ -24,11 +27,11 @@ A **zero-dependency** (pure Python 3.9+ standard library) cross-client AI long-t
 
 ![Memory Flow Interactive Architecture](./docs/assets/architecture-flow.svg)
 
-![Personal-Memory-MCP v2.1 Pluggable Dual-Backend Animated Architecture](./docs/assets/architecture-v2.1-flow.svg)
+![OneMem v2.1 Pluggable Dual-Backend Animated Architecture](./docs/assets/architecture-v2.1-flow.svg)
 
-> **Live Interactive Demos (GitHub Pages)**: [Memory Flow (5 Languages)](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-flow-interactive.html?lang=en) | [AI Memory Decision & Routing](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-decision-flow.html?lang=en)
+> **Live Interactive Demos (GitHub Pages)**: [Memory Flow (5 Languages)](https://yuyang-lion.github.io/OneMem/memory-flow-interactive.html?lang=en) | [AI Memory Decision & Routing](https://yuyang-lion.github.io/OneMem/memory-decision-flow.html?lang=en)
 >
-> **Install Wizard**: [pick SQLite (zero setup) or WeKnora and get a ready-to-run install command](https://yuyang-lion.github.io/Personal-Memory-MCP-App/install-wizard.html?lang=en)
+> **Install Wizard**: [pick SQLite (zero setup) or WeKnora and get a ready-to-run install command](https://yuyang-lion.github.io/OneMem/install-wizard.html?lang=en)
 
 | Scenario | Trigger | Core Flow & Safeguards | Key Call |
 | :--- | :--- | :--- | :--- |
@@ -70,7 +73,7 @@ A **zero-dependency** (pure Python 3.9+ standard library) cross-client AI long-t
 > [!NOTE]
 > Do not sync `memory.db` via iCloud / Dropbox — it can corrupt or conflict. When `MEMORY_BACKEND` is unset it is treated as `weknora`.
 
-**Not sure which to pick?** Open the [online install wizard](https://yuyang-lion.github.io/Personal-Memory-MCP-App/install-wizard.html?lang=en): choose a backend and deployment mode to get the install command, a `.env` preview and the client config.
+**Not sure which to pick?** Open the [online install wizard](https://yuyang-lion.github.io/OneMem/install-wizard.html?lang=en): choose a backend and deployment mode to get the install command, a `.env` preview and the client config.
 
 ```bash
 # Non-interactive examples
@@ -83,15 +86,15 @@ A **zero-dependency** (pure Python 3.9+ standard library) cross-client AI long-t
 ### Option 1: Interactive Installer (Recommended — Docker / systemd / local)
 
 ```bash
-git clone https://github.com/yuyang-lion/Personal-Memory-MCP-App.git
-cd Personal-Memory-MCP-App
+git clone https://github.com/yuyang-lion/OneMem.git
+cd OneMem
 ./install.sh
 ```
 
 Or run directly via `curl`:
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/yuyang-lion/Personal-Memory-MCP-App/main/install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/yuyang-lion/OneMem/main/install.sh)
 ```
 
 ### Option 2: Docker Compose (24/7 Cloud Server)
@@ -139,7 +142,7 @@ See [client-configs/mcp-snippets.json](./client-configs/mcp-snippets.json).
   "mcpServers": {
     "personal-memory": {
       "command": "python3",
-      "args": ["/path/to/Personal-Memory-MCP-App/src/server.py"]
+      "args": ["/path/to/OneMem/src/server.py"]
     }
   }
 }
@@ -165,7 +168,7 @@ See [client-configs/mcp-snippets.json](./client-configs/mcp-snippets.json).
 ## Documentation
 
 - **User Manual**: [Markdown](./docs/USER_MANUAL.md) | [Word (.docx)](./docs/Personal-Memory-MCP-User-Manual.docx)
-- **Install Wizard**: [install-wizard.html](./docs/install-wizard.html) ([GitHub Pages](https://yuyang-lion.github.io/Personal-Memory-MCP-App/install-wizard.html?lang=en))
+- **Install Wizard**: [install-wizard.html](./docs/install-wizard.html) ([GitHub Pages](https://yuyang-lion.github.io/OneMem/install-wizard.html?lang=en))
 - **Interactive Architecture**: [docs/memory-flow-interactive.html](./docs/memory-flow-interactive.html)
 - **PRD**: [Markdown](./docs/PRD.md) | [Word (.docx)](./docs/Personal-Memory-MCP-PRD.docx)
 - **SPEC**: [Markdown](./docs/SPEC.md) | [Word (.docx)](./docs/Personal-Memory-MCP-SPEC.docx)

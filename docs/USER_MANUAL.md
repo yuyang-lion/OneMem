@@ -1,14 +1,14 @@
-# 跨多端 AI 长期记忆系统 — 产品使用手册（User Manual v2.1）
+# OneMem（一忆 · 跨端 AI 长期记忆中枢） — 产品使用手册（User Manual v2.1）
 
-> 适用项目：**Personal Long-Term Memory MCP**（`personal-memory-mcp` v2.0.0-weknora）
-> 开源仓库：`https://github.com/yuyang-lion/Personal-Memory-MCP-App`
-> 在线安装向导：`https://yuyang-lion.github.io/Personal-Memory-MCP-App/install-wizard.html`
+> 适用项目：**OneMem (Cross-Client AI Long-Term Memory MCP)**（`personal-memory-mcp` v2.0.0-weknora）
+> 开源仓库：`https://github.com/yuyang-lion/OneMem`
+> 在线安装向导：`https://yuyang-lion.github.io/OneMem/install-wizard.html`
 
 ---
 
 ## 1. 产品简介
 
-**Personal Long-Term Memory MCP** 是一款**零外部依赖**（纯 Python 3.9+ 标准库）的跨多端 AI 长期记忆 MCP 网关服务。支持 **WeKnora**（混合语义检索，进阶）或本地 **SQLite**（零部署、1 分钟上手，新用户推荐）双存储后端，通过标准的 Model Context Protocol（JSON-RPC 2.0）为你的所有 AI 工具提供统一的长期记忆读写能力：
+**OneMem (Cross-Client AI Long-Term Memory MCP)** 是一款**零外部依赖**（纯 Python 3.9+ 标准库）的跨多端 AI 长期记忆 MCP 网关服务。支持 **WeKnora**（混合语义检索，进阶）或本地 **SQLite**（零部署、1 分钟上手，新用户推荐）双存储后端，通过标准的 Model Context Protocol（JSON-RPC 2.0）为你的所有 AI 工具提供统一的长期记忆读写能力：
 
 - **本地 7 端（macOS / Linux）**：Antigravity、OpenCode、Cursor、WorkBuddy、Paseo（Codex / Claude Code）、Claude Desktop、Gemini App、Muse AI、DeepSeek Harness (dsh)
 - **手机 / 远程端（7×24 在线）**：ChatGPT Web / Desktop / iOS 及任意支持 Remote Streamable HTTP MCP 的客户端
@@ -106,8 +106,8 @@
 ### 方式 A：交互式一键脚本（最推荐）
 
 ```bash
-git clone https://github.com/yuyang-lion/Personal-Memory-MCP-App.git
-cd Personal-Memory-MCP-App
+git clone https://github.com/yuyang-lion/OneMem.git
+cd OneMem
 ./install.sh
 ```
 
@@ -116,7 +116,7 @@ cd Personal-Memory-MCP-App
 - 校验后端可用性（WeKnora 连通性或 SQLite 数据库检查）与容器 `/health` 探活；
 - 打印可直接粘贴的多端 MCP 配置。
 
-> 也可直接打开 [在线安装向导](https://yuyang-lion.github.io/Personal-Memory-MCP-App/install-wizard.html?lang=zh) 点选生成 `bash <(curl ...) --backend ... --mode ...` 命令。
+> 也可直接打开 [在线安装向导](https://yuyang-lion.github.io/OneMem/install-wizard.html?lang=zh) 点选生成 `bash <(curl ...) --backend ... --mode ...` 命令。
 
 ### 方式 B：Docker Compose（推荐云主机 7×24）
 
@@ -142,7 +142,7 @@ tailscale funnel --bg --https=443 --set-path /memory-mcp http://127.0.0.1:3789
 
 ### 方式 D：云平台一键托管（Render / Railway）
 
-1. Fork 仓库 `https://github.com/yuyang-lion/Personal-Memory-MCP-App`。
+1. Fork 仓库 `https://github.com/yuyang-lion/OneMem`。
 2. 在 **Render**（Blueprint 模式，自动读取 `render.yaml`）或 **Railway**（自动读取 `railway.json`）导入仓库。
 3. 在平台环境变量面板填入 `WEKNORA_BASE_URL`、`WEKNORA_API_KEY`、`WEKNORA_KB_ID`，等待 `/health` 通过即可获得 HTTPS 公网端点。
 
@@ -164,7 +164,7 @@ python3 src/server.py --check   # 验证配置与 WeKnora 连通性
   "mcpServers": {
     "personal-memory": {
       "command": "python3",
-      "args": ["/path/to/Personal-Memory-MCP-App/src/server.py"]
+      "args": ["/path/to/OneMem/src/server.py"]
     }
   }
 }
@@ -177,7 +177,7 @@ python3 src/server.py --check   # 验证配置与 WeKnora 连通性
   "mcp": {
     "personal-memory": {
       "type": "local",
-      "command": ["python3", "/path/to/Personal-Memory-MCP-App/src/server.py"],
+      "command": ["python3", "/path/to/OneMem/src/server.py"],
       "enabled": true
     }
   }

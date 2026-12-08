@@ -1,4 +1,7 @@
-# Personal Long-Term Memory MCP
+<div align="center">
+  <img src="./docs/assets/logo.jpg" width="110" alt="OneMem Logo" />
+  <h1>OneMem（一忆 · 跨端 AI 长期记忆中枢）</h1>
+</div>
 
 <p align="center">
   <strong>简体中文</strong> |
@@ -8,7 +11,7 @@
   <a href="./README.ja.md">日本語</a>
 </p>
 
-[![CI](https://github.com/yuyang-lion/Personal-Memory-MCP-App/actions/workflows/ci.yml/badge.svg)](https://github.com/yuyang-lion/Personal-Memory-MCP-App/actions/workflows/ci.yml)
+[![CI](https://github.com/yuyang-lion/OneMem/actions/workflows/ci.yml/badge.svg)](https://github.com/yuyang-lion/OneMem/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero%20(stdlib)-2ea44f)](#)
@@ -24,11 +27,11 @@
 
 ![Memory Flow Interactive 架构全景图](./docs/assets/architecture-flow.svg)
 
-![Personal-Memory-MCP v2.1 可插拔双后端动态架构图](./docs/assets/architecture-v2.1-flow.svg)
+![OneMem v2.1 可插拔双后端动态架构图](./docs/assets/architecture-v2.1-flow.svg)
 
-> **在线动态交互演示（GitHub Pages）**：[记忆流转 4 场景（五语言）](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-flow-interactive.html) ｜ [AI 记忆判定与路由（五语言）](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-decision-flow.html)（本地文件：[docs/memory-flow-interactive.html](./docs/memory-flow-interactive.html)）
+> **在线动态交互演示（GitHub Pages）**：[记忆流转 4 场景（五语言）](https://yuyang-lion.github.io/OneMem/memory-flow-interactive.html) ｜ [AI 记忆判定与路由（五语言）](https://yuyang-lion.github.io/OneMem/memory-decision-flow.html)（本地文件：[docs/memory-flow-interactive.html](./docs/memory-flow-interactive.html)）
 >
-> **安装向导**：[选择 SQLite（零部署）或 WeKnora，一键生成安装命令](https://yuyang-lion.github.io/Personal-Memory-MCP-App/install-wizard.html?lang=zh)
+> **安装向导**：[选择 SQLite（零部署）或 WeKnora，一键生成安装命令](https://yuyang-lion.github.io/OneMem/install-wizard.html?lang=zh)
 
 | 场景 | 触发条件 | 核心链路与安全机制 | 关键调用 |
 | :--- | :--- | :--- | :--- |
@@ -73,7 +76,7 @@
 > [!NOTE]
 > 不要用 iCloud / Dropbox 同步 `memory.db`，容易损坏或冲突。`MEMORY_BACKEND` 未设置时一律按 `weknora` 处理。
 
-**不确定怎么选？** 打开 [在线安装向导](https://yuyang-lion.github.io/Personal-Memory-MCP-App/install-wizard.html?lang=zh)：选后端与部署方式，自动生成安装命令、`.env` 预览与客户端配置。
+**不确定怎么选？** 打开 [在线安装向导](https://yuyang-lion.github.io/OneMem/install-wizard.html?lang=zh)：选后端与部署方式，自动生成安装命令、`.env` 预览与客户端配置。
 
 ```bash
 # 非交互示例
@@ -86,15 +89,15 @@
 ### 方式 1：交互式一键脚本（推荐 — 支持 Docker / systemd / 本地 stdio）
 
 ```bash
-git clone https://github.com/yuyang-lion/Personal-Memory-MCP-App.git
-cd Personal-Memory-MCP-App
+git clone https://github.com/yuyang-lion/OneMem.git
+cd OneMem
 ./install.sh
 ```
 
 或直接一行命令远程安装：
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/yuyang-lion/Personal-Memory-MCP-App/main/install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/yuyang-lion/OneMem/main/install.sh)
 ```
 
 脚本将自动引导你：
@@ -203,7 +206,7 @@ make backup     # 单向只读导出全部记忆为本地 Markdown
 ## 项目文档
 
 - **产品使用手册（User Manual）**：[Markdown 版](./docs/USER_MANUAL.md) ｜ [Word 版 (.docx)](./docs/Personal-Memory-MCP-User-Manual.docx)
-- **在线安装向导**：[install-wizard.html](./docs/install-wizard.html)（[GitHub Pages](https://yuyang-lion.github.io/Personal-Memory-MCP-App/install-wizard.html?lang=zh)）
+- **在线安装向导**：[install-wizard.html](./docs/install-wizard.html)（[GitHub Pages](https://yuyang-lion.github.io/OneMem/install-wizard.html?lang=zh)）
 - **动态交互式架构图**：[记忆流转 4 场景](./docs/memory-flow-interactive.html) ｜ [AI 记忆判定与路由](./docs/memory-decision-flow.html) ｜ [高清 SVG 图](./docs/assets/architecture-flow.svg)
 - **产品需求文档（PRD）**：[Markdown 版](./docs/PRD.md) ｜ [Word 版 (.docx)](./docs/Personal-Memory-MCP-PRD.docx)
 - **技术规格说明书（SPEC）**：[Markdown 版](./docs/SPEC.md) ｜ [Word 版 (.docx)](./docs/Personal-Memory-MCP-SPEC.docx)

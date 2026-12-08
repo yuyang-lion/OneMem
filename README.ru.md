@@ -1,4 +1,7 @@
-# Personal Long-Term Memory MCP
+<div align="center">
+  <img src="./docs/assets/logo.jpg" width="110" alt="OneMem Logo" />
+  <h1>OneMem — Кроссплатформенная долгосрочная память ИИ (MCP)</h1>
+</div>
 
 <p align="center">
   <a href="./README.md">简体中文</a> |
@@ -8,7 +11,7 @@
   <a href="./README.ja.md">日本語</a>
 </p>
 
-[![CI](https://github.com/yuyang-lion/Personal-Memory-MCP-App/actions/workflows/ci.yml/badge.svg)](https://github.com/yuyang-lion/Personal-Memory-MCP-App/actions/workflows/ci.yml)
+[![CI](https://github.com/yuyang-lion/OneMem/actions/workflows/ci.yml/badge.svg)](https://github.com/yuyang-lion/OneMem/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero%20(stdlib)-2ea44f)](#)
@@ -24,11 +27,11 @@
 
 ![Memory Flow Interactive Архитектура](./docs/assets/architecture-flow.svg)
 
-![Динамическая архитектура Personal-Memory-MCP v2.1 с двумя бэкендами](./docs/assets/architecture-v2.1-flow.svg)
+![Динамическая архитектура OneMem v2.1 с двумя бэкендами](./docs/assets/architecture-v2.1-flow.svg)
 
-> **Онлайн-демо (GitHub Pages)**: [Интерактивная архитектура (5 языков)](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-flow-interactive.html?lang=ru) | [Схема маршрутизации памяти AI](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-decision-flow.html?lang=ru)
+> **Онлайн-демо (GitHub Pages)**: [Интерактивная архитектура (5 языков)](https://yuyang-lion.github.io/OneMem/memory-flow-interactive.html?lang=ru) | [Схема маршрутизации памяти AI](https://yuyang-lion.github.io/OneMem/memory-decision-flow.html?lang=ru)
 >
-> **Мастер установки**: [выберите SQLite (без настройки) или WeKnora и получите готовую команду](https://yuyang-lion.github.io/Personal-Memory-MCP-App/install-wizard.html?lang=ru)
+> **Мастер установки**: [выберите SQLite (без настройки) или WeKnora и получите готовую команду](https://yuyang-lion.github.io/OneMem/install-wizard.html?lang=ru)
 
 | Сценарий | Триггер | Поток данных и защита | Основной вызов |
 | :--- | :--- | :--- | :--- |
@@ -69,7 +72,7 @@
 > [!NOTE]
 > Не синхронизируйте `memory.db` через iCloud / Dropbox — возможны повреждения и конфликты. Если `MEMORY_BACKEND` не задан, используется `weknora`.
 
-**Не уверены, что выбрать?** Откройте [онлайн-мастер установки](https://yuyang-lion.github.io/Personal-Memory-MCP-App/install-wizard.html?lang=ru): выберите хранилище и способ развёртывания — получите команду установки, предпросмотр `.env` и конфигурацию клиента.
+**Не уверены, что выбрать?** Откройте [онлайн-мастер установки](https://yuyang-lion.github.io/OneMem/install-wizard.html?lang=ru): выберите хранилище и способ развёртывания — получите команду установки, предпросмотр `.env` и конфигурацию клиента.
 
 ```bash
 # Неинтерактивные примеры
@@ -82,15 +85,15 @@
 ### Способ 1: Интерактивный установщик (рекомендуется)
 
 ```bash
-git clone https://github.com/yuyang-lion/Personal-Memory-MCP-App.git
-cd Personal-Memory-MCP-App
+git clone https://github.com/yuyang-lion/OneMem.git
+cd OneMem
 ./install.sh
 ```
 
 Или одной командой через `curl`:
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/yuyang-lion/Personal-Memory-MCP-App/main/install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/yuyang-lion/OneMem/main/install.sh)
 ```
 
 ### Способ 2: Docker Compose (сервер 24/7)

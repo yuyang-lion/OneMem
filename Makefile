@@ -3,7 +3,7 @@
 PYTHON ?= python3
 
 help:
-	@echo "Personal Long-Term Memory MCP — Quick Commands"
+	@echo "OneMem (Cross-Client AI Long-Term Memory MCP) — Quick Commands"
 	@echo ""
 	@echo "  make install    Run interactive one-click installer (Docker / systemd / local)"
 	@echo "  make up         Start HTTP MCP server via Docker Compose"

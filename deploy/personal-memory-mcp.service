@@ -1,5 +1,5 @@
 [Unit]
-Description=Personal Long-Term Memory MCP Server (WeKnora)
+Description=OneMem (Cross-Client AI Long-Term Memory MCP) Server (WeKnora)
 After=network-online.target
 Wants=network-online.target
 

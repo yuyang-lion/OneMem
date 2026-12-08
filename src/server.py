@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Personal Long-Term Memory MCP Server (Pure WeKnora).
+OneMem (一忆 · 跨端 AI 长期记忆中枢) — Zero-Dependency MCP Server (WeKnora / SQLite).
 Zero external dependencies (Python 3.9+ stdlib).
 
 Usage:
@@ -922,7 +922,7 @@ def main(argv: list[str] | None = None) -> int:
     global _CUSTOM_ENV_FILE
     parser = argparse.ArgumentParser(
         prog="personal-memory-mcp",
-        description="Personal Long-Term Memory MCP Server backed by WeKnora (zero external dependencies).",
+        description="OneMem — Cross-Client AI Long-Term Memory MCP Server (WeKnora / SQLite, zero external dependencies).",
     )
     parser.add_argument("--http", action="store_true", help="Run in Streamable HTTP mode instead of stdio")
     parser.add_argument("--host", help="Override HTTP bind host (default: MEMORY_MCP_HOST or 127.0.0.1)")

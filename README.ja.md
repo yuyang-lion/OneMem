@@ -1,4 +1,7 @@
-# Personal Long-Term Memory MCP
+<div align="center">
+  <img src="./docs/assets/logo.jpg" width="110" alt="OneMem Logo" />
+  <h1>OneMem — マルチクライアント対応 AI 長期記憶 MCP</h1>
+</div>
 
 <p align="center">
   <a href="./README.md">简体中文</a> |
@@ -8,7 +11,7 @@
   <strong>日本語</strong>
 </p>
 
-[![CI](https://github.com/yuyang-lion/Personal-Memory-MCP-App/actions/workflows/ci.yml/badge.svg)](https://github.com/yuyang-lion/Personal-Memory-MCP-App/actions/workflows/ci.yml)
+[![CI](https://github.com/yuyang-lion/OneMem/actions/workflows/ci.yml/badge.svg)](https://github.com/yuyang-lion/OneMem/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero%20(stdlib)-2ea44f)](#)
@@ -24,11 +27,11 @@
 
 ![Memory Flow Interactive 構成図](./docs/assets/architecture-flow.svg)
 
-![Personal-Memory-MCP v2.1 プラグイン型デュアルバックエンド動的アーキテクチャ](./docs/assets/architecture-v2.1-flow.svg)
+![OneMem v2.1 プラグイン型デュアルバックエンド動的アーキテクチャ](./docs/assets/architecture-v2.1-flow.svg)
 
-> **オンライン・インタラクティブデモ (GitHub Pages)**: [記憶フロー 4 シナリオ（5言語対応）](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-flow-interactive.html?lang=ja) | [AI 記憶判定・ルーティング](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-decision-flow.html?lang=ja)
+> **オンライン・インタラクティブデモ (GitHub Pages)**: [記憶フロー 4 シナリオ（5言語対応）](https://yuyang-lion.github.io/OneMem/memory-flow-interactive.html?lang=ja) | [AI 記憶判定・ルーティング](https://yuyang-lion.github.io/OneMem/memory-decision-flow.html?lang=ja)
 >
-> **インストールウィザード**: [SQLite(設定不要)か WeKnora を選んでコマンドを生成](https://yuyang-lion.github.io/Personal-Memory-MCP-App/install-wizard.html?lang=ja)
+> **インストールウィザード**: [SQLite(設定不要)か WeKnora を選んでコマンドを生成](https://yuyang-lion.github.io/OneMem/install-wizard.html?lang=ja)
 
 | シナリオ | トリガー | 処理フローと安全対策 | 主な呼び出し |
 | :--- | :--- | :--- | :--- |
@@ -69,7 +72,7 @@
 > [!NOTE]
 > `memory.db` を iCloud / Dropbox で同期しないでください（破損・競合の恐れ）。`MEMORY_BACKEND` 未設定時は `weknora` として扱われます。
 
-**どれを選ぶか迷ったら**、[オンラインのインストールウィザード](https://yuyang-lion.github.io/Personal-Memory-MCP-App/install-wizard.html?lang=ja)でバックエンドとデプロイ方式を選ぶと、インストールコマンド・`.env` プレビュー・クライアント設定が生成されます。
+**どれを選ぶか迷ったら**、[オンラインのインストールウィザード](https://yuyang-lion.github.io/OneMem/install-wizard.html?lang=ja)でバックエンドとデプロイ方式を選ぶと、インストールコマンド・`.env` プレビュー・クライアント設定が生成されます。
 
 ```bash
 # 非対話の例
@@ -82,15 +85,15 @@
 ### 方法 1: 対話型ワンクリックインストーラー（推奨）
 
 ```bash
-git clone https://github.com/yuyang-lion/Personal-Memory-MCP-App.git
-cd Personal-Memory-MCP-App
+git clone https://github.com/yuyang-lion/OneMem.git
+cd OneMem
 ./install.sh
 ```
 
 または `curl` によるワンライナー導入:
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/yuyang-lion/Personal-Memory-MCP-App/main/install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/yuyang-lion/OneMem/main/install.sh)
 ```
 
 ### 方法 2: Docker Compose（24時間クラウド運用）

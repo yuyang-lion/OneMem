@@ -25,7 +25,7 @@
   <!-- Top Title Bar -->
   <rect x="20" y="16" width="940" height="38" rx="8" fill="#121722" stroke="#222c3e"/>
   <circle cx="38" cy="35" r="5" fill="#3b82f6"/>
-  <text x="52" y="40" fill="#f8fafc" font-size="13.5" font-weight="700" class="t">Personal-Memory-MCP v2.1 架构全景（可插拔双后端 · 先写后删 · 12 类凭据拦截）</text>
+  <text x="52" y="40" fill="#f8fafc" font-size="13.5" font-weight="700" class="t">OneMem v2.1 架构全景（可插拔双后端 · 先写后删 · 12 类凭据拦截）</text>
   <text x="944" y="39" text-anchor="end" fill="#64748b" font-size="12" class="m">v2.1 · Zero Dependencies</text>
 
   <!-- Column 1: Clients -->

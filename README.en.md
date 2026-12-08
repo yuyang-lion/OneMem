@@ -24,7 +24,7 @@ A **zero-dependency** (pure Python 3.9+ standard library) cross-client AI long-t
 
 ![Memory Flow Interactive Architecture](./docs/assets/architecture-flow.svg)
 
-> **Live Interactive Demos (GitHub Pages)**: [Memory Flow (5 Languages)](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-flow-interactive.html?lang=en) | [AI Memory Decision & Routing](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-decision-flow.html)
+> **Live Interactive Demos (GitHub Pages)**: [Memory Flow (5 Languages)](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-flow-interactive.html?lang=en) | [AI Memory Decision & Routing](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-decision-flow.html?lang=en)
 >
 > **Install Wizard**: [pick SQLite (zero setup) or WeKnora and get a ready-to-run install command](https://yuyang-lion.github.io/Personal-Memory-MCP-App/install-wizard.html?lang=en)
 
@@ -39,7 +39,7 @@ A **zero-dependency** (pure Python 3.9+ standard library) cross-client AI long-t
 
 ![AI Memory Decision & Routing Flow](./docs/assets/memory-decision-flow.svg)
 
-> **Interactive Decision Demo**: Open [docs/memory-decision-flow.html](./docs/memory-decision-flow.html) to inspect the 3-gate pipeline: **① Secret Gate** (`Refused` on keys/passwords) → **② Long-Term Value & Noise Filter** (full PRDs/manuals stay in GitHub; only concise `[L3-Project]` summaries enter `mem`) → **③ L0–L4 Tier & Conflict Routing** (`memory_upsert` vs. `memory_supersede`).
+> **Interactive Decision Demo**: Open [docs/memory-decision-flow.html](./docs/memory-decision-flow.html?lang=en) to inspect the 3-gate pipeline: **① Secret Gate** (`Refused` on keys/passwords) → **② Long-Term Value & Noise Filter** (full PRDs/manuals stay in GitHub; only concise `[L3-Project]` summaries enter `mem`) → **③ L0–L4 Tier & Conflict Routing** (`memory_upsert` vs. `memory_supersede`).
 
 ---
 

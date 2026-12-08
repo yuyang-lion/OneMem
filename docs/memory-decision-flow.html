@@ -41,6 +41,8 @@
       display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
       padding: 14px 20px; background: var(--panel); border-bottom: 1px solid var(--border);
     }
+    .langs button { background: transparent; color: var(--muted); border: 1px solid var(--border); border-radius: 8px; padding: 4px 10px; margin-left: 4px; cursor: pointer; font-size: 12.5px; }
+    .langs button.active { color: #fff; background: var(--primary); border-color: var(--primary); }
     .title { font-size: 15.5px; font-weight: 700; display: flex; align-items: center; gap: 10px; }
     .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--primary); box-shadow: 0 0 10px var(--primary); }
     .toolbar {
@@ -89,8 +91,8 @@
 <body>
   <div class="app">
     <div class="topbar">
-      <div class="title"><span class="dot"></span><span>AI 记忆文档判定与路由动态架构图（Memory Decision &amp; Routing Flow）</span></div>
-      <div style="font-size:12px;color:#8b9bb4;">Personal Long-Term Memory MCP v2.0</div>
+      <div class="title"><span class="dot"></span><span id="pageTitle">AI 记忆文档判定与路由动态架构图（Memory Decision &amp; Routing Flow）</span></div>
+      <div class="langs" id="langs"></div>
     </div>
     <div class="toolbar">
       <div class="tabs" id="tabs"></div>
@@ -111,69 +113,69 @@
 
         <g id="n-input">
           <rect class="node-box" x="10" y="24" width="142" height="92" />
-          <text x="22" y="50" fill="#f8fafc" font-size="13" font-weight="700">① 对话 / 产物输入</text>
+          <text id="svg-n1-t" x="22" y="50" fill="#f8fafc" font-size="13" font-weight="700">① 对话 / 产物输入</text>
           <text id="inputSample1" x="22" y="72" fill="#94a3b8" font-size="12">用户表达或产出</text>
           <text id="inputSample2" x="22" y="92" fill="#60a5fa" font-size="12" font-weight="600">触发意图识别</text>
         </g>
 
         <g id="n-secret">
           <rect class="node-box" x="192" y="24" width="152" height="92" />
-          <text x="204" y="50" fill="#f8fafc" font-size="13" font-weight="700">② 敏感凭据门控</text>
-          <text x="204" y="72" fill="#94a3b8" font-size="12">正则扫描 sk-* / ghp_*</text>
-          <text x="204" y="92" fill="#94a3b8" font-size="12">私钥 / 密码 / Token</text>
+          <text id="svg-n2-t" x="204" y="50" fill="#f8fafc" font-size="13" font-weight="700">② 敏感凭据门控</text>
+          <text id="svg-n2-1" x="204" y="72" fill="#94a3b8" font-size="12">正则扫描 sk-* / ghp_*</text>
+          <text id="svg-n2-2" x="204" y="92" fill="#94a3b8" font-size="12">私钥 / 密码 / Token</text>
         </g>
 
         <g id="n-value">
           <rect class="node-box" x="384" y="24" width="166" height="92" />
-          <text x="396" y="50" fill="#f8fafc" font-size="13" font-weight="700">③ 长期价值与粒度判断</text>
-          <text x="396" y="72" fill="#94a3b8" font-size="12">跨会话复用？高信噪比？</text>
-          <text x="396" y="92" fill="#94a3b8" font-size="12">排除大文档与流水账</text>
+          <text id="svg-n3-t" x="396" y="50" fill="#f8fafc" font-size="13" font-weight="700">③ 长期价值与粒度判断</text>
+          <text id="svg-n3-1" x="396" y="72" fill="#94a3b8" font-size="12">跨会话复用？高信噪比？</text>
+          <text id="svg-n3-2" x="396" y="92" fill="#94a3b8" font-size="12">排除大文档与流水账</text>
         </g>
 
         <g id="n-route">
           <rect class="node-box" x="590" y="24" width="136" height="92" />
-          <text x="602" y="50" fill="#f8fafc" font-size="13" font-weight="700">④ 分层与冲突路由</text>
-          <text x="602" y="72" fill="#94a3b8" font-size="12">L0–L4 自动前缀</text>
-          <text x="602" y="92" fill="#94a3b8" font-size="12">查重 / 淘汰旧版</text>
+          <text id="svg-n4-t" x="602" y="50" fill="#f8fafc" font-size="13" font-weight="700">④ 分层与冲突路由</text>
+          <text id="svg-n4-1" x="602" y="72" fill="#94a3b8" font-size="12">L0–L4 自动前缀</text>
+          <text id="svg-n4-2" x="602" y="92" fill="#94a3b8" font-size="12">查重 / 淘汰旧版</text>
         </g>
 
         <g id="n-mem">
           <rect class="node-box" x="762" y="24" width="108" height="92" />
-          <text x="774" y="50" fill="#4ade80" font-size="13" font-weight="700">WeKnora</text>
-          <text x="774" y="72" fill="#f8fafc" font-size="12" font-weight="600">mem 记忆库</text>
-          <text x="774" y="92" fill="#94a3b8" font-size="12">8 端秒级共享</text>
+          <text x="774" y="50" fill="#4ade80" font-size="13" font-weight="700">WeKnora / SQLite</text>
+          <text id="svg-n5-1" x="774" y="72" fill="#f8fafc" font-size="12" font-weight="600">mem 记忆库</text>
+          <text id="svg-n5-2" x="774" y="92" fill="#94a3b8" font-size="12">多端秒级共享</text>
         </g>
 
         <g id="n-block">
           <rect class="node-box" x="192" y="156" width="152" height="78" />
-          <text x="204" y="182" fill="#f87171" font-size="13" font-weight="700">🛑 拒绝写入</text>
-          <text x="204" y="203" fill="#94a3b8" font-size="12">返回 Refused 错误</text>
-          <text x="204" y="221" fill="#94a3b8" font-size="12">要求脱敏后重试</text>
+          <text id="svg-nb-t" x="204" y="182" fill="#f87171" font-size="13" font-weight="700">🛑 拒绝写入</text>
+          <text id="svg-nb-1" x="204" y="203" fill="#94a3b8" font-size="12">返回 Refused 错误</text>
+          <text id="svg-nb-2" x="204" y="221" fill="#94a3b8" font-size="12">要求脱敏后重试</text>
         </g>
 
         <g id="n-repo">
           <rect class="node-box" x="384" y="156" width="166" height="78" />
-          <text x="396" y="182" fill="#fbbf24" font-size="13" font-weight="700">📦 分流至项目仓库</text>
-          <text x="396" y="203" fill="#94a3b8" font-size="12">留在 GitHub / 文档库</text>
-          <text x="396" y="221" fill="#94a3b8" font-size="12">仅按需提炼 L3 摘要</text>
+          <text id="svg-nr-t" x="396" y="182" fill="#fbbf24" font-size="13" font-weight="700">📦 分流至项目仓库</text>
+          <text id="svg-nr-1" x="396" y="203" fill="#94a3b8" font-size="12">留在 GitHub / 文档库</text>
+          <text id="svg-nr-2" x="396" y="221" fill="#94a3b8" font-size="12">仅按需提炼 L3 摘要</text>
         </g>
 
         <g id="n-super">
           <rect class="node-box" x="590" y="156" width="280" height="78" />
-          <text x="602" y="182" fill="#60a5fa" font-size="13" font-weight="700">🔄 冲突淘汰（memory_supersede）</text>
-          <text x="602" y="203" fill="#94a3b8" font-size="12">先 memory_list 定位旧 doc_id → DELETE</text>
-          <text x="602" y="221" fill="#94a3b8" font-size="12">写入带 Supersedes 演进说明的新版</text>
+          <text id="svg-ns-t" x="602" y="182" fill="#60a5fa" font-size="13" font-weight="700">🔄 冲突淘汰（memory_supersede）</text>
+          <text id="svg-ns-1" x="602" y="203" fill="#94a3b8" font-size="12">先写新版本 → 再 DELETE 旧 doc_id</text>
+          <text id="svg-ns-2" x="602" y="221" fill="#94a3b8" font-size="12">写入带 Supersedes 演进说明的新版</text>
         </g>
 
         <path id="e-1-2" class="edge" d="M 152 70 L 188 70" marker-end="url(#arr-muted)" />
         <path id="e-2-3" class="edge" d="M 344 70 L 380 70" marker-end="url(#arr-muted)" />
-        <text x="351" y="61" fill="#94a3b8" font-size="12">通过</text>
+        <text id="svg-ep" x="351" y="61" fill="#94a3b8" font-size="12">通过</text>
         <path id="e-2-block" class="edge" d="M 268 116 L 268 152" marker-end="url(#arr-muted)" />
-        <text x="275" y="139" fill="#f87171" font-size="12">命中</text>
+        <text id="svg-eh" x="275" y="139" fill="#f87171" font-size="12">命中</text>
         <path id="e-3-4" class="edge" d="M 550 70 L 586 70" marker-end="url(#arr-muted)" />
-        <text x="556" y="61" fill="#94a3b8" font-size="12">高价值</text>
+        <text id="svg-ev" x="556" y="61" fill="#94a3b8" font-size="12">高价值</text>
         <path id="e-3-repo" class="edge" d="M 467 116 L 467 152" marker-end="url(#arr-muted)" />
-        <text x="474" y="139" fill="#fbbf24" font-size="12">大文档</text>
+        <text id="svg-ed" x="474" y="139" fill="#fbbf24" font-size="12">大文档</text>
         <path id="e-4-mem" class="edge" d="M 726 70 L 758 70" marker-end="url(#arr-muted)" />
         <path id="e-4-super" class="edge" d="M 658 116 L 658 152" marker-end="url(#arr-muted)" />
         <path id="e-super-mem" class="edge" d="M 816 156 L 816 120" marker-end="url(#arr-muted)" />
@@ -194,48 +196,228 @@
     GitHub: <a href="https://github.com/yuyang-lion/Personal-Memory-MCP-App" target="_blank" rel="noopener">yuyang-lion/Personal-Memory-MCP-App</a>
   </div>
   <script>
-    const SCENARIOS = [
-      {
-        label: "1. 长期偏好 ✅", s1: "「以后 Python 用 uv」", s2: "长期偏好类",
-        steps: [
-          { title: "识别长期偏好并过安全门控", desc: "检测到明确的工具偏好，无 API Key / 密码等敏感信息，安全门控放行。", code: "has_secret() == false", nodes: ["n-input","n-secret"], edges: ["e-1-2"], theme: "primary" },
-          { title: "判定高信噪比长期记忆", desc: "跨项目可复用、体量精炼，通过价值判断并路由至 [L1-Pref] 层级查重。", code: "type='preference' -> [L1-Pref]", nodes: ["n-secret","n-value","n-route"], edges: ["e-2-3","e-3-4"], theme: "primary" },
-          { title: "删旧建新写入 WeKnora mem", desc: "调用 memory_upsert 写入知识库，全 8 端下次对话立即生效。", code: "memory_upsert(type='preference', ...)", nodes: ["n-route","n-mem"], edges: ["e-4-mem"], theme: "success" }
+    const LANG_NAMES = { zh: "中文", en: "EN", ko: "한국어", ru: "RU", ja: "日本語" };
+    const HTML_LANG = { zh: "zh-CN", en: "en", ko: "ko", ru: "ru", ja: "ja" };
+
+    const I18N = {
+      zh: {
+        title: "AI 记忆文档判定与路由动态架构图（Memory Decision & Routing Flow）",
+        next: "下一步", play: "▶ 演示", pause: "⏸ 暂停", step: "步骤",
+        svg: {
+          "svg-n1-t": "① 对话 / 产物输入", "svg-n2-t": "② 敏感凭据门控",
+          "svg-n2-1": "正则扫描 sk-* / ghp_*", "svg-n2-2": "JWT / DB URI / 私钥 / 密码",
+          "svg-n3-t": "③ 长期价值与粒度判断", "svg-n3-1": "跨会话复用？高信噪比？", "svg-n3-2": "排除大文档与流水账",
+          "svg-n4-t": "④ 分层与冲突路由", "svg-n4-1": "L0–L4 自动前缀", "svg-n4-2": "查重 / 淘汰旧版",
+          "svg-n5-1": "mem 记忆库", "svg-n5-2": "多端秒级共享",
+          "svg-nb-t": "🛑 拒绝写入", "svg-nb-1": "返回 Refused 错误", "svg-nb-2": "要求脱敏后重试",
+          "svg-nr-t": "📦 分流至项目仓库", "svg-nr-1": "留在 GitHub / 文档库", "svg-nr-2": "仅按需提炼 L3 摘要",
+          "svg-ns-t": "🔄 冲突淘汰（memory_supersede）", "svg-ns-1": "先写新版本 → 再 DELETE 旧 doc_id", "svg-ns-2": "写入带 Supersedes 演进说明的新版",
+          "svg-ep": "通过", "svg-eh": "命中", "svg-ev": "高价值", "svg-ed": "大文档"
+        },
+        scenarios: [
+          { label: "1. 长期偏好 ✅", s1: "「以后 Python 用 uv」", s2: "长期偏好类", steps: [
+            { title: "识别长期偏好并过安全门控", desc: "检测到明确的工具偏好，无 API Key / 密码等敏感信息，安全门控放行。", code: "has_secret() == false", nodes: ["n-input","n-secret"], edges: ["e-1-2"], theme: "primary" },
+            { title: "判定高信噪比长期记忆", desc: "跨项目可复用、体量精炼，通过价值判断并路由至 [L1-Pref] 层级查重。", code: "type='preference' -> [L1-Pref]", nodes: ["n-secret","n-value","n-route"], edges: ["e-2-3","e-3-4"], theme: "primary" },
+            { title: "先写后删写入记忆库", desc: "调用 memory_upsert 先写新文档、成功后删除同名旧文档，全端立即可查。", code: "memory_upsert(type='preference', ...)", nodes: ["n-route","n-mem"], edges: ["e-4-mem"], theme: "success" }
+          ]},
+          { label: "2. 整份 PRD/手册 🚫", s1: "5000 字 PRD / Word", s2: "大篇幅交付物", steps: [
+            { title: "通过安全扫描进入价值评估", desc: "文档本身无敏感凭据，但属于完整需求/手册全文而非精炼记忆。", code: "size: 5000+ chars (full doc)", nodes: ["n-input","n-secret","n-value"], edges: ["e-1-2","e-2-3"], theme: "primary" },
+            { title: "拦截大文档，防止记忆污染", desc: "全文塞进记忆库会产生大量冗余切片稀释召回精度，因此留在 GitHub / 项目文档库。", code: "skip mem -> keep in GitHub repo", nodes: ["n-value","n-repo"], edges: ["e-3-repo"], theme: "warning" },
+            { title: "按需提炼 200 字 [L3-Project] 摘要", desc: "如需跨端记住项目定位与仓库地址，仅将浓缩卡片写入记忆库，不存全文。", code: "optional: memory_upsert(type='project')", nodes: ["n-repo","n-route","n-mem"], edges: ["e-4-mem"], theme: "success" }
+          ]},
+          { label: "3. 推翻旧决策 🔄", s1: "「弃用双端同步改纯云端」", s2: "决策演进类", steps: [
+            { title: "识别架构决策变更", desc: "新结论与历史记忆存在冲突，通过安全扫描与高价值判定。", code: "conflict detected with old ADR", nodes: ["n-input","n-secret","n-value"], edges: ["e-1-2","e-2-3"], theme: "primary" },
+            { title: "路由至冲突淘汰分支", desc: "先调 memory_list 查出过时旧 doc_id，准备执行先写后删。", code: "memory_list(prefix='[L2-ADR]')", nodes: ["n-value","n-route","n-super"], edges: ["e-3-4","e-4-super"], theme: "primary" },
+            { title: "先写入新版再删除旧文档", desc: "调用 memory_supersede 先保存带 Supersedes 说明的新决策，成功后再删除旧文档。", code: "memory_supersede(old_doc_id, ...)", nodes: ["n-super","n-mem"], edges: ["e-super-mem"], theme: "success" }
+          ]},
+          { label: "4. 含敏感凭据 🛑", s1: "「API Key: sk-xxxx」", s2: "包含明文密钥", steps: [
+            { title: "进入写前安全门控扫描", desc: "服务端强制用 SECRET_PATTERNS 正则检查标题与正文（Key / JWT / DB URI / 私钥）。", code: "has_secret(title + '\\n' + content)", nodes: ["n-input","n-secret"], edges: ["e-1-2"], theme: "warning" },
+            { title: "硬拦截拒绝写入", desc: "命中密钥特征立即阻断并返回 Refused 错误，零风险泄露至存储后端。", code: "Refused: potential secret detected", nodes: ["n-secret","n-block"], edges: ["e-2-block"], theme: "error" }
+          ]}
         ]
       },
-      {
-        label: "2. 整份 PRD/手册 🚫", s1: "5000 字 PRD / Word", s2: "大篇幅交付物",
-        steps: [
-          { title: "通过安全扫描进入价值评估", desc: "文档本身无敏感凭据，但属于完整需求/手册全文而非精炼记忆。", code: "size: 5000+ chars (full doc)", nodes: ["n-input","n-secret","n-value"], edges: ["e-1-2","e-2-3"], theme: "primary" },
-          { title: "拦截大文档，防止记忆污染", desc: "全文塞进 mem 会产生大量冗余切片稀释召回精度，因此留在 GitHub / 项目文档库。", code: "skip mem -> keep in GitHub repo", nodes: ["n-value","n-repo"], edges: ["e-3-repo"], theme: "warning" },
-          { title: "按需提炼 200 字 [L3-Project] 摘要", desc: "如需跨端记住项目定位与仓库地址，仅将浓缩卡片写入 mem，不存全文。", code: "optional: memory_upsert(type='project')", nodes: ["n-repo","n-route","n-mem"], edges: ["e-4-mem"], theme: "success" }
+      en: {
+        title: "AI Memory Decision & Routing Flow — Personal Long-Term Memory MCP",
+        next: "Next", play: "▶ Play", pause: "⏸ Pause", step: "Step",
+        svg: {
+          "svg-n1-t": "① Input / Artifact", "svg-n2-t": "② Secret Gate",
+          "svg-n2-1": "Regex scan sk-* / ghp_*", "svg-n2-2": "JWT / DB URI / Key / Pass",
+          "svg-n3-t": "③ Value & Size Filter", "svg-n3-1": "Cross-session? Concise?", "svg-n3-2": "Skip full docs & logs",
+          "svg-n4-t": "④ Tier & Conflict Route", "svg-n4-1": "Auto L0–L4 prefix", "svg-n4-2": "Dedup / Supersede",
+          "svg-n5-1": "Memory Store", "svg-n5-2": "Multi-client sync",
+          "svg-nb-t": "🛑 Blocked", "svg-nb-1": "Return Refused error", "svg-nb-2": "Redact & retry",
+          "svg-nr-t": "📦 Route to Repo", "svg-nr-1": "Keep in GitHub / Docs", "svg-nr-2": "Optional L3 summary",
+          "svg-ns-t": "🔄 Supersede (memory_supersede)", "svg-ns-1": "Write new first → DELETE old", "svg-ns-2": "Attach Supersedes note",
+          "svg-ep": "Pass", "svg-eh": "Hit", "svg-ev": "High Value", "svg-ed": "Large Doc"
+        },
+        scenarios: [
+          { label: "1. Long-Term Pref ✅", s1: "\"Use uv for Python\"", s2: "Preference", steps: [
+            { title: "Detect preference & pass secret gate", desc: "Clear tooling preference detected with no API keys or passwords.", code: "has_secret() == false", nodes: ["n-input","n-secret"], edges: ["e-1-2"], theme: "primary" },
+            { title: "Approve high-signal durable memory", desc: "Reusable across projects and concise; routed to [L1-Pref] dedup.", code: "type='preference' -> [L1-Pref]", nodes: ["n-secret","n-value","n-route"], edges: ["e-2-3","e-3-4"], theme: "primary" },
+            { title: "Write-then-delete into memory store", desc: "memory_upsert writes the new doc first, then removes any same-title old doc.", code: "memory_upsert(type='preference', ...)", nodes: ["n-route","n-mem"], edges: ["e-4-mem"], theme: "success" }
+          ]},
+          { label: "2. Full PRD / Manual 🚫", s1: "5000-word PRD / Word", s2: "Large Artifact", steps: [
+            { title: "Pass secret scan into value filter", desc: "No secrets found, but this is a full specification rather than atomic memory.", code: "size: 5000+ chars (full doc)", nodes: ["n-input","n-secret","n-value"], edges: ["e-1-2","e-2-3"], theme: "primary" },
+            { title: "Filter out large doc to prevent bloat", desc: "Full docs fragment vector/keyword recall; keep them in GitHub or project docs.", code: "skip mem -> keep in GitHub repo", nodes: ["n-value","n-repo"], edges: ["e-3-repo"], theme: "warning" },
+            { title: "Optional concise [L3-Project] card", desc: "Only extract a short summary card if cross-client recall of project positioning is needed.", code: "optional: memory_upsert(type='project')", nodes: ["n-repo","n-route","n-mem"], edges: ["e-4-mem"], theme: "success" }
+          ]},
+          { label: "3. Supersede Decision 🔄", s1: "\"Drop sync, use pure cloud\"", s2: "Decision Change", steps: [
+            { title: "Detect architectural change", desc: "New decision contradicts an earlier ADR; passes secret and value checks.", code: "conflict detected with old ADR", nodes: ["n-input","n-secret","n-value"], edges: ["e-1-2","e-2-3"], theme: "primary" },
+            { title: "Route to supersede branch", desc: "Call memory_list first to locate the outdated doc_id.", code: "memory_list(prefix='[L2-ADR]')", nodes: ["n-value","n-route","n-super"], edges: ["e-3-4","e-4-super"], theme: "primary" },
+            { title: "Write new ADR, then delete old", desc: "memory_supersede saves the new decision with Supersedes metadata before deleting the old one.", code: "memory_supersede(old_doc_id, ...)", nodes: ["n-super","n-mem"], edges: ["e-super-mem"], theme: "success" }
+          ]},
+          { label: "4. Contains Secret 🛑", s1: "\"API Key: sk-xxxx\"", s2: "Plaintext Secret", steps: [
+            { title: "Enter pre-write secret gate", desc: "Server scans title and body with SECRET_PATTERNS (API keys, JWT, DB URIs, private keys).", code: "has_secret(title + '\\n' + content)", nodes: ["n-input","n-secret"], edges: ["e-1-2"], theme: "warning" },
+            { title: "Hard block before storage", desc: "Immediately rejects with Refused error; zero risk of leaking secrets.", code: "Refused: potential secret detected", nodes: ["n-secret","n-block"], edges: ["e-2-block"], theme: "error" }
+          ]}
         ]
       },
-      {
-        label: "3. 推翻旧决策 🔄", s1: "「弃用双端同步改纯云端」", s2: "决策演进类",
-        steps: [
-          { title: "识别架构决策变更", desc: "新结论与历史记忆存在冲突，通过安全扫描与高价值判定。", code: "conflict detected with old ADR", nodes: ["n-input","n-secret","n-value"], edges: ["e-1-2","e-2-3"], theme: "primary" },
-          { title: "路由至冲突淘汰分支", desc: "先调 memory_list 查出过时旧 doc_id，准备执行彻底淘汰。", code: "memory_list(prefix='[L2-ADR]')", nodes: ["n-value","n-route","n-super"], edges: ["e-3-4","e-4-super"], theme: "primary" },
-          { title: "删除旧文档并写入演进新版", desc: "调用 memory_supersede 删除旧切片并发布带 Supersedes 说明的新决策。", code: "memory_supersede(old_doc_id, ...)", nodes: ["n-super","n-mem"], edges: ["e-super-mem"], theme: "success" }
+      ko: {
+        title: "AI 기억 판별·라우팅 동적 아키텍처 — Personal Long-Term Memory MCP",
+        next: "다음", play: "▶ 재생", pause: "⏸ 일시정지", step: "단계",
+        svg: {
+          "svg-n1-t": "① 대화 / 산출물 입력", "svg-n2-t": "② 민감 정보 게이트",
+          "svg-n2-1": "정규식 스캔 sk-* / ghp_*", "svg-n2-2": "JWT / DB URI / 키 / 비밀번호",
+          "svg-n3-t": "③ 장기 가치·크기 판별", "svg-n3-1": "교차 세션 재사용? 간결?", "svg-n3-2": "대용량 문서·로그 제외",
+          "svg-n4-t": "④ 계층·충돌 라우팅", "svg-n4-1": "L0–L4 자동 접두사", "svg-n4-2": "중복 제거 / 대체",
+          "svg-n5-1": "기억 저장소", "svg-n5-2": "멀티 클라이언트 공유",
+          "svg-nb-t": "🛑 쓰기 거부", "svg-nb-1": "Refused 오류 반환", "svg-nb-2": "마스킹 후 재시도",
+          "svg-nr-t": "📦 프로젝트 저장소로", "svg-nr-1": "GitHub / 문서 보관", "svg-nr-2": "필요 시 L3 요약만 추출",
+          "svg-ns-t": "🔄 충돌 폐기 (memory_supersede)", "svg-ns-1": "새 버전 먼저 저장 → 이전 삭제", "svg-ns-2": "Supersedes 변경 사유 기록",
+          "svg-ep": "통과", "svg-eh": "차단", "svg-ev": "고가치", "svg-ed": "대문서"
+        },
+        scenarios: [
+          { label: "1. 장기 선호 ✅", s1: "\"앞으로 Python은 uv 사용\"", s2: "선호도", steps: [
+            { title: "장기 선호 감지 및 보안 게이트 통과", desc: "명확한 도구 선호를 감지했고 API 키/비밀번호가 없어 통과합니다.", code: "has_secret() == false", nodes: ["n-input","n-secret"], edges: ["e-1-2"], theme: "primary" },
+            { title: "고신호 장기 기억으로 판정", desc: "재사용 가능하고 간결하여 [L1-Pref] 중복 확인 단계로 이동합니다.", code: "type='preference' -> [L1-Pref]", nodes: ["n-secret","n-value","n-route"], edges: ["e-2-3","e-3-4"], theme: "primary" },
+            { title: "먼저 쓰고 나중에 삭제", desc: "memory_upsert로 새 문서를 먼저 저장한 뒤 기존 동일 제목 문서를 삭제합니다.", code: "memory_upsert(type='preference', ...)", nodes: ["n-route","n-mem"], edges: ["e-4-mem"], theme: "success" }
+          ]},
+          { label: "2. 전체 PRD/매뉴얼 🚫", s1: "5000자 PRD / Word", s2: "대용량 산출물", steps: [
+            { title: "보안 스캔 통과 후 가치 평가", desc: "비밀 정보는 없지만 원자적 기억이 아닌 전체 문서입니다.", code: "size: 5000+ chars (full doc)", nodes: ["n-input","n-secret","n-value"], edges: ["e-1-2","e-2-3"], theme: "primary" },
+            { title: "기억 오염 방지를 위해 대문서 차단", desc: "전문을 넣으면 검색 정확도가 떨어지므로 GitHub / 문서 저장소에 둡니다.", code: "skip mem -> keep in GitHub repo", nodes: ["n-value","n-repo"], edges: ["e-3-repo"], theme: "warning" },
+            { title: "필요 시 [L3-Project] 요약만 저장", desc: "프로젝트 핵심 정보만 필요할 때 짧은 요약 카드만 저장합니다.", code: "optional: memory_upsert(type='project')", nodes: ["n-repo","n-route","n-mem"], edges: ["e-4-mem"], theme: "success" }
+          ]},
+          { label: "3. 기존 결정 폐기 🔄", s1: "\"양방향 동기화 폐기\"", s2: "결정 변경", steps: [
+            { title: "아키텍처 결정 변경 감지", desc: "새 결정이 기존 ADR과 충돌하며 보안·가치 검사를 통과합니다.", code: "conflict detected with old ADR", nodes: ["n-input","n-secret","n-value"], edges: ["e-1-2","e-2-3"], theme: "primary" },
+            { title: "충돌 폐기 분기로 라우팅", desc: "먼저 memory_list로 구버전 doc_id를 조회합니다.", code: "memory_list(prefix='[L2-ADR]')", nodes: ["n-value","n-route","n-super"], edges: ["e-3-4","e-4-super"], theme: "primary" },
+            { title: "새 ADR 저장 후 이전 문서 삭제", desc: "memory_supersede가 Supersedes 설명과 함께 새 결정을 저장한 뒤 이전 문서를 삭제합니다.", code: "memory_supersede(old_doc_id, ...)", nodes: ["n-super","n-mem"], edges: ["e-super-mem"], theme: "success" }
+          ]},
+          { label: "4. 민감 정보 포함 🛑", s1: "\"API Key: sk-xxxx\"", s2: "평문 키 포함", steps: [
+            { title: "쓰기 전 보안 게이트 스캔", desc: "서버가 SECRET_PATTERNS로 키, JWT, DB URI, 개인키를 검사합니다.", code: "has_secret(title + '\\n' + content)", nodes: ["n-input","n-secret"], edges: ["e-1-2"], theme: "warning" },
+            { title: "저장소 쓰기 전 즉시 차단", desc: "Refused 오류를 반환하여 저장소 유출을 원천 차단합니다.", code: "Refused: potential secret detected", nodes: ["n-secret","n-block"], edges: ["e-2-block"], theme: "error" }
+          ]}
         ]
       },
-      {
-        label: "4. 含敏感凭据 🛑", s1: "「API Key: sk-xxxx」", s2: "包含明文密钥",
-        steps: [
-          { title: "进入写前安全门控扫描", desc: "服务端强制用 SECRET_PATTERNS 正则检查标题与正文。", code: "re.search(r'sk-[A-Za-z0-9_-]{16,}')", nodes: ["n-input","n-secret"], edges: ["e-1-2"], theme: "warning" },
-          { title: "硬拦截拒绝写入 WeKnora", desc: "命中密钥特征立即阻断并返回 Refused 错误，零风险泄露至云端。", code: "Refused: potential secret detected", nodes: ["n-secret","n-block"], edges: ["e-2-block"], theme: "error" }
+      ru: {
+        title: "Схема маршрутизации и фильтрации памяти AI — Personal Long-Term Memory MCP",
+        next: "Далее", play: "▶ Старт", pause: "⏸ Пауза", step: "Шаг",
+        svg: {
+          "svg-n1-t": "① Вход / Артефакт", "svg-n2-t": "② Фильтр секретов",
+          "svg-n2-1": "Поиск sk-* / ghp_*", "svg-n2-2": "JWT / DB URI / Ключи",
+          "svg-n3-t": "③ Оценка ценности", "svg-n3-1": "Нужно между сессиями?", "svg-n3-2": "Без больших доков и логов",
+          "svg-n4-t": "④ Уровни и конфликты", "svg-n4-1": "Префиксы L0–L4", "svg-n4-2": "Дедупликация / Замена",
+          "svg-n5-1": "Хранилище памяти", "svg-n5-2": "Доступ со всех клиентов",
+          "svg-nb-t": "🛑 Запрещено", "svg-nb-1": "Ошибка Refused", "svg-nb-2": "Удалите секрет и повторите",
+          "svg-nr-t": "📦 В репозиторий", "svg-nr-1": "Оставить в GitHub / Docs", "svg-nr-2": "Опц. краткая сводка L3",
+          "svg-ns-t": "🔄 Замена (memory_supersede)", "svg-ns-1": "Сначала запись → потом DELETE", "svg-ns-2": "Заметка Supersedes",
+          "svg-ep": "ОК", "svg-eh": "Стоп", "svg-ev": "Ценно", "svg-ed": "Большой док"
+        },
+        scenarios: [
+          { label: "1. Предпочтение ✅", s1: "\"Для Python — uv\"", s2: "Предпочтение", steps: [
+            { title: "Распознавание и проверка секретов", desc: "Обнаружено чёткое предпочтение без ключей API и паролей.", code: "has_secret() == false", nodes: ["n-input","n-secret"], edges: ["e-1-2"], theme: "primary" },
+            { title: "Одобрение долгосрочной ценности", desc: "Полезно в разных проектах и лаконично; маршрут на уровень [L1-Pref].", code: "type='preference' -> [L1-Pref]", nodes: ["n-secret","n-value","n-route"], edges: ["e-2-3","e-3-4"], theme: "primary" },
+            { title: "Сначала запись, потом удаление", desc: "memory_upsert сохраняет новый документ и лишь затем удаляет старый с тем же именем.", code: "memory_upsert(type='preference', ...)", nodes: ["n-route","n-mem"], edges: ["e-4-mem"], theme: "success" }
+          ]},
+          { label: "2. Полный PRD/мануал 🚫", s1: "PRD на 5000 слов", s2: "Большой документ", steps: [
+            { title: "Проверка секретов и оценка размера", desc: "Секретов нет, но это полный документ, а не атомарная память.", code: "size: 5000+ chars (full doc)", nodes: ["n-input","n-secret","n-value"], edges: ["e-1-2","e-2-3"], theme: "primary" },
+            { title: "Отсев во избежание зашумления", desc: "Большие файлы размывают поиск; оставляем их в GitHub / документации.", code: "skip mem -> keep in GitHub repo", nodes: ["n-value","n-repo"], edges: ["e-3-repo"], theme: "warning" },
+            { title: "При необходимости — сводка [L3-Project]", desc: "В память попадает только короткая карточка проекта.", code: "optional: memory_upsert(type='project')", nodes: ["n-repo","n-route","n-mem"], edges: ["e-4-mem"], theme: "success" }
+          ]},
+          { label: "3. Смена решения 🔄", s1: "\"Переход на чистое облако\"", s2: "Смена ADR", steps: [
+            { title: "Обнаружен конфликт решений", desc: "Новое решение отменяет прежний ADR; проверки пройдены.", code: "conflict detected with old ADR", nodes: ["n-input","n-secret","n-value"], edges: ["e-1-2","e-2-3"], theme: "primary" },
+            { title: "Ветка вытеснения", desc: "Сначала находим устаревший doc_id через memory_list.", code: "memory_list(prefix='[L2-ADR]')", nodes: ["n-value","n-route","n-super"], edges: ["e-3-4","e-4-super"], theme: "primary" },
+            { title: "Запись нового ADR, затем удаление старого", desc: "memory_supersede сохраняет новую версию с пометкой Supersedes, затем удаляет старую.", code: "memory_supersede(old_doc_id, ...)", nodes: ["n-super","n-mem"], edges: ["e-super-mem"], theme: "success" }
+          ]},
+          { label: "4. Есть секрет 🛑", s1: "\"API Key: sk-xxxx\"", s2: "Открытый ключ", steps: [
+            { title: "Сканирование SECRET_PATTERNS", desc: "Сервер проверяет заголовок и текст на ключи, JWT, DB URI и приватные ключи.", code: "has_secret(title + '\\n' + content)", nodes: ["n-input","n-secret"], edges: ["e-1-2"], theme: "warning" },
+            { title: "Жёсткая блокировка до записи", desc: "Возвращается ошибка Refused — утечка в хранилище исключена.", code: "Refused: potential secret detected", nodes: ["n-secret","n-block"], edges: ["e-2-block"], theme: "error" }
+          ]}
+        ]
+      },
+      ja: {
+        title: "AI 記憶判定・ルーティング動的アーキテクチャ — Personal Long-Term Memory MCP",
+        next: "次へ", play: "▶ 再生", pause: "⏸ 一時停止", step: "ステップ",
+        svg: {
+          "svg-n1-t": "① 会話 / 成果物入力", "svg-n2-t": "② 機密情報ゲート",
+          "svg-n2-1": "正規表現 sk-* / ghp_*", "svg-n2-2": "JWT / DB URI / 秘密鍵",
+          "svg-n3-t": "③ 長期価値・粒度判定", "svg-n3-1": "セッション跨ぎ？簡潔？", "svg-n3-2": "長文・ログを除外",
+          "svg-n4-t": "④ 階層・競合ルーティング", "svg-n4-1": "L0–L4 自動プレフィックス", "svg-n4-2": "重複排除 / 置換",
+          "svg-n5-1": "記憶ストア", "svg-n5-2": "マルチ端末で共有",
+          "svg-nb-t": "🛑 書き込み拒否", "svg-nb-1": "Refused エラー返却", "svg-nb-2": "マスク後に再試行",
+          "svg-nr-t": "📦 リポジトリへ振分", "svg-nr-1": "GitHub / 文書庫に保持", "svg-nr-2": "必要時のみ L3 要約",
+          "svg-ns-t": "🔄 競合置換 (memory_supersede)", "svg-ns-1": "新版保存後 → 旧 doc_id 削除", "svg-ns-2": "Supersedes 理由を付与",
+          "svg-ep": "通過", "svg-eh": "検出", "svg-ev": "高価値", "svg-ed": "長文"
+        },
+        scenarios: [
+          { label: "1. 長期設定・好み ✅", s1: "「Python は uv を使う」", s2: "好み・習慣", steps: [
+            { title: "好みの検出と機密ゲート通過", desc: "明確なツール方針を検出し、API キー等の機密情報がないため通過します。", code: "has_secret() == false", nodes: ["n-input","n-secret"], edges: ["e-1-2"], theme: "primary" },
+            { title: "高S/N比の長期記憶として承認", desc: "再利用性が高く簡潔なため [L1-Pref] 重複チェックへ進みます。", code: "type='preference' -> [L1-Pref]", nodes: ["n-secret","n-value","n-route"], edges: ["e-2-3","e-3-4"], theme: "primary" },
+            { title: "先に書き込み、後で削除", desc: "memory_upsert が新版を保存した後に同名旧文書を削除します。", code: "memory_upsert(type='preference', ...)", nodes: ["n-route","n-mem"], edges: ["e-4-mem"], theme: "success" }
+          ]},
+          { label: "2. PRD/マニュアル全文 🚫", s1: "5000字 PRD / Word", s2: "長文ドキュメント", steps: [
+            { title: "機密スキャン後に価値評価へ", desc: "機密はありませんが、粒度の細かい記憶ではなく長文資料です。", code: "size: 5000+ chars (full doc)", nodes: ["n-input","n-secret","n-value"], edges: ["e-1-2","e-2-3"], theme: "primary" },
+            { title: "記憶汚染を防ぐため長文を除外", desc: "全文を記憶に入れると検索精度が低下するため GitHub 等に保持します。", code: "skip mem -> keep in GitHub repo", nodes: ["n-value","n-repo"], edges: ["e-3-repo"], theme: "warning" },
+            { title: "必要時のみ [L3-Project] 要約", desc: "プロジェクト概要だけ記憶したい場合は短いカードのみ保存します。", code: "optional: memory_upsert(type='project')", nodes: ["n-repo","n-route","n-mem"], edges: ["e-4-mem"], theme: "success" }
+          ]},
+          { label: "3. 旧決定の置換 🔄", s1: "「双方向同期を廃止」", s2: "意思決定変更", steps: [
+            { title: "設計変更を検出", desc: "新しい決定が過去の ADR と競合し、安全・価値ゲートを通過します。", code: "conflict detected with old ADR", nodes: ["n-input","n-secret","n-value"], edges: ["e-1-2","e-2-3"], theme: "primary" },
+            { title: "競合置換ルートへ分岐", desc: "まず memory_list で旧バージョンの doc_id を特定します。", code: "memory_list(prefix='[L2-ADR]')", nodes: ["n-value","n-route","n-super"], edges: ["e-3-4","e-4-super"], theme: "primary" },
+            { title: "新版保存後に旧文書を削除", desc: "memory_supersede が Supersedes 付きで新版を保存した後に旧文書を削除します。", code: "memory_supersede(old_doc_id, ...)", nodes: ["n-super","n-mem"], edges: ["e-super-mem"], theme: "success" }
+          ]},
+          { label: "4. 機密情報を含む 🛑", s1: "「API Key: sk-xxxx」", s2: "平文キー含む", steps: [
+            { title: "書き込み前機密スキャン", desc: "SECRET_PATTERNS で API キー・JWT・DB URI・秘密鍵を検査します。", code: "has_secret(title + '\\n' + content)", nodes: ["n-input","n-secret"], edges: ["e-1-2"], theme: "warning" },
+            { title: "保存前にハードブロック", desc: "Refused エラーを返し、ストアへの機密漏洩をゼロにします。", code: "Refused: potential secret detected", nodes: ["n-secret","n-block"], edges: ["e-2-block"], theme: "error" }
+          ]}
         ]
       }
-    ];
+    };
+
     const ALL_NODES = ["n-input","n-secret","n-value","n-route","n-mem","n-block","n-repo","n-super"];
     const ALL_EDGES = ["e-1-2","e-2-3","e-2-block","e-3-4","e-3-repo","e-4-mem","e-4-super","e-super-mem"];
-    let scIdx = 0, stIdx = 0, timer = null;
-    const tabsEl = document.getElementById("tabs"), btnNext = document.getElementById("btnNext"), btnPlay = document.getElementById("btnPlay");
+    let lang = "zh", scIdx = 0, stIdx = 0, timer = null;
+    const tabsEl = document.getElementById("tabs"), langsEl = document.getElementById("langs"),
+          btnNext = document.getElementById("btnNext"), btnPlay = document.getElementById("btnPlay");
+
+    function detectLang() {
+      const q = new URLSearchParams(location.search).get("lang");
+      const nav = (q || navigator.language || "zh").toLowerCase().slice(0, 2);
+      return I18N[nav] ? nav : "zh";
+    }
 
     function render() {
-      const sc = SCENARIOS[scIdx], st = sc.steps[stIdx];
-      tabsEl.innerHTML = "";
-      SCENARIOS.forEach((s, i) => {
+      const t = I18N[lang], sc = t.scenarios[scIdx], st = sc.steps[stIdx];
+      document.documentElement.lang = HTML_LANG[lang];
+      document.title = t.title;
+      document.getElementById("pageTitle").textContent = t.title;
+      btnNext.textContent = t.next;
+      btnPlay.textContent = timer ? t.pause : t.play;
+
+      langsEl.replaceChildren();
+      Object.keys(I18N).forEach((k) => {
+        const b = document.createElement("button");
+        b.textContent = LANG_NAMES[k];
+        if (k === lang) b.className = "active";
+        b.onclick = () => { lang = k; render(); };
+        langsEl.appendChild(b);
+      });
+
+      Object.entries(t.svg).forEach(([id, txt]) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = txt;
+      });
+
+      tabsEl.replaceChildren();
+      t.scenarios.forEach((s, i) => {
         const b = document.createElement("button");
         b.className = "btn" + (i === scIdx ? " active" : "");
         b.textContent = s.label;
@@ -253,15 +435,16 @@
       const cls = "act-" + st.theme, arr = "url(#arr-" + st.theme + ")";
       st.nodes.forEach(id => { document.getElementById(id).querySelector(".node-box").className.baseVal = "node-box " + cls; });
       st.edges.forEach(id => { const p = document.getElementById(id); p.className.baseVal = "edge " + cls; p.setAttribute("marker-end", arr); });
-      document.getElementById("badge").textContent = `步骤 ${stIdx + 1}/${sc.steps.length}`;
+      document.getElementById("badge").textContent = `${t.step} ${stIdx + 1}/${sc.steps.length}`;
       document.getElementById("stTitle").textContent = st.title;
       document.getElementById("stDesc").textContent = st.desc;
       document.getElementById("stCode").textContent = st.code;
     }
-    function next() { if (stIdx + 1 < SCENARIOS[scIdx].steps.length) stIdx++; else { scIdx = (scIdx + 1) % SCENARIOS.length; stIdx = 0; } render(); }
-    function stop() { if (timer) { clearInterval(timer); timer = null; } btnPlay.textContent = "▶ 演示"; }
+    function next() { const sc = I18N[lang].scenarios; if (stIdx + 1 < sc[scIdx].steps.length) stIdx++; else { scIdx = (scIdx + 1) % sc.length; stIdx = 0; } render(); }
+    function stop() { if (timer) { clearInterval(timer); timer = null; } btnPlay.textContent = I18N[lang].play; }
     btnNext.onclick = () => { stop(); next(); };
-    btnPlay.onclick = () => { if (timer) stop(); else { btnPlay.textContent = "⏸ 暂停"; timer = setInterval(next, 2400); } };
+    btnPlay.onclick = () => { if (timer) stop(); else { btnPlay.textContent = I18N[lang].pause; timer = setInterval(next, 2400); } };
+    lang = detectLang();
     render();
   </script>
 </body>

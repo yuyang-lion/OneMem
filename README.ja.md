@@ -24,7 +24,7 @@
 
 ![Memory Flow Interactive 構成図](./docs/assets/architecture-flow.svg)
 
-> **オンライン・インタラクティブデモ (GitHub Pages)**: [記憶フロー 4 シナリオ（5言語対応）](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-flow-interactive.html?lang=ja) | [AI 記憶判定・ルーティング](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-decision-flow.html)
+> **オンライン・インタラクティブデモ (GitHub Pages)**: [記憶フロー 4 シナリオ（5言語対応）](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-flow-interactive.html?lang=ja) | [AI 記憶判定・ルーティング](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-decision-flow.html?lang=ja)
 >
 > **インストールウィザード**: [SQLite(設定不要)か WeKnora を選んでコマンドを生成](https://yuyang-lion.github.io/Personal-Memory-MCP-App/install-wizard.html?lang=ja)
 
@@ -39,7 +39,7 @@
 
 ![AI 記憶ドキュメント判定・ルーティング構成図](./docs/assets/memory-decision-flow.svg)
 
-> **インタラクティブ判定デモ**: [docs/memory-decision-flow.html](./docs/memory-decision-flow.html) で3段階ゲート（**① 秘密情報遮断** → **② 長期価値・大容量ドキュメント分離** → **③ L0–L4 階層＆競合置換ルーティング**）を確認できます。
+> **インタラクティブ判定デモ**: [docs/memory-decision-flow.html](./docs/memory-decision-flow.html?lang=ja) で3段階ゲート（**① 秘密情報遮断** → **② 長期価値・大容量ドキュメント分離** → **③ L0–L4 階層＆競合置換ルーティング**）を確認できます。
 
 ---
 

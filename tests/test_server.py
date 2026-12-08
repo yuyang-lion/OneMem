@@ -45,6 +45,12 @@ class TestFormattingAndSecurity(unittest.TestCase):
         self.assertTrue(server.has_secret("AIzaSyA1234567890abcdefghijklmno"))
         self.assertTrue(server.has_secret("-----BEGIN RSA PRIVATE KEY-----\nabc"))
         self.assertTrue(server.has_secret("password=supersecretvalue123"))
+        self.assertTrue(server.has_secret("jwt=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc123def456"))
+        self.assertTrue(server.has_secret("postgres://admin:s3cr3tpass@db.example.com:5432/prod"))
+        self.assertTrue(server.has_secret("xoxb-1234567890-abcdefghijkl"))
+        self.assertTrue(server.has_secret("sk_live_1234567890abcdefghij"))
+        self.assertTrue(server.has_secret("api_key=my_secret_value_123"))
+        self.assertTrue(server.has_secret("mmcp_1234567890abcdefghijklmno"))
         self.assertFalse(server.has_secret("Normal architecture note about WeKnora MCP."))
 
 
@@ -149,6 +155,20 @@ class TestRPCAndTools(unittest.TestCase):
         res = server.tool_upsert({"type": "preference", "title": "Coding Style", "content": "x"})
         self.assertIn("error", res)
         self.assertNotIn("DELETE", [c.args[1] for c in mock_api.call_args_list])
+
+    @mock.patch("server.api_request")
+    def test_list_all_docs_beyond_10_pages(self, mock_api):
+        cfg = {"WEKNORA_BASE_URL": "http://127.0.0.1:8080", "WEKNORA_API_KEY": "t", "WEKNORA_KB_ID": "kb-1"}
+        pages = [
+            (200, {"data": [{"id": f"d-{p}-{i}", "title": f"t-{p}-{i}"} for i in range(100)], "total": 1150})
+            for p in range(1, 12)
+        ] + [
+            (200, {"data": [{"id": f"d-12-{i}", "title": f"t-12-{i}"} for i in range(50)], "total": 1150})
+        ]
+        mock_api.side_effect = pages
+        docs = server.list_all_docs(cfg)
+        self.assertEqual(len(docs), 1150)
+        self.assertEqual(mock_api.call_count, 12)
 
 
 class TestBackendSelection(unittest.TestCase):

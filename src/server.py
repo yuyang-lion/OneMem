@@ -45,12 +45,17 @@ _CUSTOM_ENV_FILE: Path | None = None
 
 SECRET_PATTERNS = [
     re.compile(r"\bsk-[A-Za-z0-9_\-]{16,}\b"),
-    re.compile(r"\bghp_[A-Za-z0-9]{20,}\b"),
-    re.compile(r"\bgho_[A-Za-z0-9]{20,}\b"),
+    re.compile(r"\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b"),
+    re.compile(r"\b(?:ghp|gho)_[A-Za-z0-9]{20,}\b"),
+    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"),
     re.compile(r"\bAIza[0-9A-Za-z\-_]{25,}\b"),
     re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+    re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b"),
+    re.compile(r"\bmmcp_[A-Za-z0-9_\-]{20,}\b"),
+    re.compile(r"\beyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\b"),
+    re.compile(r"(?i)\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|amqp)://[^:\s/]+:[^@\s/]+@[^\s]+"),
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
-    re.compile(r"(?i)\b(password|passwd|secret_key|access_token)\s*[:=]\s*['\"]?[^\s'\"]{8,}"),
+    re.compile(r"(?i)\b(password|passwd|secret_key|access_token|api_key|apikey|auth_token|client_secret)\s*[:=]\s*['\"]?[^\s'\"]{8,}"),
 ]
 
 TYPE_TO_PREFIX = {
@@ -197,7 +202,7 @@ def list_all_docs(cfg: dict) -> list[dict]:
     kb_id = cfg["WEKNORA_KB_ID"]
     docs = []
     page = 1
-    while page <= 10:
+    while page <= 1000:
         st, res = api_request(
             cfg,
             "GET",
@@ -206,9 +211,11 @@ def list_all_docs(cfg: dict) -> list[dict]:
         if st != 200 or not isinstance(res, dict):
             break
         batch = res.get("data") or []
+        if not batch:
+            break
         docs.extend(batch)
         total = int(res.get("total", len(docs)))
-        if len(docs) >= total or not batch:
+        if len(docs) >= total:
             break
         page += 1
     return docs

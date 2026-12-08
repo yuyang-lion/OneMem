@@ -24,7 +24,7 @@
 
 ![Memory Flow Interactive 아키텍처](./docs/assets/architecture-flow.svg)
 
-> **온라인 인터랙티브 데모 (GitHub Pages)**: [메모리 흐름 4대 시나리오 (5개 언어)](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-flow-interactive.html?lang=ko) | [AI 기억 판별·라우팅](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-decision-flow.html)
+> **온라인 인터랙티브 데모 (GitHub Pages)**: [메모리 흐름 4대 시나리오 (5개 언어)](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-flow-interactive.html?lang=ko) | [AI 기억 판별·라우팅](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-decision-flow.html?lang=ko)
 >
 > **설치 마법사**: [SQLite(무설정) 또는 WeKnora를 선택해 설치 명령 생성](https://yuyang-lion.github.io/Personal-Memory-MCP-App/install-wizard.html?lang=ko)
 
@@ -39,7 +39,7 @@
 
 ![AI 기억 문서 판별 및 라우팅 아키텍처](./docs/assets/memory-decision-flow.svg)
 
-> **인터랙티브 판별 데모**: [docs/memory-decision-flow.html](./docs/memory-decision-flow.html)에서 3단계 게이트(**① 민감 정보 차단** → **② 장기 가치·대용량 문서 분리** → **③ L0–L4 계층 및 충돌 폐기 라우팅**)를 단계별로 확인할 수 있습니다.
+> **인터랙티브 판별 데모**: [docs/memory-decision-flow.html](./docs/memory-decision-flow.html?lang=ko)에서 3단계 게이트(**① 민감 정보 차단** → **② 장기 가치·대용량 문서 분리** → **③ L0–L4 계층 및 충돌 폐기 라우팅**)를 단계별로 확인할 수 있습니다.
 
 ---
 

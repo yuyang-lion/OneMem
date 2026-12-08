@@ -24,7 +24,7 @@
 
 ![Memory Flow Interactive Архитектура](./docs/assets/architecture-flow.svg)
 
-> **Онлайн-демо (GitHub Pages)**: [Интерактивная архитектура (5 языков)](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-flow-interactive.html?lang=ru) | [Схема маршрутизации памяти AI](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-decision-flow.html)
+> **Онлайн-демо (GitHub Pages)**: [Интерактивная архитектура (5 языков)](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-flow-interactive.html?lang=ru) | [Схема маршрутизации памяти AI](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-decision-flow.html?lang=ru)
 >
 > **Мастер установки**: [выберите SQLite (без настройки) или WeKnora и получите готовую команду](https://yuyang-lion.github.io/Personal-Memory-MCP-App/install-wizard.html?lang=ru)
 
@@ -39,7 +39,7 @@
 
 ![Схема принятия решений и маршрутизации памяти AI](./docs/assets/memory-decision-flow.svg)
 
-> **Интерактивная демонстрация**: откройте [docs/memory-decision-flow.html](./docs/memory-decision-flow.html), чтобы увидеть 3 уровня фильтрации: **① Блокировка секретов** → **② Оценка долгосрочной ценности** (крупные PRD/мануалы остаются в GitHub; в `mem` попадают только краткие сводки `[L3-Project]`) → **③ Маршрутизация L0–L4** (`memory_upsert` / `memory_supersede`).
+> **Интерактивная демонстрация**: откройте [docs/memory-decision-flow.html](./docs/memory-decision-flow.html?lang=ru), чтобы увидеть 3 уровня фильтрации: **① Блокировка секретов** → **② Оценка долгосрочной ценности** (крупные PRD/мануалы остаются в GitHub; в `mem` попадают только краткие сводки `[L3-Project]`) → **③ Маршрутизация L0–L4** (`memory_upsert` / `memory_supersede`).
 
 ---
 

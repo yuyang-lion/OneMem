@@ -24,6 +24,8 @@
 
 ![Memory Flow Interactive 아키텍처](./docs/assets/architecture-flow.svg)
 
+![Personal-Memory-MCP v2.1 플러그인형 이중 백엔드 동적 아키텍처](./docs/assets/architecture-v2.1-flow.svg)
+
 > **온라인 인터랙티브 데모 (GitHub Pages)**: [메모리 흐름 4대 시나리오 (5개 언어)](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-flow-interactive.html?lang=ko) | [AI 기억 판별·라우팅](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-decision-flow.html?lang=ko)
 >
 > **설치 마법사**: [SQLite(무설정) 또는 WeKnora를 선택해 설치 명령 생성](https://yuyang-lion.github.io/Personal-Memory-MCP-App/install-wizard.html?lang=ko)

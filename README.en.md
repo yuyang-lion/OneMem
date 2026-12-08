@@ -24,6 +24,8 @@ A **zero-dependency** (pure Python 3.9+ standard library) cross-client AI long-t
 
 ![Memory Flow Interactive Architecture](./docs/assets/architecture-flow.svg)
 
+![Personal-Memory-MCP v2.1 Pluggable Dual-Backend Animated Architecture](./docs/assets/architecture-v2.1-flow.svg)
+
 > **Live Interactive Demos (GitHub Pages)**: [Memory Flow (5 Languages)](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-flow-interactive.html?lang=en) | [AI Memory Decision & Routing](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-decision-flow.html?lang=en)
 >
 > **Install Wizard**: [pick SQLite (zero setup) or WeKnora and get a ready-to-run install command](https://yuyang-lion.github.io/Personal-Memory-MCP-App/install-wizard.html?lang=en)

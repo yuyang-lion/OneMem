@@ -24,6 +24,8 @@
 
 ![Memory Flow Interactive Архитектура](./docs/assets/architecture-flow.svg)
 
+![Динамическая архитектура Personal-Memory-MCP v2.1 с двумя бэкендами](./docs/assets/architecture-v2.1-flow.svg)
+
 > **Онлайн-демо (GitHub Pages)**: [Интерактивная архитектура (5 языков)](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-flow-interactive.html?lang=ru) | [Схема маршрутизации памяти AI](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-decision-flow.html?lang=ru)
 >
 > **Мастер установки**: [выберите SQLite (без настройки) или WeKnora и получите готовую команду](https://yuyang-lion.github.io/Personal-Memory-MCP-App/install-wizard.html?lang=ru)

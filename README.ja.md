@@ -24,6 +24,8 @@
 
 ![Memory Flow Interactive 構成図](./docs/assets/architecture-flow.svg)
 
+![Personal-Memory-MCP v2.1 プラグイン型デュアルバックエンド動的アーキテクチャ](./docs/assets/architecture-v2.1-flow.svg)
+
 > **オンライン・インタラクティブデモ (GitHub Pages)**: [記憶フロー 4 シナリオ（5言語対応）](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-flow-interactive.html?lang=ja) | [AI 記憶判定・ルーティング](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-decision-flow.html?lang=ja)
 >
 > **インストールウィザード**: [SQLite(設定不要)か WeKnora を選んでコマンドを生成](https://yuyang-lion.github.io/Personal-Memory-MCP-App/install-wizard.html?lang=ja)

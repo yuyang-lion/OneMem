@@ -16,7 +16,7 @@
 
 **零外部依赖**（纯 Python 3.9+ 标准库）的跨多端 AI 长期记忆 MCP 服务。以云端 **WeKnora** 作为单一真相源（SSOT）与混合语义检索引擎，一套记忆无缝服务 **Antigravity / Claude Desktop / Cursor / OpenCode / WorkBuddy / Paseo (Codex & Claude Code) / Gemini / Muse AI / DeepSeek Harness (dsh) / ChatGPT（含 iOS / Web）** 等全部 AI 客户端。
 
-**注意注意**。需要自己有自己的weknora 服务器，或者公司提供给你weknora 服务器。
+> **说明**：存储后端二选一 —— **SQLite**（零部署，新用户推荐，无需 WeKnora）或 **WeKnora**（语义混合检索，需自备 WeKnora 服务器或由公司提供）。既有 WeKnora 部署无需任何改动。
 
 ---
 
@@ -48,7 +48,9 @@
 
 ## 核心特性
 
-- **单一真相源（SSOT）**：直连 WeKnora 知识库，同时承担持久化存储与 Vector + BM25 混合语义检索，彻底消除多端同步漂移。
+- **单一真相源（SSOT）**：单一存储后端同时承担持久化与检索——**WeKnora**（Vector + BM25 混合语义检索，进阶）或本地 **SQLite**（FTS5 关键词 / 中文子串检索，零部署），彻底消除多端同步漂移。
+- **双存储后端（`MEMORY_BACKEND`）**：`sqlite`（零部署）/ `weknora`（缺省，既有部署零改动）；五个 MCP 工具与安全门控在两个后端上行为一致。
+- **先写后删，不丢记忆**：`memory_upsert` / `memory_supersede` 先写入新文档、成功后才删除旧文档，写入失败时旧记忆保留。
 - **5 层结构化记忆模型**：自动规范化前缀（`[L0-Profile]` / `[L1-Pref]` / `[L2-ADR]` / `[L3-Project]` / `[L4-SOP]`），单知识库清晰分层。
 - **防写烂与写前安全门控**：内置敏感凭据正则拦截（`sk-*`、`ghp_*`、`AIza*`、`AKIA*`、私钥块、明文密码）、同名查重删旧建新、`memory_supersede` 冲突淘汰。
 - **双协议传输**：同时支持本地 `stdio` 与云端 7×24 `Streamable HTTP`（恒定时间 Bearer Token 鉴权 + `/health` 探活）。
@@ -56,6 +58,26 @@
 - **数据主权兜底**：内置 `backup_to_markdown.py` 单向只读导出，随时将全部记忆导出为本地 Markdown，无供应商锁定。
 
 ---
+
+## 存储后端选择
+
+| | **SQLite（零部署）** | **WeKnora（进阶）** |
+| :--- | :--- | :--- |
+| 适合 | 新用户、单机、1 分钟体验 | 已有或愿意部署 WeKnora 的用户 |
+| 需要 | 什么都不需要 | `WEKNORA_BASE_URL` / `API_KEY` / `KB_ID` |
+| 检索 | FTS5 trigram 关键词 / 中文子串（无语义向量） | Vector + BM25 混合语义检索 |
+| 多设备共享 | 默认单机；跨设备请把 HTTP 服务部署到一台服务器，各端远程连接 | 所有端连同一个 WeKnora 与 MCP 服务即共用一份记忆 |
+
+> [!NOTE]
+> 不要用 iCloud / Dropbox 同步 `memory.db`，容易损坏或冲突。`MEMORY_BACKEND` 未设置时一律按 `weknora` 处理。
+
+**不确定怎么选？** 打开 [在线安装向导](https://yuyang-lion.github.io/Personal-Memory-MCP-App/install-wizard.html?lang=zh)：选后端与部署方式，自动生成安装命令、`.env` 预览与客户端配置。
+
+```bash
+# 非交互示例
+./install.sh --backend sqlite  --mode local
+./install.sh --backend weknora --mode docker --caddy
+```
 
 ## 一键部署（5 种方式任选）
 
@@ -70,22 +92,23 @@ cd Personal-Memory-MCP-App
 或直接一行命令远程安装：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/yuyang-lion/Personal-Memory-MCP-App/main/install.sh | bash
+bash <(curl -fsSL https://raw.githubusercontent.com/yuyang-lion/Personal-Memory-MCP-App/main/install.sh)
 ```
 
 脚本将自动引导你：
-1. 选择部署模式（`docker` / `systemd` / `local`）；
-2. 填入 WeKnora 地址、API Key、知识库 ID，并自动生成高强度 `MEMORY_MCP_TOKEN`（写入 `chmod 600 .env`）；
-3. 校验 WeKnora 连通性与 `/health` 探活；
+1. 选择存储后端（`sqlite` 默认 / `weknora`）与部署模式（`docker` / `systemd` / `local`）；
+2. 选 WeKnora 时填入地址、API Key、知识库 ID（选 SQLite 则无需填写），并自动生成高强度 `MEMORY_MCP_TOKEN`（写入 `chmod 600 .env`）；
+3. 校验后端（WeKnora 连通性 / SQLite 可用性）与 `/health` 探活；
 4. 输出可直接复制粘贴的多端 MCP 客户端配置。
 
-> 也支持非交互指定模式：`./install.sh --mode docker --caddy`、`./install.sh --mode systemd`、`./install.sh --mode local`。
+> 也支持非交互指定：`./install.sh --backend sqlite --mode local`、`./install.sh --backend weknora --mode docker --caddy`、`./install.sh --mode systemd`。
 
 ### 方式 2：Docker Compose 一键启动（云主机 7×24）
 
 ```bash
 cp .env.example .env && chmod 600 .env
-# 编辑 .env 填入 WEKNORA_BASE_URL / WEKNORA_API_KEY / WEKNORA_KB_ID / MEMORY_MCP_TOKEN
+# 编辑 .env：WeKnora 后端填 WEKNORA_BASE_URL / WEKNORA_API_KEY / WEKNORA_KB_ID；
+# SQLite 后端设 MEMORY_BACKEND=sqlite、MEMORY_DB_PATH=/app/data/memory.db（命名卷 memory_data 持久化）；另需 MEMORY_MCP_TOKEN
 
 # 仅启动 HTTP MCP 服务（监听 127.0.0.1:3789）
 docker compose up -d
@@ -178,6 +201,7 @@ make backup     # 单向只读导出全部记忆为本地 Markdown
 ## 项目文档
 
 - **产品使用手册（User Manual）**：[Markdown 版](./docs/USER_MANUAL.md) ｜ [Word 版 (.docx)](./docs/Personal-Memory-MCP-User-Manual.docx)
+- **在线安装向导**：[install-wizard.html](./docs/install-wizard.html)（[GitHub Pages](https://yuyang-lion.github.io/Personal-Memory-MCP-App/install-wizard.html?lang=zh)）
 - **动态交互式架构图**：[记忆流转 4 场景](./docs/memory-flow-interactive.html) ｜ [AI 记忆判定与路由](./docs/memory-decision-flow.html) ｜ [高清 SVG 图](./docs/assets/architecture-flow.svg)
 - **产品需求文档（PRD）**：[Markdown 版](./docs/PRD.md) ｜ [Word 版 (.docx)](./docs/Personal-Memory-MCP-PRD.docx)
 - **技术规格说明书（SPEC）**：[Markdown 版](./docs/SPEC.md) ｜ [Word 版 (.docx)](./docs/Personal-Memory-MCP-SPEC.docx)
@@ -209,6 +233,7 @@ personal-memory-mcp/
 ├── client-configs/
 │   └── mcp-snippets.json              # 多端通用脱敏 MCP 接入模板
 ├── docs/
+│   ├── install-wizard.html                   # 网页安装向导（选 SQLite / WeKnora，五语言）
 │   ├── USER_MANUAL.md                        # 产品使用手册（Markdown）
 │   ├── Personal-Memory-MCP-User-Manual.docx  # 产品使用手册（Word）
 │   ├── memory-flow-interactive.html          # 动态交互式架构图（4 大场景可演示）

@@ -16,7 +16,7 @@
 
 A **zero-dependency** (pure Python 3.9+ standard library) cross-client AI long-term memory MCP server backed by **WeKnora** as the Single Source of Truth (SSOT) and hybrid semantic search engine. Seamlessly share durable memory across **Antigravity / Claude Desktop / Cursor / OpenCode / WorkBuddy / Paseo (Codex & Claude Code) / Gemini / Muse AI / DeepSeek Harness (dsh) / ChatGPT (Web & iOS)**.
 
-> **Important Note**: You need your own self-hosted **WeKnora** server (or a WeKnora server provided by your organization) as the backend knowledge base.
+> **Note**: pick one storage backend — **SQLite** (zero setup, recommended for new users, no WeKnora needed) or **WeKnora** (hybrid semantic search; requires your own WeKnora server or one provided by your organization). Existing WeKnora deployments need no changes.
 
 ---
 
@@ -45,7 +45,9 @@ A **zero-dependency** (pure Python 3.9+ standard library) cross-client AI long-t
 
 ## Key Features
 
-- **Single Source of Truth (SSOT)**: Direct WeKnora backend for both persistence and Vector + BM25 hybrid retrieval—zero sync drift.
+- **Single Source of Truth (SSOT)**: one storage backend handles both persistence and retrieval — **WeKnora** (Vector + BM25 hybrid semantic search, advanced) or local **SQLite** (FTS5 keyword / CJK substring search, zero setup) — zero sync drift.
+- **Two storage backends (`MEMORY_BACKEND`)**: `sqlite` (zero setup) / `weknora` (default when unset, so existing deployments are unchanged); all 5 MCP tools and safety gates behave identically on both.
+- **Write-then-delete, no lost memories**: `memory_upsert` / `memory_supersede` store the new doc first and only then delete the old one; if the write fails the old memory is kept.
 - **5-Tier Memory Taxonomy**: Automatic prefixes (`[L0-Profile]`, `[L1-Pref]`, `[L2-ADR]`, `[L3-Project]`, `[L4-SOP]`) inside a single KB.
 - **Anti-Rot & Pre-Write Secret Gate**: Blocks plaintext secrets (`sk-*`, `ghp_*`, `AIza*`, `AKIA*`, private keys, passwords), deduplicates by title, and cleanly supersedes conflicting memories.
 - **Dual Transport**: Local `stdio` + always-on 24/7 `Streamable HTTP` with constant-time Bearer Token auth and `/health` endpoint.
@@ -53,6 +55,26 @@ A **zero-dependency** (pure Python 3.9+ standard library) cross-client AI long-t
 - **One-Click Deployment**: Interactive `install.sh`, Docker Compose (+ optional Caddy auto-HTTPS), Linux `systemd`, Render / Railway manifests, and `pip` install.
 
 ---
+
+## Choosing a Storage Backend
+
+| | **SQLite (zero setup)** | **WeKnora (advanced)** |
+| :--- | :--- | :--- |
+| Best for | New users, single machine, 1-minute trial | Users who run (or will deploy) WeKnora |
+| Requires | Nothing | `WEKNORA_BASE_URL` / `API_KEY` / `KB_ID` |
+| Search | FTS5 trigram keyword / CJK substring (no semantic vectors) | Vector + BM25 hybrid semantic search |
+| Multi-device | Single machine by default; to share across devices run the HTTP service on one server and connect every client remotely | Point every client at the same WeKnora + MCP service to share one memory |
+
+> [!NOTE]
+> Do not sync `memory.db` via iCloud / Dropbox — it can corrupt or conflict. When `MEMORY_BACKEND` is unset it is treated as `weknora`.
+
+**Not sure which to pick?** Open the [online install wizard](https://yuyang-lion.github.io/Personal-Memory-MCP-App/install-wizard.html?lang=en): choose a backend and deployment mode to get the install command, a `.env` preview and the client config.
+
+```bash
+# Non-interactive examples
+./install.sh --backend sqlite  --mode local
+./install.sh --backend weknora --mode docker --caddy
+```
 
 ## One-Click Deployment
 
@@ -67,14 +89,16 @@ cd Personal-Memory-MCP-App
 Or run directly via `curl`:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/yuyang-lion/Personal-Memory-MCP-App/main/install.sh | bash
+bash <(curl -fsSL https://raw.githubusercontent.com/yuyang-lion/Personal-Memory-MCP-App/main/install.sh)
 ```
 
 ### Option 2: Docker Compose (24/7 Cloud Server)
 
 ```bash
 cp .env.example .env && chmod 600 .env
-# Edit .env with WEKNORA_BASE_URL, WEKNORA_API_KEY, WEKNORA_KB_ID, MEMORY_MCP_TOKEN, MEMORY_MCP_LANG=en
+# Edit .env: for WeKnora set WEKNORA_BASE_URL / WEKNORA_API_KEY / WEKNORA_KB_ID;
+# for SQLite set MEMORY_BACKEND=sqlite and MEMORY_DB_PATH=/app/data/memory.db (persisted by the memory_data volume).
+# Also set MEMORY_MCP_TOKEN, MEMORY_MCP_LANG=en
 
 docker compose up -d
 # Or enable automatic Let's Encrypt HTTPS with Caddy (requires MCP_DOMAIN):
@@ -139,6 +163,7 @@ See [client-configs/mcp-snippets.json](./client-configs/mcp-snippets.json).
 ## Documentation
 
 - **User Manual**: [Markdown](./docs/USER_MANUAL.md) | [Word (.docx)](./docs/Personal-Memory-MCP-User-Manual.docx)
+- **Install Wizard**: [install-wizard.html](./docs/install-wizard.html) ([GitHub Pages](https://yuyang-lion.github.io/Personal-Memory-MCP-App/install-wizard.html?lang=en))
 - **Interactive Architecture**: [docs/memory-flow-interactive.html](./docs/memory-flow-interactive.html)
 - **PRD**: [Markdown](./docs/PRD.md) | [Word (.docx)](./docs/Personal-Memory-MCP-PRD.docx)
 - **SPEC**: [Markdown](./docs/SPEC.md) | [Word (.docx)](./docs/Personal-Memory-MCP-SPEC.docx)

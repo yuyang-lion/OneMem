@@ -1,4 +1,4 @@
-# 跨多端 AI 长期记忆系统 — 产品需求文档（PRD v1.0）
+# 跨多端 AI 长期记忆系统 — 产品需求文档（PRD v1.1）
 
 ## 1. 背景与痛点
 
@@ -15,7 +15,7 @@
 
 | 目标维度 | 核心指标 / 原则 |
 | :--- | :--- |
-| **单一真相源（SSOT）** | 云端 **WeKnora (`mem`)** 同时承担存储源与混合语义检索引擎，零双端同步漂移。 |
+| **单一真相源（SSOT）** | 单一存储后端同时承担存储源与检索引擎，零双端同步漂移。**进阶默认**：云端 **WeKnora (`mem`)**（Vector + BM25 混合语义检索）；**零部署选项**：本地 **SQLite** 单文件（FTS5 关键词 / 中文子串检索）。 |
 | **全端无感共享** | 8 个 AI 端通过统一的 5 工具 MCP 协议共享同一份记忆，任意一端写入后其余 7 端秒级可查。 |
 | **7×24 小时跨设备可用** | MCP 网关部署在云主机（`systemd` 常驻 + Tailscale Funnel HTTPS），Mac 彻底关机时手机端/ChatGPT 照常读写。 |
 | **防写烂与安全门控** | 全自动归档内置**敏感凭据拦截 + 标准化分层前缀 + 同名查重删旧建新 + 冲突淘汰（Supersede）**。 |
@@ -32,7 +32,7 @@
 
 ### 场景 2：高价值知识全自动沉淀（写）
 - **触发**：对话中出现明确的新偏好/习惯、架构决策（ADR）、可复用排障 SOP、跨项目经验，或用户口头说“记住这个”。
-- **行为**：AI 自动调用 `memory_upsert` → 经过安全脱敏与同名查重 → 删旧建新写入 WeKnora `mem` → 在回复末尾用一句话提示归档标题。
+- **行为**：AI 自动调用 `memory_upsert` → 经过安全脱敏与同名查重 → **先写入新文档、成功后再删除旧文档**（先写后删，写入失败不丢旧记忆）→ 在回复末尾用一句话提示归档标题。
 - **价值**：零打断、持续积累、长期不产生重复垃圾切片。
 
 ### 场景 3：偏好变更与旧决策淘汰（改）
@@ -54,7 +54,7 @@
 
 | 判定场景 | 判定结果 | 执行路径 |
 | :--- | :--- | :--- |
-| **长期偏好 / 决策 / 排障 SOP / 口头“记住”** | 通过三道门控 | 自动分配 `L0–L4` 前缀，调用 `memory_upsert` 删旧建新写入 WeKnora `mem` |
+| **长期偏好 / 决策 / 排障 SOP / 口头“记住”** | 通过三道门控 | 自动分配 `L0–L4` 前缀，调用 `memory_upsert` 先写后删写入存储后端（WeKnora `mem` 或 SQLite） |
 | **整份 PRD / SPEC / 手册 / 源码 / 一次性流水账** | 门控②分流（防记忆污染） | 留在 GitHub 仓库或独立项目文档库，仅按需提炼精炼 `[L3-Project]` 摘要写入 `mem` |
 | **推翻旧偏好或旧技术选型** | 门控③冲突淘汰 | 先 `memory_list` 查出旧 `doc_id`，再调用 `memory_supersede` 删除旧切片并写入新版 |
 | **包含 `sk-*` / `ghp_*` / 私钥 / 明文密码** | 门控①硬拦截 | 服务端正则直接返回 `Refused` 拒绝写入，要求脱敏后重试 |
@@ -68,11 +68,13 @@
 | **F1 记忆分层模型** | 5 层标准前缀：`[L0-Profile]`、`[L1-Pref]`、`[L2-ADR]`、`[L3-Project]`、`[L4-SOP]` | P0 | 已实现 |
 | **F2 核心 MCP 工具集** | `memory_get_core_profile`、`memory_search`、`memory_upsert`、`memory_supersede`、`memory_list` | P0 | 已实现 |
 | **F3 写前安全门控** | 正则扫描拦截 `sk-*`、`ghp_*`、`AIza*`、`PRIVATE KEY`、`password=` 等明文凭据 | P0 | 已实现 |
-| **F4 自动查重与演进** | 精确标题匹配删旧建新；`supersede` 彻底移除旧文档防止冲突召回 | P0 | 已实现 |
+| **F4 自动查重与演进** | 精确标题匹配；**先写后删**（先写入新文档成功再删旧，写入失败保留旧记忆）；`supersede` 同样先写后删，彻底移除旧文档防止冲突召回 | P0 | 已实现 |
 | **F5 双协议传输** | 本地 `stdio`（供本地 CLI/IDE）+ `Streamable HTTP`（供云端与远程客户端） | P0 | 已实现 |
 | **F6 云端 7×24 部署** | Linux `systemd` 常驻 + Tailscale Funnel / Caddy HTTPS + Bearer Token 鉴权 | P0 | 已实现 |
 | **F7 单向只读灾备** | 一键导出 WeKnora `mem` 全部文档为本地 Markdown 文件 | P1 | 已实现 |
-| **F8 一键部署与诊断** | 交互式 `install.sh`（Docker/systemd/local）、Docker + Caddy 自动 HTTPS、Render/Railway 清单、`--check` 连通性诊断 | P0 | 已实现 |
+| **F8 一键部署与诊断** | 交互式 `install.sh`（先选存储后端，再选 Docker/systemd/local）、Docker + Caddy 自动 HTTPS、Render/Railway 清单、`--check` 连通性诊断（WeKnora 与 SQLite 均支持） | P0 | 已实现 |
+| **F11 可插拔存储后端** | 统一 `StorageBackend` 接口，`MEMORY_BACKEND=weknora\|sqlite` 切换；缺省为 `weknora`（既有部署零改动）。`SQLiteBackend`：单文件、WAL、FTS5 trigram + `LIKE` 回退，零外部依赖 | P0 | 已实现 |
+| **F12 安装选择向导** | `install.sh` 后端选择菜单（默认 SQLite）与网页向导 `docs/install-wizard.html`（五语言，生成安装命令 / `.env` 预览 / 客户端配置） | P1 | 已实现 |
 | **F9 语义查重增强** | `memory_upsert` 结合 `hybrid-search` 相似度阈值提示合并（而非仅标题精确匹配） | P2 | 规划中 |
 | **F10 归档历史库** | `memory_supersede` 删除前可选将旧文档转存至只读 `mem-archive` 库留痕 | P2 | 规划中 |
 
@@ -85,3 +87,20 @@
 - **安全边界**：公网 HTTP 端点强制恒定时间（`hmac.compare_digest`）Bearer Token 鉴权（未携带或错误返回 `HTTP 401`）；默认开启上游 TLS 证书校验（`WEKNORA_VERIFY_SSL=true`）；凭据严格隔离在 `.env`（权限 `600`），绝不提交 Git 仓库。
 - **开箱即用与质量保障**：提供零外部依赖的 `unittest` 自动化测试套件与 GitHub Actions CI（覆盖 Python 3.9–3.12 与 Docker 构建），面向开源社区可直接一键部署。
 - **低延迟**：云端同机部署时 MCP 与 WeKnora 走 `127.0.0.1:8080` 内网回环，单次检索延迟 < 200ms。
+- **写入原子性**：写操作遵循“先写新、成功后再删旧”，网络抖动或上游 5xx 不会导致旧记忆丢失；新文档已写入但删旧失败时返回 `warning` 提示可能存在重复。
+- **优雅退出**：HTTP 模式收到 `SIGTERM` 后在独立线程执行 `shutdown()`，避免主线程死锁，`systemctl restart` 可秒级完成。
+
+---
+
+## 6. 存储后端选型
+
+| 维度 | SQLite（零部署） | WeKnora（进阶） |
+| :--- | :--- | :--- |
+| 目标用户 | 新用户、单机用户、想 1 分钟体验的开发者 | 已有或愿意部署 WeKnora 的进阶用户 |
+| 上手成本 | `./install.sh` 回车即用，无需任何外部服务 | 需自备 WeKnora，并提供 `BASE_URL` / `API_KEY` / `KB_ID` |
+| 检索能力 | FTS5 trigram 关键词 / 中文子串检索，不支持语义向量 | Vector + BM25 混合语义检索 |
+| 多设备共享 | 默认单机；跨设备需把 HTTP 服务部署到一台服务器供各端远程连接 | 所有端连接同一 WeKnora 与同一 MCP 服务即共用一份记忆 |
+| 注意事项 | 不要用 iCloud / Dropbox 同步 `memory.db`（易损坏或冲突） | 依赖上游 WeKnora 可用性 |
+
+- **兼容性承诺**：`MEMORY_BACKEND` 未设置时一律按 `weknora` 处理，既有部署无需修改 `.env`。
+- **规划**：`sqlite → weknora` 迁移命令（后续版本）。

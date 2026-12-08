@@ -1,6 +1,6 @@
-# 跨多端 AI 长期记忆系统 — 技术规格说明书（SPEC v2.0）
+# 跨多端 AI 长期记忆系统 — 技术规格说明书（SPEC v2.1）
 
-## 1. 系统架构（方案 B：纯 WeKnora 直连）
+## 1. 系统架构（可插拔存储后端：WeKnora 直连 / SQLite 本地）
 
 ```mermaid
 flowchart TB
@@ -24,6 +24,23 @@ flowchart TB
     M -->|"内网 HTTP (<2ms)"| W
 ```
 
+### 1.1 存储后端抽象
+
+五个 MCP 工具均通过统一后端接口访问存储，`get_backend(cfg)` 依据 `MEMORY_BACKEND` 选择实现（**未设置或为空时一律为 `weknora`**，保证既有部署零改动）：
+
+| 接口方法 | 语义 | `WeKnoraBackend` | `SQLiteBackend` |
+| :--- | :--- | :--- | :--- |
+| `list_docs()` | 列出全部文档 `[{id,title,parse_status,updated_at}]` | 分页拉取 `knowledge` 列表 | `SELECT ... FROM docs ORDER BY updated_at DESC` |
+| `read_doc(id)` | 读取正文 | `GET /api/v1/chunks/{id}` 去重拼接 | `SELECT content FROM docs` |
+| `create_doc(title, body)` | 写入，返回 `(new_id, error)` | `POST .../knowledge/manual` | `INSERT`（并同步 FTS 索引） |
+| `delete_doc(id)` | 删除，返回 HTTP 风格状态码 | `DELETE /api/v1/knowledge/{id}` | `DELETE`（不存在返回 `404`） |
+| `search(query, top_k)` | 检索，返回 `[{doc_id,title,score,content}]` | `hybrid-search`（Vector + BM25） | FTS5 `MATCH`（`bm25` 排序），无命中 / 词长 < 3 / 无 FTS5 时回退 `LIKE` |
+
+**SQLite 后端细节**：
+- 数据库文件：`MEMORY_DB_PATH`（缺省 `~/.config/memory-mcp/memory.db`；Docker 为 `/app/data/memory.db`，挂载命名卷 `memory_data`）。
+- 表结构：`docs(id TEXT PRIMARY KEY, title, content, created_at, updated_at)` + 虚拟表 `docs_fts(title, content)`（`tokenize='trigram'`，使中文无需分词即可子串检索；SQLite < 3.34 或无 FTS5 时自动降级为 `LIKE`）。
+- 并发：每次操作独立连接并启用 `PRAGMA journal_mode=WAL`，支持多个本地客户端进程与 `ThreadingHTTPServer` 同时读写。
+
 ---
 
 ## 2. 数据模型与命名规范
@@ -33,7 +50,7 @@ flowchart TB
 
 | `type` 枚举值 | 自动前缀 | 命名规则 | 覆盖/演进策略 |
 | :--- | :--- | :--- | :--- |
-| `profile` | `[L0-Profile]` | 固定单文档 `[L0-Profile] 个人核心画像` | 写入时自动删除旧 `[L0-Profile]` 后重建 |
+| `profile` | `[L0-Profile]` | 固定单文档 `[L0-Profile] 个人核心画像` | 写入时先建新文档，成功后删除旧 `[L0-Profile]`（先写后删） |
 | `preference` / `habit` | `[L1-Pref]` | `[L1-Pref] <领域主题>` | 同名精确匹配覆盖 |
 | `decision` | `[L2-ADR]` | `[L2-ADR] YYYY-MM-DD <决策主题>` | 推翻时调用 `memory_supersede` |
 | `project` | `[L3-Project]` | `[L3-Project] <项目名>` | 按项目聚合持续更新 |
@@ -59,7 +76,7 @@ flowchart TB
 | :--- | :--- | :--- | :--- |
 | **Gate 1：写前安全门控** | `has_secret()` 正则扫描标题与正文（`sk-*`/`ghp_*`/`AIza*`/`AKIA*`/私钥/明文密码） | 进入 Gate 2 | 立即阻断，返回 `Refused` 错误 |
 | **Gate 2：长期价值与信噪比判断** | 评估是否具备跨会话复用价值且粒度精炼（排除整份大文档与一次性流水账） | 进入 Gate 3 | 分流至 GitHub / 项目文档库；仅按需提炼 `[L3-Project]` 摘要 |
-| **Gate 3：分层前缀与冲突路由** | 规范化 `L0–L4` 前缀并检测同名或语义冲突 | 同名/新增走 `memory_upsert` 写入 WeKnora `mem` | 推翻旧结论时先 `memory_list` 定位旧 `doc_id`，再走 `memory_supersede` 删旧建新 |
+| **Gate 3：分层前缀与冲突路由** | 规范化 `L0–L4` 前缀并检测同名或语义冲突 | 同名/新增走 `memory_upsert` 写入存储后端 | 推翻旧结论时先 `memory_list` 定位旧 `doc_id`，再走 `memory_supersede` 先写新、后删旧 |
 
 ---
 
@@ -84,22 +101,22 @@ flowchart TB
 
 1. **`memory_get_core_profile`**
    - Input: `{}`
-   - Behavior: 分页拉取知识库文档列表 → 定位 `[L0-Profile]` → 调用 `/api/v1/chunks/{doc_id}` 去重拼接全文。
+   - Behavior: 经后端 `list_docs()` 定位 `[L0-Profile]` → `read_doc()` 读取全文（WeKnora 后端为 `/api/v1/chunks/{doc_id}` 去重拼接）。
    - Output: `{core_profile_doc_id, core_profile, total_memories, memory_catalog[]}`
 
 2. **`memory_search`**
    - Input: `{query: string (required), type?: enum, top_k?: int (default 5)}`
-   - Behavior: 调用 WeKnora `GET /api/v1/knowledge-bases/{kb_id}/hybrid-search`，按 `type` 对应前缀过滤后截取 Top-K。
+   - Behavior: 调用后端 `search()`（WeKnora：`GET /api/v1/knowledge-bases/{kb_id}/hybrid-search`；SQLite：FTS5 / `LIKE`），按 `type` 对应前缀过滤后截取 Top-K。
    - Output: `{query, type_filter, results: [{doc_id, title, score, content}]}`
 
 3. **`memory_upsert`**
    - Input: `{type: enum (required), title: string (required), content: string (required), scope?: string, tags?: string[], source_agent?: string}`
-   - Behavior: 敏感凭据正则校验 → 标题规范化 → 检查同名旧文档并 `DELETE` → `POST /api/v1/knowledge-bases/{kb_id}/knowledge/manual`。
-   - Output: `{action: "created"|"updated", doc_id, replaced_doc_id, title}`
+   - Behavior: 敏感凭据正则校验 → 标题规范化 → 定位同名旧文档 → **`create_doc` 写入新文档** → 成功后才 `delete_doc` 旧文档（先写后删）。写入失败直接返回 `error` 且不删旧文档；写入成功但删旧失败时返回 `warning`。
+   - Output: `{action: "created"|"updated", doc_id, replaced_doc_id, title, warning?}`
 
 4. **`memory_supersede`**
    - Input: `{old_doc_id: string (required), type: enum (required), title: string (required), content: string (required), reason?: string, scope?: string, tags?: string[], source_agent?: string}`
-   - Behavior: 凭据校验 → `DELETE /api/v1/knowledge/{old_doc_id}` → `POST` 写入带 `Supersedes: <old_doc_id>` 说明的新文档。
+   - Behavior: 凭据校验 → **先 `create_doc` 写入**带 `Supersedes: <old_doc_id>` 说明的新文档 → 成功后再 `delete_doc(old_doc_id)`。写入失败返回 `error`（附 `old doc kept`），旧文档保留。
    - Output: `{action: "superseded", deleted_old_doc_id, delete_status, new_doc_id, title}`
 
 5. **`memory_list`**
@@ -109,7 +126,9 @@ flowchart TB
 
 ---
 
-## 4. 底层 WeKnora REST API 依赖
+## 4. 底层存储依赖
+
+### 4.1 WeKnora REST API（`MEMORY_BACKEND=weknora`）
 
 | 操作 | Endpoint | 说明 |
 | :--- | :--- | :--- |
@@ -118,6 +137,10 @@ flowchart TB
 | 混合检索 | `GET /api/v1/knowledge-bases/{kb_id}/hybrid-search?query_text=...&match_count=...` | Vector + BM25 混合召回 |
 | 手动写入 | `POST /api/v1/knowledge-bases/{kb_id}/knowledge/manual` | Body: `{title, content, status: "publish"}` |
 | 删除文档 | `DELETE /api/v1/knowledge/{doc_id}` | 同步清除关联切片与向量 |
+
+### 4.2 SQLite（`MEMORY_BACKEND=sqlite`）
+
+仅依赖 Python 标准库 `sqlite3`，无网络依赖；表结构与检索策略见 1.1。
 
 ---
 
@@ -135,15 +158,21 @@ flowchart TB
 ### 5.2 环境变量配置（优先级：OS Env > `--env-file` > `./.env` > `~/.config/memory-mcp/.env`）
 | 变量名 | 必填 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `WEKNORA_BASE_URL` | 是 | - | 云端同机填 `http://127.0.0.1:8080`，Docker 同机填 `http://host.docker.internal:8080`，远程填 `https://<host>` |
-| `WEKNORA_API_KEY` | 是 | - | WeKnora 工作空间 API Key（`X-API-Key`） |
-| `WEKNORA_KB_ID` | 是 | - | 目标记忆知识库 UUID（如 `mem`） |
+| `MEMORY_BACKEND` | 否 | `weknora` | 存储后端：`weknora` 或 `sqlite`；未设置 / 为空视为 `weknora` |
+| `MEMORY_DB_PATH` | 否 | `~/.config/memory-mcp/memory.db` | 仅 `sqlite`：数据库文件路径（Docker 为 `/app/data/memory.db`） |
+| `WEKNORA_BASE_URL` | `weknora` 时必填 | - | 云端同机填 `http://127.0.0.1:8080`，Docker 同机填 `http://host.docker.internal:8080`，远程填 `https://<host>` |
+| `WEKNORA_API_KEY` | `weknora` 时必填 | - | WeKnora 工作空间 API Key（`X-API-Key`） |
+| `WEKNORA_KB_ID` | `weknora` 时必填 | - | 目标记忆知识库 UUID（如 `mem`） |
 | `WEKNORA_VERIFY_SSL` | 否 | `true` | 是否校验 WeKnora 上游 TLS 证书（自签名证书可设 `false`） |
 | `MEMORY_MCP_HOST` | 否 | `127.0.0.1` | HTTP 监听地址（Docker 内自动设为 `0.0.0.0`） |
 | `MEMORY_MCP_PORT` | 否 | `3789` | HTTP 监听端口 |
 | `MEMORY_MCP_TOKEN` | 建议 | 空 | Bearer 鉴权令牌（恒定时间校验）；公网暴露时必须配置 |
 | `MCP_DOMAIN` | 否 | `localhost` | 启用 `docker compose --profile caddy` 时的公网 HTTPS 域名 |
 | `BACKUP_DIR` | 否 | `./backups` | 只读灾备导出目录 |
+
+### 5.3 可靠性规格
+- **先写后删**：`memory_upsert` / `memory_supersede` 先写入新文档，成功后才删除旧文档；写入失败不删旧文档，避免网络抖动、超时或上游 5xx 造成记忆丢失。
+- **优雅退出**：HTTP 模式 `SIGTERM` 处理函数在独立线程调用 `srv.shutdown()`（直接在主线程调用会与 `serve_forever()` 死锁），并设置 `daemon_threads`，`systemctl restart` 约 0.2 秒完成。
 
 ---
 
@@ -153,8 +182,9 @@ flowchart TB
 | :--- | :--- |
 | `python3 src/server.py` | 默认本地 `stdio` 模式 |
 | `python3 src/server.py --http [--host ...] [--port ...]` | `Streamable HTTP` 服务端模式（支持 `SIGTERM` 优雅退出） |
-| `python3 src/server.py --check` | 校验 `.env` 必填项并实测 WeKnora API 连通性 |
+| `python3 src/server.py --check` | 校验配置并实测后端：WeKnora 检查 API 连通性；SQLite 检查数据库可打开并显示检索模式（FTS5 trigram / LIKE 回退）与记忆条数 |
 | `python3 src/server.py --generate-token` | 生成高强度随机 `mmcp_` 前缀 Bearer Token |
-| `./install.sh [--mode docker\|systemd\|local] [--caddy]` | 交互式/参数化一键部署脚本 |
-| `docker-compose.yml` + `deploy/Dockerfile` | 非 root 容器 + 内置 `/health` HEALTHCHECK + 可选 Caddy 自动 HTTPS |
+| `./install.sh [--backend sqlite\|weknora] [--mode docker\|systemd\|local] [--caddy]` | 交互式/参数化一键部署脚本；缺省 `--backend` 时先弹出后端选择菜单（默认 SQLite），选 SQLite 不再询问任何 `WEKNORA_*` |
+| `docs/install-wizard.html` | 网页安装向导（五语言）：选后端与部署方式，生成 `bash <(curl ...) --backend ... --mode ...` 命令、`.env` 预览与客户端配置 |
+| `docker-compose.yml` + `deploy/Dockerfile` | 非 root 容器 + 内置 `/health` HEALTHCHECK + 可选 Caddy 自动 HTTPS；命名卷 `memory_data` 持久化 SQLite 数据库 |
 | `render.yaml` / `railway.json` | 云平台一键托管部署清单 |

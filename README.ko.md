@@ -16,7 +16,7 @@
 
 **외부 의존성이 전혀 없는**(순수 Python 3.9+ 표준 라이브러리) 멀티 클라이언트 AI 장기 기억 MCP 서버입니다. 클라우드 **WeKnora**를 단일 진실 공급원(SSOT)이자 하이브리드 시맨틱 검색 엔진으로 사용하여 **Antigravity / Claude Desktop / Cursor / OpenCode / WorkBuddy / Paseo (Codex & Claude Code) / Gemini / Muse AI / DeepSeek Harness (dsh) / ChatGPT (Web & iOS)** 전체에서 하나의 장기 기억을 공유합니다.
 
-> **주의사항**: 직접 호스팅한 **WeKnora** 서버 또는 소속 회사/조직에서 제공하는 WeKnora 서버가 필요합니다.
+> **안내**: 저장소 백엔드는 둘 중 하나를 선택합니다 — **SQLite**(무설정, 신규 사용자 추천, WeKnora 불필요) 또는 **WeKnora**(하이브리드 시맨틱 검색, 직접 호스팅한 서버 또는 조직 제공 서버 필요). 기존 WeKnora 배포는 변경이 필요 없습니다.
 
 ---
 
@@ -45,13 +45,35 @@
 
 ## 주요 기능
 
-- **단일 진실 공급원(SSOT)**: WeKnora에 직접 연결하여 저장과 Vector + BM25 하이브리드 검색을 동시에 처리합니다.
+- **단일 진실 공급원(SSOT)**: 하나의 저장소 백엔드가 저장과 검색을 모두 처리합니다 — **WeKnora**(Vector + BM25 하이브리드 시맨틱 검색, 고급) 또는 로컬 **SQLite**(FTS5 키워드/CJK 부분 문자열 검색, 무설정).
+- **이중 저장소 백엔드(`MEMORY_BACKEND`)**: `sqlite`(무설정) / `weknora`(미설정 시 기본값, 기존 배포 영향 없음). 5개 MCP 도구와 보안 게이트는 두 백엔드에서 동일하게 동작합니다.
+- **먼저 쓰고 나중에 삭제**: `memory_upsert` / `memory_supersede`는 새 문서를 먼저 저장한 뒤 이전 문서를 삭제하므로, 쓰기 실패 시 기존 기억이 보존됩니다.
 - **5계층 메모리 모델**: `[L0-Profile]`, `[L1-Pref]`, `[L2-ADR]`, `[L3-Project]`, `[L4-SOP]` 접두사로 단일 지식 베이스를 깔끔하게 계층화합니다.
 - **민감 정보 차단 및 중복 방지**: API 키/비밀번호 자동 차단, 제목 기반 중복 제거, 충돌 문서 폐기(`memory_supersede`)를 내장했습니다.
 - **이중 전송 프로토콜**: 로컬 `stdio` + 24시간 클라우드 `Streamable HTTP`(Bearer Token 인증 + `/health`).
 - **5개 언어 지원(`zh` / `en` / `ko` / `ru` / `ja`)**: `.env`에 `MEMORY_MCP_LANG=ko` 설정 시 프로필 제목과 대체 사유가 한국어로 생성됩니다.
 
 ---
+
+## 저장소 백엔드 선택
+
+| | **SQLite (무설정)** | **WeKnora (고급)** |
+| :--- | :--- | :--- |
+| 적합 대상 | 신규 사용자, 단일 기기, 1분 체험 | WeKnora를 운영 중이거나 배포할 사용자 |
+| 필요 항목 | 없음 | `WEKNORA_BASE_URL` / `API_KEY` / `KB_ID` |
+| 검색 | FTS5 trigram 키워드 / CJK 부분 문자열 (시맨틱 벡터 없음) | Vector + BM25 하이브리드 시맨틱 검색 |
+| 다기기 공유 | 기본은 단일 기기. 기기 간 공유는 HTTP 서비스를 한 서버에 배포하고 각 클라이언트를 원격 연결 | 모든 클라이언트가 같은 WeKnora와 MCP 서비스를 사용하면 하나의 기억 공유 |
+
+> [!NOTE]
+> `memory.db`를 iCloud / Dropbox로 동기화하지 마세요(손상·충돌 위험). `MEMORY_BACKEND`가 설정되지 않으면 `weknora`로 처리됩니다.
+
+**어떤 걸 고를지 모르겠다면?** [온라인 설치 마법사](https://yuyang-lion.github.io/Personal-Memory-MCP-App/install-wizard.html?lang=ko)에서 백엔드와 배포 방식을 선택하면 설치 명령, `.env` 미리보기, 클라이언트 설정을 생성해 줍니다.
+
+```bash
+# 비대화형 예시
+./install.sh --backend sqlite  --mode local
+./install.sh --backend weknora --mode docker --caddy
+```
 
 ## 원클릭 배포
 
@@ -66,7 +88,7 @@ cd Personal-Memory-MCP-App
 또는 한 줄 명령으로 원격 설치:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/yuyang-lion/Personal-Memory-MCP-App/main/install.sh | bash
+bash <(curl -fsSL https://raw.githubusercontent.com/yuyang-lion/Personal-Memory-MCP-App/main/install.sh)
 ```
 
 ### 방법 2: Docker Compose (24시간 서버)

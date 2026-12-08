@@ -226,15 +226,38 @@
     buildOutputs();
   }
 
+  function markCopied(btn) {
+    const t = I18N[state.lang];
+    btn.textContent = t.copied;
+    setTimeout(() => (btn.textContent = t.copy), 1200);
+  }
+
+  function copyFallback(text) {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    try {
+      return document.execCommand("copy");
+    } finally {
+      ta.remove();
+    }
+  }
+
   document.addEventListener("click", (e) => {
     const btn = e.target.closest(".out button");
     if (!btn) return;
-    const id = btn.dataset.copy;
-    navigator.clipboard.writeText($(id).textContent).then(() => {
-      const t = I18N[state.lang];
-      btn.textContent = t.copied;
-      setTimeout(() => (btn.textContent = t.copy), 1200);
-    });
+    const text = $(btn.dataset.copy).textContent;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(
+        () => markCopied(btn),
+        () => { if (copyFallback(text)) markCopied(btn); }
+      );
+    } else if (copyFallback(text)) {
+      markCopied(btn);
+    }
   });
   $("caddy").addEventListener("change", (e) => { state.caddy = e.target.checked; buildOutputs(); });
 

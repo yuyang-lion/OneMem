@@ -16,7 +16,7 @@
 
 **外部依存ゼロ**（Python 3.9+ 標準ライブラリのみ）で動作する、マルチクライアント対応 AI 長期記憶 MCP サーバーです。クラウド上の **WeKnora** を単一信頼源（SSOT）兼ハイブリッド検索エンジンとして利用し、**Antigravity / Claude Desktop / Cursor / OpenCode / WorkBuddy / Paseo (Codex & Claude Code) / Gemini / Muse AI / DeepSeek Harness (dsh) / ChatGPT（Web・iOS）** 間で長期記憶をシームレスに共有します。
 
-> **ご注意**：ご利用にはご自身で構築した **WeKnora** サーバー、または所属企業・組織から提供される WeKnora サーバーが必要です。
+> **案内**：ストレージバックエンドは次のいずれかを選択します —— **SQLite**（設定不要・初めての方におすすめ・WeKnora 不要）または **WeKnora**（ハイブリッド意味検索。ご自身で構築、または組織提供の WeKnora サーバーが必要）。既存の WeKnora 環境は変更不要です。
 
 ---
 
@@ -45,13 +45,35 @@
 
 ## 主な特徴
 
-- **単一信頼源（SSOT）**: WeKnora に直接接続し、永続化と Vector + BM25 ハイブリッド検索を一元化。
+- **単一信頼源（SSOT）**: 1 つのストレージバックエンドが永続化と検索を一元化 —— **WeKnora**（Vector + BM25 ハイブリッド意味検索・上級者向け）またはローカル **SQLite**（FTS5 キーワード/CJK 部分文字列検索・設定不要）。
+- **2 つのストレージバックエンド（`MEMORY_BACKEND`）**: `sqlite`（設定不要）/ `weknora`（未設定時の既定。既存環境は変更なし）。5 つの MCP ツールと安全ゲートは両バックエンドで同一に動作します。
+- **先に書き込み、後で削除**: `memory_upsert` / `memory_supersede` は新しい文書を先に保存し、成功後に旧文書を削除します。書き込み失敗時も既存の記憶は保持されます。
 - **5階層メモリモデル**: `[L0-Profile]`, `[L1-Pref]`, `[L2-ADR]`, `[L3-Project]`, `[L4-SOP]` プレフィックスで単一ナレッジベースを整理。
 - **シークレット遮断と重複排除**: API キー・パスワードの誤保存を防ぎ、タイトル重複排除および旧決定の完全置換に対応。
 - **デュアルトランスポート**: ローカル `stdio` と 24時間稼働 `Streamable HTTP`（Bearer 認証・`/health` 対応）。
 - **5言語対応（`zh` / `en` / `ko` / `ru` / `ja`）**: `.env` に `MEMORY_MCP_LANG=ja` を設定可能。
 
 ---
+
+## ストレージバックエンドの選択
+
+| | **SQLite（設定不要）** | **WeKnora（上級者向け）** |
+| :--- | :--- | :--- |
+| 向いている人 | 初めての方、単一端末、1 分で試したい | WeKnora を運用中／導入予定の方 |
+| 必要なもの | なし | `WEKNORA_BASE_URL` / `API_KEY` / `KB_ID` |
+| 検索 | FTS5 trigram キーワード / CJK 部分文字列（意味ベクトルなし） | Vector + BM25 ハイブリッド意味検索 |
+| 複数端末での共有 | 既定は単一端末。共有するには HTTP サービスを 1 台のサーバーに配置し各クライアントをリモート接続 | 全クライアントを同じ WeKnora と MCP サービスに向ければ 1 つの記憶を共有 |
+
+> [!NOTE]
+> `memory.db` を iCloud / Dropbox で同期しないでください（破損・競合の恐れ）。`MEMORY_BACKEND` 未設定時は `weknora` として扱われます。
+
+**どれを選ぶか迷ったら**、[オンラインのインストールウィザード](https://yuyang-lion.github.io/Personal-Memory-MCP-App/install-wizard.html?lang=ja)でバックエンドとデプロイ方式を選ぶと、インストールコマンド・`.env` プレビュー・クライアント設定が生成されます。
+
+```bash
+# 非対話の例
+./install.sh --backend sqlite  --mode local
+./install.sh --backend weknora --mode docker --caddy
+```
 
 ## ワンクリックデプロイ
 
@@ -66,7 +88,7 @@ cd Personal-Memory-MCP-App
 または `curl` によるワンライナー導入:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/yuyang-lion/Personal-Memory-MCP-App/main/install.sh | bash
+bash <(curl -fsSL https://raw.githubusercontent.com/yuyang-lion/Personal-Memory-MCP-App/main/install.sh)
 ```
 
 ### 方法 2: Docker Compose（24時間クラウド運用）

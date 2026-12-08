@@ -49,7 +49,7 @@ A **zero-dependency** (pure Python 3.9+ standard library) cross-client AI long-t
 - **Two storage backends (`MEMORY_BACKEND`)**: `sqlite` (zero setup) / `weknora` (default when unset, so existing deployments are unchanged); all 5 MCP tools and safety gates behave identically on both.
 - **Write-then-delete, no lost memories**: `memory_upsert` / `memory_supersede` store the new doc first and only then delete the old one; if the write fails the old memory is kept.
 - **5-Tier Memory Taxonomy**: Automatic prefixes (`[L0-Profile]`, `[L1-Pref]`, `[L2-ADR]`, `[L3-Project]`, `[L4-SOP]`) inside a single KB.
-- **Anti-Rot & Pre-Write Secret Gate**: Blocks plaintext secrets (`sk-*`, `ghp_*`, `AIza*`, `AKIA*`, private keys, passwords), deduplicates by title, and cleanly supersedes conflicting memories.
+- **Anti-Rot & Pre-Write Secret Gate**: Blocks plaintext secrets (`sk-*`, `sk_live_*`, `ghp_*`, `AIza*`, `AKIA*`, `xox*-`, `mmcp_`, JWT, DB URIs with credentials, private keys, passwords/`api_key=`), deduplicates by title with write-then-delete, lifts the 1000-doc pagination cap, and cleanly supersedes conflicting memories.
 - **Dual Transport**: Local `stdio` + always-on 24/7 `Streamable HTTP` with constant-time Bearer Token auth and `/health` endpoint.
 - **Multilingual (`zh` / `en` / `ko` / `ru` / `ja`)**: Configure `MEMORY_MCP_LANG=en` in `.env` for localized profile titles and supersede notes.
 - **One-Click Deployment**: Interactive `install.sh`, Docker Compose (+ optional Caddy auto-HTTPS), Linux `systemd`, Render / Railway manifests, and `pip` install.

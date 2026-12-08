@@ -31,7 +31,7 @@
 | 시나리오 | 트리거 조건 | 핵심 흐름 및 보안 장치 | 주요 호출 |
 | :--- | :--- | :--- | :--- |
 | **1. 자동 읽기** | 새 세션에서 선호나 과거 프로젝트 질문 | 로컬 클라이언트(`stdio` / API) → Memory MCP v2.0 → WeKnora `<2ms` 내부 통신으로 `[L0-Profile]` + 하이브리드 검색 | `memory_get_core_profile()` / `memory_search()` |
-| **2. 자동 쓰기·중복 제거** | 새 선호, ADR, SOP 또는 "기억해줘" 요청 | 쓰기 전 정규식 민감 정보 차단(`sk-*`, `ghp_*`, 개인키, 비밀번호) → 접두사 자동 부여 → 동일 제목 삭제 후 저장 | `memory_upsert(type, title, content)` |
+| **2. 자동 쓰기·중복 제거** | 새 선호, ADR, SOP 또는 "기억해줘" 요청 | 쓰기 전 정규식 민감 정보 차단(API 키/JWT/DB URI/개인키/비밀번호) → 접두사 자동 부여 → **먼저 쓰고 나중에 삭제** | `memory_upsert(type, title, content)` |
 | **3. 충돌 폐기** | 선호 변경 또는 기존 기술 결정 철회 | `memory_list`로 구 `doc_id` 조회 → `DELETE`로 구 문서·벡터 삭제 → `Supersedes` 사유 포함 신버전 저장 | `memory_supersede(old_doc_id, ...)` |
 | **4. Mac 꺼져도 모바일 사용** | Mac 전원 꺼짐 / 외출 중 iOS·ChatGPT 사용 | 원격 `HTTPS + Bearer Token` → Tailscale Funnel / Caddy(Let's Encrypt 443) → 클라우드 `:3789` → WeKnora `127.0.0.1:8080` | `POST /memory-mcp` (상수 시간 인증) |
 
@@ -49,7 +49,7 @@
 - **이중 저장소 백엔드(`MEMORY_BACKEND`)**: `sqlite`(무설정) / `weknora`(미설정 시 기본값, 기존 배포 영향 없음). 5개 MCP 도구와 보안 게이트는 두 백엔드에서 동일하게 동작합니다.
 - **먼저 쓰고 나중에 삭제**: `memory_upsert` / `memory_supersede`는 새 문서를 먼저 저장한 뒤 이전 문서를 삭제하므로, 쓰기 실패 시 기존 기억이 보존됩니다.
 - **5계층 메모리 모델**: `[L0-Profile]`, `[L1-Pref]`, `[L2-ADR]`, `[L3-Project]`, `[L4-SOP]` 접두사로 단일 지식 베이스를 깔끔하게 계층화합니다.
-- **민감 정보 차단 및 중복 방지**: API 키/비밀번호 자동 차단, 제목 기반 중복 제거, 충돌 문서 폐기(`memory_supersede`)를 내장했습니다.
+- **민감 정보 차단 및 중복 방지**: API 키/JWT/DB URI/Slack·Stripe 토큰/비밀번호 자동 차단, 먼저 쓰고 나중에 삭제하는 제목 기반 중복 제거, 1,000건 초과 동적 페이지네이션, 충돌 문서 폐기(`memory_supersede`)를 내장했습니다.
 - **이중 전송 프로토콜**: 로컬 `stdio` + 24시간 클라우드 `Streamable HTTP`(Bearer Token 인증 + `/health`).
 - **5개 언어 지원(`zh` / `en` / `ko` / `ru` / `ja`)**: `.env`에 `MEMORY_MCP_LANG=ko` 설정 시 프로필 제목과 대체 사유가 한국어로 생성됩니다.
 

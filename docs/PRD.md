@@ -67,14 +67,14 @@
 | :--- | :--- | :--- | :--- |
 | **F1 记忆分层模型** | 5 层标准前缀：`[L0-Profile]`、`[L1-Pref]`、`[L2-ADR]`、`[L3-Project]`、`[L4-SOP]` | P0 | 已实现 |
 | **F2 核心 MCP 工具集** | `memory_get_core_profile`、`memory_search`、`memory_upsert`、`memory_supersede`、`memory_list` | P0 | 已实现 |
-| **F3 写前安全门控** | 正则扫描拦截 `sk-*`、`ghp_*`、`AIza*`、`PRIVATE KEY`、`password=` 等明文凭据 | P0 | 已实现 |
+| **F3 写前安全门控** | 正则扫描拦截 `sk-*`、`sk_live_*`/`rk_live_*`、`ghp_*`/`github_pat_*`、`AIza*`、`AKIA*`、`xox*-`、`mmcp_`、JWT（`eyJ...`）、带凭据 DB URI（`postgres://` 等）、`PRIVATE KEY`、`password=`/`api_key=` 等明文凭据 | P0 | 已实现 |
 | **F4 自动查重与演进** | 精确标题匹配；**先写后删**（先写入新文档成功再删旧，写入失败保留旧记忆）；`supersede` 同样先写后删，彻底移除旧文档防止冲突召回 | P0 | 已实现 |
 | **F5 双协议传输** | 本地 `stdio`（供本地 CLI/IDE）+ `Streamable HTTP`（供云端与远程客户端） | P0 | 已实现 |
 | **F6 云端 7×24 部署** | Linux `systemd` 常驻 + Tailscale Funnel / Caddy HTTPS + Bearer Token 鉴权 | P0 | 已实现 |
 | **F7 单向只读灾备** | 一键导出 WeKnora `mem` 全部文档为本地 Markdown 文件 | P1 | 已实现 |
 | **F8 一键部署与诊断** | 交互式 `install.sh`（先选存储后端，再选 Docker/systemd/local）、Docker + Caddy 自动 HTTPS、Render/Railway 清单、`--check` 连通性诊断（WeKnora 与 SQLite 均支持） | P0 | 已实现 |
 | **F11 可插拔存储后端** | 统一 `StorageBackend` 接口，`MEMORY_BACKEND=weknora\|sqlite` 切换；缺省为 `weknora`（既有部署零改动）。`SQLiteBackend`：单文件、WAL、FTS5 trigram + `LIKE` 回退，零外部依赖 | P0 | 已实现 |
-| **F12 安装选择向导** | `install.sh` 后端选择菜单（默认 SQLite）与网页向导 `docs/install-wizard.html`（五语言，生成安装命令 / `.env` 预览 / 客户端配置） | P1 | 已实现 |
+| **F12 安装选择向导** | `install.sh` 后端选择菜单（默认 SQLite）与网页向导 `docs/install-wizard.html`（五语言，生成安装命令 / `.env` 预览 / 客户端配置）；两套动态架构图均支持五语言切换 | P1 | 已实现 |
 | **F9 语义查重增强** | `memory_upsert` 结合 `hybrid-search` 相似度阈值提示合并（而非仅标题精确匹配） | P2 | 规划中 |
 | **F10 归档历史库** | `memory_supersede` 删除前可选将旧文档转存至只读 `mem-archive` 库留痕 | P2 | 规划中 |
 
@@ -88,6 +88,7 @@
 - **开箱即用与质量保障**：提供零外部依赖的 `unittest` 自动化测试套件与 GitHub Actions CI（覆盖 Python 3.9–3.12 与 Docker 构建），面向开源社区可直接一键部署。
 - **低延迟**：云端同机部署时 MCP 与 WeKnora 走 `127.0.0.1:8080` 内网回环，单次检索延迟 < 200ms。
 - **写入原子性**：写操作遵循“先写新、成功后再删旧”，网络抖动或上游 5xx 不会导致旧记忆丢失；新文档已写入但删旧失败时返回 `warning` 提示可能存在重复。
+- **可扩展容量**：WeKnora 列表枚举支持动态翻页（上限 1000 页 / 10 万条），突破早期的 1000 条截断限制。
 - **优雅退出**：HTTP 模式收到 `SIGTERM` 后在独立线程执行 `shutdown()`，避免主线程死锁，`systemctl restart` 可秒级完成。
 
 ---

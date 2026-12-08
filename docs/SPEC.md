@@ -30,7 +30,7 @@ flowchart TB
 
 | 接口方法 | 语义 | `WeKnoraBackend` | `SQLiteBackend` |
 | :--- | :--- | :--- | :--- |
-| `list_docs()` | 列出全部文档 `[{id,title,parse_status,updated_at}]` | 分页拉取 `knowledge` 列表 | `SELECT ... FROM docs ORDER BY updated_at DESC` |
+| `list_docs()` | 列出全部文档 `[{id,title,parse_status,updated_at}]` | 按 `total` 动态翻页拉取 `knowledge`（上限 1000 页 / 10 万条） | `SELECT ... FROM docs ORDER BY updated_at DESC` |
 | `read_doc(id)` | 读取正文 | `GET /api/v1/chunks/{id}` 去重拼接 | `SELECT content FROM docs` |
 | `create_doc(title, body)` | 写入，返回 `(new_id, error)` | `POST .../knowledge/manual` | `INSERT`（并同步 FTS 索引） |
 | `delete_doc(id)` | 删除，返回 HTTP 风格状态码 | `DELETE /api/v1/knowledge/{id}` | `DELETE`（不存在返回 `404`） |
@@ -148,12 +148,16 @@ flowchart TB
 
 ### 5.1 写前敏感凭据拦截（`SECRET_PATTERNS`）
 `memory_upsert` 与 `memory_supersede` 在写入前强制扫描标题和正文，命中以下任一模式即拒绝并返回错误：
-- `sk-[A-Za-z0-9_-]{16,}`（API Keys）
-- `ghp_[A-Za-z0-9]{20,}` / `gho_[A-Za-z0-9]{20,}`（GitHub PAT / OAuth Token）
+- `sk-[A-Za-z0-9_-]{16,}` / `(sk|rk)_(live|test)_[A-Za-z0-9]{16,}`（API Keys / Stripe）
+- `ghp_[A-Za-z0-9]{20,}` / `gho_[A-Za-z0-9]{20,}` / `github_pat_[A-Za-z0-9_]{20,}`（GitHub PAT / OAuth Token）
 - `AIza[0-9A-Za-z-_]{25,}`（Google API Keys）
 - `AKIA[0-9A-Z]{16}`（AWS Access Key ID）
+- `xox[baprs]-[A-Za-z0-9-]{10,}`（Slack Tokens）
+- `mmcp_[A-Za-z0-9_-]{20,}`（本服务自身 Bearer Token 防误存）
+- `eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`（JWT）
+- `(postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|amqp)://user:pass@...`（带凭据数据库连接串）
 - `-----BEGIN [A-Z ]*PRIVATE KEY-----`（私钥块）
-- `(password|passwd|secret_key|access_token)\s*[:=]\s*...`（明文密码/令牌赋值）
+- `(password|passwd|secret_key|access_token|api_key|apikey|auth_token|client_secret)\s*[:=]\s*...`（明文密码/密钥赋值）
 
 ### 5.2 环境变量配置（优先级：OS Env > `--env-file` > `./.env` > `~/.config/memory-mcp/.env`）
 | 变量名 | 必填 | 默认值 | 说明 |

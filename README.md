@@ -24,25 +24,25 @@
 
 ![Memory Flow Interactive 架构全景图](./docs/assets/architecture-flow.svg)
 
-> **在线动态交互演示（GitHub Pages）**：[记忆流转 4 场景（五语言）](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-flow-interactive.html) ｜ [AI 记忆判定与路由](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-decision-flow.html)（本地文件：[docs/memory-flow-interactive.html](./docs/memory-flow-interactive.html)）
+> **在线动态交互演示（GitHub Pages）**：[记忆流转 4 场景（五语言）](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-flow-interactive.html) ｜ [AI 记忆判定与路由（五语言）](https://yuyang-lion.github.io/Personal-Memory-MCP-App/memory-decision-flow.html)（本地文件：[docs/memory-flow-interactive.html](./docs/memory-flow-interactive.html)）
 >
 > **安装向导**：[选择 SQLite（零部署）或 WeKnora，一键生成安装命令](https://yuyang-lion.github.io/Personal-Memory-MCP-App/install-wizard.html?lang=zh)
 
 | 场景 | 触发条件 | 核心链路与安全机制 | 关键调用 |
 | :--- | :--- | :--- | :--- |
 | **1. 自动读取** | 新会话涉及偏好/历史项目 | 本地 7 端（`stdio` / API）→ Memory MCP v2.0 → WeKnora `<2ms` 内网拉取 `[L0-Profile]` + 混合检索 | `memory_get_core_profile()` / `memory_search()` |
-| **2. 自动写入查重** | 产生新偏好、ADR、SOP 或口头“记住这个” | 写前正则拦截 `sk-*`/`ghp_*`/私钥/明文密码 → 自动补前缀 `[L1-Pref]`/`[L4-SOP]` → 同名查重删旧建新 | `memory_upsert(type, title, content)` |
-| **3. 冲突淘汰** | 偏好变更或旧技术选型被推翻 | `memory_list` 定位旧 `doc_id` → `DELETE` 彻底清除旧切片 → 写入带 `Supersedes` 演进说明的新版 | `memory_supersede(old_doc_id, ...)` |
+| **2. 自动写入查重** | 产生新偏好、ADR、SOP 或口头“记住这个” | 写前正则拦截密钥 / JWT / DB URI / 私钥 / 密码 → 自动补前缀 `[L1-Pref]`/`[L4-SOP]` → **先写后删**（写入成功再删旧） | `memory_upsert(type, title, content)` |
+| **3. 冲突淘汰** | 偏好变更或旧技术选型被推翻 | `memory_list` 定位旧 `doc_id` → **先写入**带 `Supersedes` 演进说明的新版 → 成功后再 `DELETE` 旧文档 | `memory_supersede(old_doc_id, ...)` |
 | **4. Mac 关机手机用** | Mac 关机或外出使用 iOS / ChatGPT Web | 手机端 `HTTPS + Bearer Token` → Tailscale Funnel / Caddy（Let's Encrypt 443）→ 云端 `:3789` → 同机 WeKnora `127.0.0.1:8080` | `POST /memory-mcp`（恒定时间鉴权） |
 
 ### AI 记忆文档判定与路由动态架构图（什么存、什么不存）
 
 ![AI 记忆文档判定与路由动态架构图](./docs/assets/memory-decision-flow.svg)
 
-> **交互式判定演示**：打开 [docs/memory-decision-flow.html](./docs/memory-decision-flow.html) 可点击「长期偏好」「整份 PRD/手册」「推翻旧决策」「含敏感凭据」4 类场景，直观查看三道判定门控：
-> 1. **敏感凭据硬拦截**：命中 `sk-*` / `ghp_*` / `AIza*` / `AKIA*` / 私钥 / 明文密码直接 `Refused`；
+> **交互式判定演示（五语言）**：打开 [docs/memory-decision-flow.html](./docs/memory-decision-flow.html) 可点击「长期偏好」「整份 PRD/手册」「推翻旧决策」「含敏感凭据」4 类场景，直观查看三道判定门控：
+> 1. **敏感凭据硬拦截**：命中 `sk-*` / `sk_live_*` / `ghp_*` / `AIza*` / `AKIA*` / `xox*-` / `mmcp_` / JWT / 带凭据 DB URI / 私钥 / 明文密码直接 `Refused`；
 > 2. **长期价值与信噪比评估**：整份 PRD / 手册 / 源码 / 流水账留在 GitHub（防记忆污染），仅按需提炼 `[L3-Project]` 摘要进 `mem`；
-> 3. **L0–L4 分层与冲突路由**：新增/更新走 `memory_upsert`，推翻旧决策先 `memory_list` 查旧 ID 再 `memory_supersede` 删旧建新。
+> 3. **L0–L4 分层与冲突路由**：新增/更新走 `memory_upsert`（先写后删），推翻旧决策先 `memory_list` 查旧 ID 再 `memory_supersede` 先写新、后删旧。
 
 ---
 
@@ -52,7 +52,7 @@
 - **双存储后端（`MEMORY_BACKEND`）**：`sqlite`（零部署）/ `weknora`（缺省，既有部署零改动）；五个 MCP 工具与安全门控在两个后端上行为一致。
 - **先写后删，不丢记忆**：`memory_upsert` / `memory_supersede` 先写入新文档、成功后才删除旧文档，写入失败时旧记忆保留。
 - **5 层结构化记忆模型**：自动规范化前缀（`[L0-Profile]` / `[L1-Pref]` / `[L2-ADR]` / `[L3-Project]` / `[L4-SOP]`），单知识库清晰分层。
-- **防写烂与写前安全门控**：内置敏感凭据正则拦截（`sk-*`、`ghp_*`、`AIza*`、`AKIA*`、私钥块、明文密码）、同名查重删旧建新、`memory_supersede` 冲突淘汰。
+- **防写烂与写前安全门控**：内置敏感凭据正则拦截（`sk-*`、`sk_live_*`、`ghp_*`、`AIza*`、`AKIA*`、`xox*-`、`mmcp_`、JWT、DB URI、私钥块、明文密码/`api_key=`）、同名查重**先写后删**、`memory_supersede` 冲突淘汰，以及支持超过 1000 条记忆的动态分页。
 - **双协议传输**：同时支持本地 `stdio` 与云端 7×24 `Streamable HTTP`（恒定时间 Bearer Token 鉴权 + `/health` 探活）。
 - **零依赖 & 一键部署**：提供交互式 `install.sh`、Docker Compose（含可选 Caddy 自动 HTTPS）、Linux `systemd`、Render / Railway 云平台一键部署与 `pip` 安装。
 - **数据主权兜底**：内置 `backup_to_markdown.py` 单向只读导出，随时将全部记忆导出为本地 Markdown，无供应商锁定。

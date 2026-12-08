@@ -3,6 +3,8 @@
   <h1>OneMem — Cross-Client AI Long-Term Memory MCP</h1>
 </div>
 
+<p align="center"><a href="https://yuyang-lion.github.io/OneMem/?lang=en"><strong>🌐 Official Website</strong></a></p>
+
 <p align="center">
   <a href="./README.md">简体中文</a> |
   <strong>English</strong> |

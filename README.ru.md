@@ -3,6 +3,8 @@
   <h1>OneMem — Кроссплатформенная долгосрочная память ИИ (MCP)</h1>
 </div>
 
+<p align="center"><a href="https://yuyang-lion.github.io/OneMem/?lang=ru"><strong>🌐 Официальный сайт</strong></a></p>
+
 <p align="center">
   <a href="./README.md">简体中文</a> |
   <a href="./README.en.md">English</a> |

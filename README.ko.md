@@ -3,6 +3,8 @@
   <h1>OneMem — 멀티 클라이언트 AI 장기 기억 MCP</h1>
 </div>
 
+<p align="center"><a href="https://yuyang-lion.github.io/OneMem/?lang=ko"><strong>🌐 공식 웹사이트</strong></a></p>
+
 <p align="center">
   <a href="./README.md">简体中文</a> |
   <a href="./README.en.md">English</a> |

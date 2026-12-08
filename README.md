@@ -3,6 +3,8 @@
   <h1>OneMem（一忆 · 跨端 AI 长期记忆中枢）</h1>
 </div>
 
+<p align="center"><a href="https://yuyang-lion.github.io/OneMem/"><strong>🌐 官方网站</strong></a></p>
+
 <p align="center">
   <strong>简体中文</strong> |
   <a href="./README.en.md">English</a> |

@@ -13,6 +13,8 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 import datetime
 import difflib
 import hashlib
@@ -47,6 +49,10 @@ ARCHIVE_BATCH_LIMIT = 30
 MERGE_SOURCE_LIMIT = 10
 REVIEW_CANDIDATE_LIMIT = 5
 REVIEW_DIFF_LIMIT = 4000
+REVIEW_DEFAULT_SCAN = 30
+REVIEW_MAX_SCAN = 50
+REVIEW_STALE_DAYS = 90
+REVIEW_ARCHIVE_TAGS = frozenset({"closed", "completed", "obsolete", "superseded", "已结项", "已废弃", "已替换"})
 
 DEFAULT_ENV_PATHS = [
     Path.cwd() / ".env",
@@ -566,8 +572,10 @@ class WeKnoraBackend:
     def list_docs(self) -> list[dict]:
         return list_all_docs(self.cfg)
 
-    def _knowledge_page(self, page: int, size: int, keyword: str = "") -> tuple[list[dict], int | None]:
-        params = {"page": page, "page_size": size, "sort_by": "updated_at", "sort_order": "desc"}
+    def _knowledge_page(
+        self, page: int, size: int, keyword: str = "", *, sort_by: str = "updated_at",
+    ) -> tuple[list[dict], int | None]:
+        params = {"page": page, "page_size": size, "sort_by": sort_by, "sort_order": "desc"}
         if keyword:
             params["keyword"] = keyword
         kb_id = urllib.parse.quote(self.cfg["WEKNORA_KB_ID"], safe="")
@@ -1060,14 +1068,18 @@ class WeKnoraBackend:
         ]
 
 
+def _sqlite_database_path(cfg: dict) -> Path:
+    raw = (cfg.get("MEMORY_DB_PATH") or "").strip()
+    return Path(raw).expanduser() if raw else Path.home() / ".config" / "memory-mcp" / "memory.db"
+
+
 class SQLiteBackend:
     """Zero-dependency local backend: one SQLite file, FTS5 trigram search with LIKE fallback."""
 
     name = "sqlite"
 
     def __init__(self, cfg: dict):
-        raw = (cfg.get("MEMORY_DB_PATH") or "").strip()
-        self.path = Path(raw).expanduser() if raw else Path.home() / ".config" / "memory-mcp" / "memory.db"
+        self.path = _sqlite_database_path(cfg)
         self._init_schema()
 
     def _connect(self) -> sqlite3.Connection:
@@ -1862,6 +1874,261 @@ def tool_stats(_args: dict) -> dict:
     return {"total_memories": sum(counts.values()), "counts_by_level": counts}
 
 
+class ReviewCatalogChanged(RuntimeError):
+    """The last examined entry is no longer at its saved catalog position."""
+
+
+def _review_position(args: dict, target: str) -> tuple[int, int, datetime.date, str]:
+    token = args.get("cursor")
+    requested = args.get("scan_limit")
+    if "scan_limit" in args and (type(requested) is not int or not 1 <= requested <= REVIEW_MAX_SCAN):
+        raise ValueError(f"scan_limit must be between 1 and {REVIEW_MAX_SCAN}.")
+    if "cursor" not in args:
+        return requested or REVIEW_DEFAULT_SCAN, 0, datetime.datetime.now(datetime.timezone.utc).date(), ""
+    if not isinstance(token, str) or not 1 <= len(token) <= 1800:
+        raise ValueError("Invalid review cursor. Start a new report.")
+    try:
+        raw = base64.b64decode(token + "=" * (-len(token) % 4), altchars=b"-_", validate=True)
+        version, saved_target, size, offset, today, anchor = json.loads(raw)
+        date = datetime.date.fromisoformat(today)
+    except (ValueError, TypeError, binascii.Error, OverflowError) as error:
+        raise ValueError("Invalid review cursor. Start a new report.") from error
+    if (version != 1 or saved_target != target or type(size) is not int or not 1 <= size <= REVIEW_MAX_SCAN
+            or type(offset) is not int or not 0 <= offset <= MAX_CURSOR or not isinstance(anchor, str)
+            or (not re.fullmatch(r"[0-9a-f]{64}", anchor) if offset else anchor != "")):
+        raise ValueError("The review cursor is invalid for this project and backend.")
+    if requested is not None and requested != size:
+        raise ValueError("Keep the original scan_limit when following the cursor.")
+    return size, offset, date, anchor
+
+
+def _review_cursor(target: str, size: int, offset: int, today: datetime.date, anchor: str) -> str:
+    data = json.dumps([1, target, size, offset, today.isoformat(), anchor]).encode("utf-8")
+    return base64.urlsafe_b64encode(data).decode("ascii").rstrip("=")
+
+
+def _sqlite_review_page(path: Path, size: int, offset: int, anchor: str) -> tuple[list[dict], int, bool]:
+    if not path.exists():
+        if anchor:
+            raise ReviewCatalogChanged()
+        return [], 0, False
+    uri = path.resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True, timeout=10)) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute("BEGIN")
+        table = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='docs'").fetchone()
+        if not table:
+            if anchor:
+                raise ReviewCatalogChanged()
+            return [], 0, False
+        if anchor:
+            previous = conn.execute("SELECT id FROM docs ORDER BY id LIMIT 1 OFFSET ?", (offset - 1,)).fetchone()
+            if previous is None or _digest(str(previous["id"])) != anchor:
+                raise ReviewCatalogChanged()
+        total = conn.execute("SELECT count(*) FROM docs").fetchone()[0]
+        rows = conn.execute(
+            "SELECT id,title,content,updated_at FROM docs ORDER BY id LIMIT ? OFFSET ?", (size, offset),
+        ).fetchall()
+    return [dict(row) for row in rows], total, offset + len(rows) < total
+
+
+def _weknora_review_page(
+    backend: WeKnoraBackend, size: int, offset: int, anchor: str,
+) -> tuple[list[dict], int | None, bool]:
+    page, within = divmod(offset, size)
+    rows, total = backend._knowledge_page(page + 1, size, sort_by="created_at")
+    if anchor:
+        if within:
+            boundary = rows[within - 1]["id"] if len(rows) >= within else ""
+        else:
+            previous, _ = backend._knowledge_page(page, size, sort_by="created_at")
+            boundary = previous[-1]["id"] if previous else ""
+        if not boundary or _digest(boundary) != anchor:
+            raise ReviewCatalogChanged()
+    if (len({row["id"] for row in rows}) != len(rows)
+            or (anchor and any(_digest(row["id"]) == anchor for row in rows[within:]))):
+        raise ReviewCatalogChanged()
+    more = page * size + len(rows) < total if total is not None else len(rows) == size
+    return rows[within:], total, more
+
+
+def _review_document(backend: WeKnoraBackend | None, row: dict) -> dict | None:
+    if backend is None:
+        return row
+    metadata = row.get("metadata")
+    if (row.get("knowledge_base_id") != backend.cfg["WEKNORA_KB_ID"] or not isinstance(row.get("title"), str)
+            or not isinstance(metadata, dict) or not isinstance(metadata.get("content"), str)):
+        row = backend._knowledge_document(row["id"])
+        if row is None:
+            return None
+        metadata = row.get("metadata")
+    content = metadata.get("content") if isinstance(metadata, dict) else None
+    return {**row, "content": content}
+
+
+def _review_updated_at(value) -> datetime.datetime | None:
+    if not isinstance(value, str) or len(value) > 64:
+        return None
+    if value.endswith("Z"):
+        value = value[:-1] + "+00:00"
+    value = re.sub(r"\.(\d+)", lambda match: "." + match[1][:6].ljust(6, "0"), value)
+    try:
+        timestamp = datetime.datetime.fromisoformat(value)
+        return timestamp.astimezone(datetime.timezone.utc) if timestamp.tzinfo else timestamp
+    except (ValueError, OverflowError):
+        return None
+
+
+def _review_title_phrases(title: str) -> set[str]:
+    text = re.sub(r"^\S+\s+(?:\d{4}-\d{2}-\d{2}\s+)?", "", title[:160]).casefold()
+    words = re.findall(r"[a-z][a-z0-9-]*", text)
+    phrases = {f"{left} {right}"[:64] for left, right in zip(words, words[1:])
+               if len(left) + len(right) >= 8}
+    for chunk in re.findall(r"[\u3400-\u9fff]+", text):
+        phrases.update(chunk[i:i + 4] for i in range(len(chunk) - 3))
+    return phrases
+
+
+def _review_merge_candidates(items: list[dict], archived: set[str]) -> list[dict]:
+    buckets = {}
+    for item in items:
+        doc = item["record"]
+        if doc["doc_id"] in archived:
+            continue
+        body = " ".join(item["body"].split()).casefold()
+        exact = [("same_text", _digest(body))] if body else []
+        tags = [("shared_tag", tag) for tag in item["tags"] if tag != doc["scope"].casefold()]
+        phrases = [("shared_title_phrase", phrase) for phrase in _review_title_phrases(doc["title"])]
+        for reason, evidence in exact + tags + phrases:
+            buckets.setdefault((doc["type"], reason, evidence), []).append(doc["doc_id"])
+    priority = {"same_text": 0, "shared_tag": 1, "shared_title_phrase": 2}
+    used = set()
+    groups = []
+    for (mtype, reason, evidence), ids in sorted(
+        buckets.items(), key=lambda pair: (priority[pair[0][1]], -len(pair[1]), pair[0]),
+    ):
+        candidates = [doc_id for doc_id in ids if doc_id not in used]
+        for start in range(0, len(candidates), MERGE_SOURCE_LIMIT):
+            group = candidates[start:start + MERGE_SOURCE_LIMIT]
+            if len(group) < 2:
+                continue
+            groups.append({"doc_ids": group, "type": mtype, "reason": reason,
+                           "evidence": "Matching normalized source text." if reason == "same_text" else evidence})
+            used.update(group)
+    return groups
+
+
+def _review_findings(items: list[dict], today: datetime.date) -> dict:
+    archive = {}
+    stale = []
+    unknown = []
+    by_id = {item["record"]["doc_id"]: item["record"] for item in items}
+    for item in items:
+        record = item["record"]
+        doc_id = record["doc_id"]
+        age = (today - item["updated"].date()).days if item["updated"] else None
+        if age is None or age < 0:
+            unknown.append({"doc_id": doc_id, "reason": "updated_at_unavailable" if age is None else "future_updated_at"})
+        elif age >= REVIEW_STALE_DAYS:
+            stale.append({"doc_id": doc_id, "days_since_update": age, "reason": "last_update_only"})
+        evidence = sorted(set(item["tags"]) & REVIEW_ARCHIVE_TAGS)
+        if evidence:
+            archive[doc_id] = {"doc_id": doc_id, "reason": "explicit_lifecycle_tag", "evidence": evidence}
+        old = by_id.get(item["supersedes"])
+        if old and old["doc_id"] != doc_id and old["type"] == record["type"]:
+            archive.setdefault(old["doc_id"], {"doc_id": old["doc_id"], "reason": "explicit_supersedes",
+                                              "evidence": {"successor_doc_id": doc_id}})
+    return {"records": [item["record"] for item in items], "archive_candidates": list(archive.values()),
+            "stale_for_review": stale, "other_for_review": unknown,
+            "merge_candidates": _review_merge_candidates(items, set(archive))}
+
+
+def tool_review(args: dict) -> dict:
+    scope = args.get("scope")
+    if not isinstance(scope, str) or not 1 <= len(scope.strip()) <= 128 or any(c in scope for c in "|\r\n"):
+        return {"error": "Specify one exact project scope of up to 128 characters."}
+    scope = scope.strip()
+    cfg = load_config()
+    sqlite = (cfg.get("MEMORY_BACKEND") or "weknora").strip().lower() == "sqlite"
+    path = _sqlite_database_path(cfg).resolve() if sqlite else None
+    backend = None if sqlite else WeKnoraBackend(cfg)
+    target = _digest("sqlite", str(path), scope) if sqlite else _digest(
+        "weknora", cfg.get("WEKNORA_BASE_URL", "").rstrip("/"), cfg.get("WEKNORA_KB_ID", ""), scope,
+    )
+    try:
+        size, offset, today, anchor = _review_position(args, target)
+    except ValueError as error:
+        return {"error": str(error)}
+    total = None
+    examined = 0
+    more = True
+    restart = False
+    issue = None
+    skipped = {"other_scope": 0, "unknown_scope": 0, "no_original_markdown": 0,
+               "missing_while_reading": 0, "unusable_doc_id": 0}
+    items = []
+    try:
+        rows, total, more = (
+            _sqlite_review_page(path, size, offset, anchor) if sqlite
+            else _weknora_review_page(backend, size, offset, anchor)
+        )
+    except ReviewCatalogChanged:
+        rows = []
+        restart = True
+        issue = "catalog_changed"
+    except (OSError, ValueError, RuntimeError, sqlite3.Error, KeyError):
+        rows = []
+        issue = "catalog_read_failed"
+    for row in rows:
+        doc_id = row["id"]
+        if not isinstance(doc_id, str) or not 1 <= len(doc_id) <= 128 or not doc_id.strip():
+            examined += 1
+            anchor = _digest(str(doc_id))
+            skipped["unusable_doc_id"] += 1
+            continue
+        try:
+            doc = _review_document(backend, row)
+        except (OSError, ValueError, RuntimeError):
+            issue = "document_read_failed"
+            break
+        examined += 1
+        anchor = _digest(doc_id)
+        if doc is None:
+            skipped["missing_while_reading"] += 1
+            continue
+        if not isinstance(doc.get("content"), str) or not isinstance(doc.get("title"), str):
+            skipped["no_original_markdown"] += 1
+            continue
+        data = _memory_data(doc)
+        identity = data["identity"]
+        if identity is None:
+            skipped["unknown_scope"] += 1
+            continue
+        if identity[1] != scope:
+            skipped["other_scope"] += 1
+            continue
+        updated = _review_updated_at(doc.get("updated_at"))
+        header = doc["content"].split("\n\n", 2)[1].partition("\n")[0]
+        predecessor = re.search(r" \| Supersedes: ([^|\s]+) \| Updated:", header)
+        record = {"doc_id": doc_id, "title": doc["title"][:CATALOG_TITLE_CHAR_LIMIT], "type": identity[0],
+                  "scope": scope, "updated_at": updated.isoformat() if updated else None}
+        items.append({"record": record, "updated": updated, "body": data["body"],
+                      "tags": sorted({tag.strip().casefold() for tag in data["tags"] or [] if 2 <= len(tag.strip()) <= 64}),
+                      "supersedes": predecessor[1] if predecessor else ""})
+    if issue:
+        more = not restart
+    end = offset + examined
+    return {
+        "action": "review_report", "scope": scope, "as_of": today.isoformat(),
+        "scan": {"limit": size, "examined": examined, "examined_total": end, "catalog_total": total,
+                 "matching_scope": len(items), "skipped": skipped},
+        "complete": not more and not issue, "has_more": more,
+        "next_cursor": _review_cursor(target, size, end, today, anchor) if more else None,
+        "issue": issue, "restart_required": restart, "comparison_scope": "current_page",
+        **_review_findings(items, today),
+    }
+
+
 TOOLS = [
     {
         "name": "memory_get_core_profile",
@@ -2023,6 +2290,24 @@ TOOLS = [
         "inputSchema": {"type": "object", "properties": {}, "required": []},
     },
     {
+        "name": "memory_review",
+        "description": (
+            "Generate a read-only organization report after the user specifies an exact project scope. "
+            "Show suggestions, their evidence and scan progress. Follow next_cursor for more results. "
+            "List 90-day-old records separately, and wait for the user to select records before drafting a merge."
+        ),
+        "annotations": {"readOnlyHint": True},
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "scope": {"type": "string", "minLength": 1, "maxLength": 128},
+                "scan_limit": {"type": "integer", "minimum": 1, "maximum": REVIEW_MAX_SCAN, "default": REVIEW_DEFAULT_SCAN},
+                "cursor": {"type": "string", "maxLength": 1800},
+            },
+            "required": ["scope"],
+        },
+    },
+    {
         "name": "memory_archive_preview",
         "description": (
             "Preview active memories selected by the user. Use memory_list or memory_search to find their IDs, "
@@ -2087,6 +2372,7 @@ TOOL_HANDLERS = {
     "memory_supersede": tool_supersede,
     "memory_list": tool_list,
     "memory_stats": tool_stats,
+    "memory_review": tool_review,
     "memory_archive_preview": tool_archive_preview,
     "memory_archive_commit": tool_archive_commit,
     "memory_archive_list": tool_archive_list,

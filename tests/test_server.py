@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import sys
@@ -121,6 +122,7 @@ class TestRPCAndTools(unittest.TestCase):
                 "memory_supersede",
                 "memory_list",
                 "memory_stats",
+                "memory_review",
                 "memory_archive_preview",
                 "memory_archive_commit",
                 "memory_archive_list",
@@ -526,6 +528,137 @@ class TestSQLiteTools(unittest.TestCase):
 
     def test_check_reports_sqlite(self):
         self.assertEqual(server.run_check(), 0)
+
+
+class TestMemoryReview(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.path = Path(self.temp.name) / "new" / "memory.db"
+        self.cfg = {"MEMORY_BACKEND": "sqlite", "MEMORY_DB_PATH": str(self.path)}
+        self.today = datetime.datetime.now(datetime.timezone.utc).date()
+
+    def add_record(self, db, doc_id, title, *, scope="alpha", kind="project", tags=None,
+                   body="Fixture details", updated=None, predecessor=None):
+        draft = server._draft({"title": title, "scope": scope, "type": kind, "content": body,
+                               "tags": tags or []}, "en")
+        raw = server._draft_body(draft, self.today.isoformat())
+        if predecessor:
+            raw = raw.replace("| Updated:", f"| Supersedes: {predecessor} | Updated:", 1)
+        with closing(db._connect()) as conn, conn:
+            db._insert_doc(conn, doc_id, draft["title"], raw)
+            conn.execute("UPDATE docs SET updated_at=? WHERE id=?", (updated or self.today.isoformat(), doc_id))
+
+    def test_empty_sqlite_review_does_not_create_directory_or_db(self):
+        with mock.patch("server.load_config", return_value=self.cfg), mock.patch("server.get_backend") as backend:
+            answer = server.tool_review({"scope": "alpha"})
+        self.assertTrue(answer["complete"])
+        self.assertEqual(answer["records"], [])
+        self.assertEqual(answer["scan"]["catalog_total"], 0)
+        self.assertFalse(self.path.parent.exists())
+        backend.assert_not_called()
+
+    def test_sqlite_report_is_scoped_evidence_based_and_read_only(self):
+        db = server.SQLiteBackend(self.cfg)
+        old_date = (self.today - datetime.timedelta(days=90)).isoformat()
+        self.add_record(db, "a", "Deployment checklist", updated=old_date, tags=["release"], body="Keep using this.")
+        self.add_record(db, "b", "Deployment notes", tags=["release"], body="Record the current procedure.")
+        self.add_record(db, "c", "Completed delivery", tags=["已结项"], updated=old_date)
+        self.add_record(db, "d", "Deployment checklist", scope="beta", tags=["release"], body="Other project content.")
+        self.add_record(db, "e", "Missing timestamp", kind="playbook", updated="invalid")
+        self.add_record(db, "f", "Old SOP", kind="playbook")
+        self.add_record(db, "g", "New SOP", kind="playbook", predecessor="f")
+        db.create_doc("[L3-Project] Private import", "No verified header.")
+        self.add_record(db, "arch", "Already archived")
+        self.assertEqual(db.archive_active(db, None, "arch", server._revision(db.read_active("arch")))["status"], "archived")
+        server.archive_log(db).remember("fixture", "receipt", {"exists": True})
+        before = self.path.read_bytes()
+        with mock.patch("server.load_config", return_value=self.cfg), mock.patch(
+            "server.get_backend", side_effect=AssertionError("Do not initialize the SQLite write backend."),
+        ), mock.patch("server.archive_log", side_effect=AssertionError("Do not open the operation log.")):
+            result = server.tool_review({"scope": "alpha"})
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertTrue(result["complete"])
+        self.assertEqual(result["scan"]["skipped"]["unknown_scope"], 1)
+        self.assertEqual(result["scan"]["skipped"]["other_scope"], 1)
+        self.assertEqual({x["doc_id"] for x in result["records"]}, {"a", "b", "c", "e", "f", "g"})
+        self.assertEqual({x["doc_id"] for x in result["stale_for_review"]}, {"a", "c"})
+        self.assertEqual({x["doc_id"] for x in result["archive_candidates"]}, {"c", "f"})
+        self.assertEqual(result["other_for_review"], [{"doc_id": "e", "reason": "updated_at_unavailable"}])
+        self.assertTrue(any(set(x["doc_ids"]) == {"a", "b"} and x["evidence"] == "release"
+                            for x in result["merge_candidates"]))
+        self.assertNotIn("Other project content.", json.dumps(result))
+        self.assertNotIn("Private import", json.dumps(result))
+        self.assertNotIn("Keep using this.", json.dumps(result))
+
+    def test_sqlite_review_cursor_preserves_scope_and_detects_catalog_movement(self):
+        db = server.SQLiteBackend(self.cfg)
+        for doc_id in ("b", "c", "d"):
+            self.add_record(db, doc_id, "Fixture " + doc_id)
+        with mock.patch("server.load_config", return_value=self.cfg):
+            first = server.tool_review({"scope": "alpha", "scan_limit": 2})
+            self.assertTrue(first["has_more"])
+            self.assertIn("error", server.tool_review({"scope": "beta", "cursor": first["next_cursor"]}))
+            self.assertIn("error", server.tool_review({"scope": "alpha", "cursor": first["next_cursor"], "scan_limit": 3}))
+            self.assertIn("error", server.tool_review({"scope": "alpha", "cursor": "%%%"}))
+            next_page = server.tool_review({"scope": "alpha", "cursor": first["next_cursor"]})
+            self.assertEqual(next_page["as_of"], first["as_of"])
+            self.assertEqual(next_page["scan"]["examined_total"], 3)
+            self.assertTrue(next_page["complete"])
+            self.add_record(db, "a", "New arrival")
+            changed = server.tool_review({"scope": "alpha", "cursor": first["next_cursor"]})
+        self.assertEqual(changed["issue"], "catalog_changed")
+        self.assertTrue(changed["restart_required"])
+        self.assertFalse(changed["complete"])
+        self.assertIsNone(changed["next_cursor"])
+
+    def test_weknora_retains_findings_on_failed_detail_then_resumes(self):
+        cfg = {"WEKNORA_BASE_URL": "https://fixture", "WEKNORA_KB_ID": "active"}
+        rows = []
+        for doc_id in ("a", "b", "c"):
+            title = f"[L3-Project] Topic {doc_id}"
+            draft = server._draft({"title": title, "scope": "alpha", "type": "project", "content": "Fixture"}, "en")
+            rows.append({"id": doc_id, "title": title, "knowledge_base_id": "active",
+                         "updated_at": f"{self.today.isoformat()}T00:00:00.123456789Z",
+                         "metadata": {"content": server._draft_body(draft, self.today.isoformat())}})
+        clean_b = rows[1]
+        delivery = False
+
+        def request(_cfg, method, path, **_kwargs):
+            self.assertEqual(method, "GET")
+            if "/knowledge?" in path:
+                return 200, {"total": 3, "data": [rows[0], {**clean_b, "metadata": {}}, rows[2]]}
+            if path.endswith("/b") and delivery:
+                return 200, {"data": clean_b}
+            return 503, {}
+
+        with mock.patch("server.load_config", return_value=cfg), mock.patch("server.api_request", side_effect=request):
+            first = server.tool_review({"scope": "alpha", "scan_limit": 3})
+            self.assertEqual(first["issue"], "document_read_failed")
+            self.assertEqual([x["doc_id"] for x in first["records"]], ["a"])
+            self.assertFalse(first["complete"])
+            self.assertTrue(first["has_more"])
+            delivery = True
+            resumed = server.tool_review({"scope": "alpha", "cursor": first["next_cursor"]})
+        self.assertTrue(resumed["complete"])
+        self.assertEqual(resumed["scan"]["examined_total"], 3)
+        self.assertEqual([x["doc_id"] for x in resumed["records"]], ["b", "c"])
+        self.assertFalse(resumed["other_for_review"])
+
+    def test_weknora_failed_catalog_page_does_not_advance_cursor(self):
+        cfg = {"WEKNORA_BASE_URL": "https://fixture", "WEKNORA_KB_ID": "active"}
+        row = {"id": "one", "title": "Fixture", "knowledge_base_id": "active", "metadata": {"content": "No scope"}}
+        with mock.patch("server.load_config", return_value=cfg), mock.patch("server.api_request", side_effect=[
+            (200, {"total": 2, "data": [row]}), (503, {}),
+        ]) as api:
+            first = server.tool_review({"scope": "alpha", "scan_limit": 1})
+            failed = server.tool_review({"scope": "alpha", "cursor": first["next_cursor"]})
+        self.assertEqual(first["scan"]["skipped"]["unknown_scope"], 1)
+        self.assertEqual(failed["issue"], "catalog_read_failed")
+        self.assertEqual(failed["next_cursor"], first["next_cursor"])
+        self.assertEqual(failed["scan"]["examined"], 0)
+        self.assertFalse(failed["complete"])
+        self.assertEqual([call.args[1] for call in api.call_args_list], ["GET", "GET"])
 
 
 class TestActiveArchive(unittest.TestCase):

@@ -145,6 +145,12 @@ flowchart TB
    - 确认输入 `{preview_id, draft, confirm: true}`。已确认的草稿、源 ID 和全文版本绑定在一起。变更原文或草稿时需要重新预览。
    - SQLite 在同一个事务内归档、写新稿并清理旧索引。WeKnora 使用已配置的独立归档库；写回并检索到新稿后才逐条移出旧记录。返回 `pending` 时按相同参数重试，成功后返回新 ID 和每条源的 `archive_id`。
 
+11. **`memory_review`**
+   - 输入 `{scope: string, scan_limit?: int, cursor?: string}`，由用户在对话中指定一个精确范围。每页扫描 1–50 条活跃目录记录，默认 30 条。游标沿用首屏的范围、后端、页大小和 UTC 日期。SQLite 按 ID 读取，WeKnora 按创建时间读取。SQLite 使用只读连接；WeKnora 先读目录中的原始 Markdown，必要时取单条原文。
+   - `records` 提供项目内的 ID、标题、类型、范围和更新时间，候选分组引用这些 ID。归档依据是明确的生命周期标签 `closed`、`completed`、`obsolete`、`superseded`、`已结项`、`已废弃`、`已替换`，或本页同类型记录的明确 `Supersedes` 链接。合并依据是本页同类型记录的相同正文、共同标签或标题词组。两种建议都需要用户选择后再走现有预览和确认。
+   - `stale_for_review` 列出 90 天及以上未更新的记录。更新时间缺失、无效或在未来时单独标示。缺少可信范围或原文的记录仅计入 `scan.skipped`。报告不返回正文，也不创建预览或修改活跃库、归档库、操作收据。
+   - `scan` 返回本页与累计扫描条数、目录总数及跳过原因。`catalog_read_failed` 或 `document_read_failed` 会保留已核验结果，标记 `complete: false` 并返回可续读游标。若上一条记录的位置已改变，返回 `catalog_changed` 和 `restart_required: true`。
+
 ---
 
 ## 4. 底层存储依赖

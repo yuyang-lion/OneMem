@@ -14,6 +14,7 @@ USER app
 
 ENV MEMORY_MCP_HOST=0.0.0.0 \
     MEMORY_MCP_PORT=3789 \
+    MEMORY_ARCHIVE_STATE_PATH=/app/data/archive-operations.db \
     WEKNORA_VERIFY_SSL=true \
     PYTHONUNBUFFERED=1
 

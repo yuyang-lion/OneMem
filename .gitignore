@@ -12,3 +12,7 @@ data/
 .DS_Store
 ._*
 memscan.md
+
+# Local WeChat drafts and cover variants
+/OneMem-WeChat-Draft.html
+/OneMem-WeChat-Cover*.png

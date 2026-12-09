@@ -30,7 +30,7 @@ flowchart TB
 
 | 接口方法 | 语义 | `WeKnoraBackend` | `SQLiteBackend` |
 | :--- | :--- | :--- | :--- |
-| `list_docs()` | 列出全部文档 `[{id,title,parse_status,updated_at}]` | 按 `total` 动态翻页拉取 `knowledge`（上限 1000 页 / 10 万条） | `SELECT ... FROM docs ORDER BY updated_at DESC` |
+| `list_docs()` | 列出全部文档 `[{id,title,parse_status,updated_at}]` | 按 `total` 或空页结束；接口失败或分页无进展时报错 | `SELECT ... FROM docs ORDER BY updated_at DESC` |
 | `read_doc(id)` | 读取正文 | `GET /api/v1/chunks/{id}` 去重拼接 | `SELECT content FROM docs` |
 | `create_doc(title, body)` | 写入，返回 `(new_id, error)` | `POST .../knowledge/manual` | `INSERT`（并同步 FTS 索引） |
 | `delete_doc(id)` | 删除，返回 HTTP 风格状态码 | `DELETE /api/v1/knowledge/{id}` | `DELETE`（不存在返回 `404`） |
@@ -97,12 +97,12 @@ flowchart TB
 | `/health` | `GET` | 无需鉴权 | `200 {"status":"ok","service":"personal-memory-mcp","version":"2.0.0-weknora"}` |
 | `/mcp` 或 `/memory-mcp` 或 `/` | `POST` | `Authorization: Bearer <MEMORY_MCP_TOKEN>`（若配置） | `200 application/json`（JSON-RPC 2.0 响应）；无/错 Token 返回 `401` |
 
-### 3.2 五大 Tool Input/Output Schema
+### 3.2 MCP 工具输入与返回
 
 1. **`memory_get_core_profile`**
    - Input: `{}`
-   - Behavior: 经后端 `list_docs()` 定位 `[L0-Profile]` → `read_doc()` 读取全文（WeKnora 后端为 `/api/v1/chunks/{doc_id}` 去重拼接）。
-   - Output: `{core_profile_doc_id, core_profile, total_memories, memory_catalog[]}`
+   - 独立定位核心画像，兼容旧版画像标题。画像最多返回 1,500 个 Unicode 字符，目录最多返回 30 条最近更新的记录。`total_memories` 为活跃记忆总数，后端未提供时为 `null`。
+   - 保留 `core_profile_doc_id`、`core_profile`、`total_memories`、`memory_catalog`。用 `profile_has_more`、`profile_next_offset` 和 `profile_revision` 继续读画像，用 `catalog_has_more` 和 `catalog_next_cursor` 继续翻目录。`profile_lookup_complete: false` 表示本次有界查询未能确认画像状态。
 
 2. **`memory_search`**
    - Input: `{query: string (required), type?: enum, top_k?: int (default 5)}`
@@ -120,9 +120,25 @@ flowchart TB
    - Output: `{action: "superseded", deleted_old_doc_id, delete_status, new_doc_id, title}`
 
 5. **`memory_list`**
-   - Input: `{prefix?: string}`
-   - Behavior: 列出知识库全部文档，支持按前缀过滤（如 `[L2-ADR]`）。
-   - Output: `{total, memories: [{doc_id, title, parse_status, updated_at}]}`
+   - 输入 `{prefix?: string, limit?: int, cursor?: int}`。页大小支持 1–100。继续翻页时保留 `prefix`，沿用返回的 `next_cursor`。
+   - 分页返回 `{total, memories, has_more, next_cursor}`。WeKnora 按前缀浏览时可能需要跳过仅在标题中间命中的文档，因此页面可以少于 `limit`，以 `has_more` 判断是否结束。`total` 此时为 `null`。
+   - 省略 `limit` 和 `cursor` 时兼容完整列表，返回 `{total, memories}`。
+
+6. **`memory_read_core_profile`**
+   - 输入 `{doc_id: string, offset?: int, revision?: string}`。启动响应的 `profile_next_offset` 和 `profile_revision` 可直接传入。偏移从 0 开始，按 Unicode 字符计算。
+   - 每次最多返回 1,500 字符，带 `profile_next_offset`、`profile_has_more`、`profile_revision`、`profile_source`。同一画像的内容变更时，旧版本校验值会触发重新读取提示。
+
+7. **`memory_stats`**
+   - 输入 `{}`。按需返回 `{total_memories, counts_by_level}`，未分类条目计入 `other`。仅统计活跃记忆。
+
+8. **`memory_archive_preview` 与 `memory_archive_commit`**
+   - 预览输入 `{doc_ids: string[]}`，1–30 个不同的活跃 ID。返回 `preview_id`，以及带编号、ID、标题和状态的所选条目。准备就绪的条目绑定原文版本。
+   - 确认输入 `{preview_id: string, confirm: true}`。逐条核验后返回 `archived`、`changed`、`missing`、`unavailable`、`pending`、`failed` 或 `blocked`。归档库不可用时停止未处理条目。已确认的执行结果随同一预览 ID 返回。
+   - SQLite 在单事务中验证快照、移出活跃表并清理全文索引。WeKnora 验证独立库的原始 Markdown 后再移除活跃条目。创建回包不可确认时，按持久化的操作标识对账。
+
+9. **`memory_archive_list` 与 `memory_restore`**
+   - 按 `archive_id` 读取原文。恢复输入 `{archive_id: string, current_doc_id?: string, request_id?: string}`，成功返回原记录 ID、归档 ID 和恢复后的活跃 ID。
+   - 恢复时，同名活跃记录或同类核心画像触发 `needs_review`。明确选中匹配的 `current_doc_id` 后，可将其归档并替换。保留归档原文，复用原请求参数可读取或重试此前的恢复操作。
 
 ---
 

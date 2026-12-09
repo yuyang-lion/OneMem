@@ -10,7 +10,10 @@ import tempfile
 import threading
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
@@ -51,6 +54,11 @@ class TestFormattingAndSecurity(unittest.TestCase):
         self.assertTrue(server.has_secret("sk_live_1234567890abcdefghij"))
         self.assertTrue(server.has_secret("api_key=my_secret_value_123"))
         self.assertTrue(server.has_secret("mmcp_1234567890abcdefghijklmno"))
+        self.assertTrue(server.has_secret("cfut_abcdefghijklmnop12345"))
+        self.assertTrue(server.has_secret("vcp_abcdefghijklmnop12345"))
+        self.assertTrue(server.has_secret('{"VERCEL_TOKEN": "abcdefghijklmnop12345"}'))
+        self.assertTrue(server.has_secret("CLOUDFLARE_API_KEY=abcdefgh1234567890"))
+        self.assertFalse(server.has_secret("Token: required for authentication."))
         self.assertFalse(server.has_secret("Normal architecture note about WeKnora MCP."))
 
 
@@ -94,10 +102,16 @@ class TestRPCAndTools(unittest.TestCase):
             tool_names,
             [
                 "memory_get_core_profile",
+                "memory_read_core_profile",
                 "memory_search",
                 "memory_upsert",
                 "memory_supersede",
                 "memory_list",
+                "memory_stats",
+                "memory_archive_preview",
+                "memory_archive_commit",
+                "memory_archive_list",
+                "memory_restore",
             ],
         )
 
@@ -111,6 +125,17 @@ class TestRPCAndTools(unittest.TestCase):
         )
         self.assertIn("error", res)
         self.assertIn("Refused", res["error"])
+
+    @mock.patch("server.get_backend")
+    def test_credentials_in_metadata_are_rejected_before_backend_access(self, get_backend):
+        args = {"type": "decision", "title": "Upgrade", "content": "Safe note"}
+        upsert = server.tool_upsert({**args, "tags": ["vca_abcdefghijklmnop12345"]})
+        supersede = server.tool_supersede({
+            **args, "old_doc_id": "old", "reason": "CLOUDFLARE_TOKEN=abcdefghijklmnop12345",
+        })
+        self.assertIn("Refused", upsert["error"])
+        self.assertIn("Refused", supersede["error"])
+        get_backend.assert_not_called()
 
     @mock.patch("server.api_request")
     @mock.patch("server.load_config")
@@ -157,6 +182,81 @@ class TestRPCAndTools(unittest.TestCase):
         self.assertNotIn("DELETE", [c.args[1] for c in mock_api.call_args_list])
 
     @mock.patch("server.api_request")
+    @mock.patch("server.load_config", return_value={"WEKNORA_KB_ID": "kb-1"})
+    def test_supersede_does_not_delete_without_a_new_id(self, _mock_cfg, mock_api):
+        for data in ({}, {"id": "old-1"}):
+            with self.subTest(data=data):
+                mock_api.reset_mock()
+                mock_api.return_value = (200, {"data": data})
+                res = server.tool_supersede({"old_doc_id": "old-1", "title": "Keep it", "content": "New"})
+                self.assertIn("error", res)
+                self.assertEqual([c.args[1] for c in mock_api.call_args_list], ["POST"])
+
+    @mock.patch("server.api_request")
+    @mock.patch("server.load_config", return_value={"WEKNORA_KB_ID": "active", "WEKNORA_ARCHIVE_KB_ID": "history"})
+    def test_supersede_verifies_full_draft_archive_before_removing_old_doc(self, _mock_cfg, mock_api):
+        title = "[L1-Pref] Writing"
+        body = "  Original **Markdown**\n\n## Detail\n\n你好 👋\n"
+        archive_title = f"{server.ARCHIVE_PREFIX} old-1 {title}"
+        archive_body = json.dumps({"title": title, "content": body}, ensure_ascii=False)
+        mock_api.side_effect = [
+            (200, {"data": {"id": "old-1", "title": title, "knowledge_base_id": "active", "metadata": {"content": body}}}),
+            (200, {"data": [], "total": 0}),
+            (200, {"data": {"id": "snapshot"}}),
+            (200, {"data": {"id": "snapshot", "title": archive_title, "knowledge_base_id": "history", "metadata": {"content": archive_body}}}),
+            (200, {"data": {"id": "new-1"}}),
+            (200, {}),
+        ]
+        res = server.tool_supersede({"old_doc_id": "old-1", "title": "Writing", "content": "New"})
+        self.assertEqual(res["archive_id"], "snapshot")
+        self.assertEqual([c.args[1] for c in mock_api.call_args_list], ["GET", "GET", "POST", "GET", "POST", "DELETE"])
+        self.assertEqual(mock_api.call_args_list[2].args[3], {"title": archive_title, "content": archive_body, "status": "draft"})
+
+    @mock.patch("server.api_request")
+    @mock.patch("server.load_config", return_value={"WEKNORA_KB_ID": "active", "WEKNORA_ARCHIVE_KB_ID": "history"})
+    def test_archive_verification_failure_preserves_active_record(self, _mock_cfg, mock_api):
+        mock_api.side_effect = [
+            (200, {"data": {"id": "old", "title": "Original", "knowledge_base_id": "active", "metadata": {"content": "Full source"}}}),
+            (200, {"data": [], "total": 0}),
+            (200, {"data": {"id": "snapshot"}}),
+            (404, {}),
+        ]
+        with self.assertRaisesRegex(RuntimeError, "Unable to verify the archived Markdown"):
+            server.tool_supersede({"old_doc_id": "old", "title": "Next", "content": "New"})
+        self.assertEqual([c.args[1] for c in mock_api.call_args_list], ["GET", "GET", "POST", "GET"])
+
+    @mock.patch("server.api_request")
+    @mock.patch("server.load_config", return_value={"WEKNORA_KB_ID": "kb-1"})
+    def test_weknora_similarity_returns_candidates_without_mutating(self, _mock_cfg, mock_api):
+        old = {"id": "old-1", "title": "[L1-Pref] Python tooling"}
+        mock_api.side_effect = [
+            (200, {"data": [old], "total": 1}),
+            (200, {"data": [{"knowledge_id": old["id"], "score": 0.02}] * 2}),
+        ]
+        res = server.tool_upsert({"type": "preference", "title": "Package manager", "content": "Use uv with Python"})
+        self.assertEqual(res["action"], "needs_review")
+        self.assertEqual(res["candidates"], [{"doc_id": "old-1", "title": old["title"]}])
+        self.assertEqual(mock_api.call_count, 2)
+        self.assertTrue(mock_api.call_args.args[2].endswith("/hybrid-search"))
+        self.assertEqual(mock_api.call_args.args[3]["vector_threshold"], 0.85)
+
+    @mock.patch("server.api_request")
+    def test_weknora_search_sends_json_and_supports_legacy_get(self, mock_api):
+        backend = server.WeKnoraBackend({"WEKNORA_KB_ID": "kb-1"})
+        response = (200, {"data": [{"knowledge_id": "one", "content": "项目背景"}]})
+        mock_api.return_value = response
+        self.assertEqual(backend.search("项目", 3)[0]["doc_id"], "one")
+        self.assertEqual(mock_api.call_args.args[1:], (
+            "POST", "/api/v1/knowledge-bases/kb-1/hybrid-search", {"query_text": "项目", "match_count": 10}
+        ))
+
+        mock_api.reset_mock()
+        mock_api.side_effect = [(405, {}), response]
+        self.assertEqual(backend.search("项目", 3)[0]["doc_id"], "one")
+        self.assertEqual([call.args[1] for call in mock_api.call_args_list], ["POST", "GET"])
+        self.assertIn("query_text=%E9%A1%B9%E7%9B%AE", mock_api.call_args.args[2])
+
+    @mock.patch("server.api_request")
     def test_list_all_docs_beyond_10_pages(self, mock_api):
         cfg = {"WEKNORA_BASE_URL": "http://127.0.0.1:8080", "WEKNORA_API_KEY": "t", "WEKNORA_KB_ID": "kb-1"}
         pages = [
@@ -169,6 +269,22 @@ class TestRPCAndTools(unittest.TestCase):
         docs = server.list_all_docs(cfg)
         self.assertEqual(len(docs), 1150)
         self.assertEqual(mock_api.call_count, 12)
+
+    @mock.patch("server.api_request")
+    def test_list_without_total_continues_until_empty_page(self, mock_api):
+        mock_api.side_effect = [(200, {"data": [{"id": str(i)}]}) for i in range(1001)] + [(200, {"data": []})]
+        docs = server.list_all_docs({"WEKNORA_KB_ID": "kb-1"})
+        self.assertEqual(len(docs), 1001)
+        self.assertEqual(mock_api.call_count, 1002)
+
+    @mock.patch("server.api_request")
+    def test_list_does_not_return_partial_data_on_failure_or_repeated_page(self, mock_api):
+        page = (200, {"data": [{"id": "first"}], "total": 2})
+        for second in ((503, {}), page, (200, {"data": []})):
+            with self.subTest(second=second):
+                mock_api.side_effect = [page, second]
+                with self.assertRaisesRegex(RuntimeError, "page 2"):
+                    server.list_all_docs({"WEKNORA_KB_ID": "kb-1"})
 
 
 class TestBackendSelection(unittest.TestCase):
@@ -216,6 +332,15 @@ class TestSQLiteTools(unittest.TestCase):
         self.assertIn("neovim", server.tool_search({"query": "neovim"})["results"][0]["content"])
         self.assertEqual(server.tool_search({"query": "vim"})["results"][0]["doc_id"], b["doc_id"])
 
+    def test_same_sqlite_body_under_a_different_title_requires_review(self):
+        original = server.tool_upsert({"type": "preference", "title": "习惯", "content": "使用 uv 管理 Python。"})
+        duplicate = {"type": "preference", "title": "包管理", "content": "使用 uv 管理 Python。"}
+        review = server.tool_upsert(duplicate)
+        self.assertEqual(review["action"], "needs_review")
+        self.assertEqual(review["candidates"][0]["doc_id"], original["doc_id"])
+        self.assertEqual(server.tool_list({})["total"], 1)
+        self.assertEqual(server.tool_upsert({**duplicate, "allow_similar": True})["action"], "created")
+
     def test_chinese_search(self):
         server.tool_upsert({"type": "decision", "title": "数据库选型", "content": "决定使用 SQLite 做本地存储方案"})
         self.assertEqual(len(server.tool_search({"query": "本地存储"})["results"]), 1)  # trigram
@@ -233,6 +358,30 @@ class TestSQLiteTools(unittest.TestCase):
         self.assertIn("developer", prof["core_profile"])
         self.assertEqual(prof["total_memories"], 2)
 
+    def test_archive_and_restore_keep_both_versions_without_indexing_history(self):
+        args = {"type": "preference", "title": "Review notes", "content": "Use short meeting notes."}
+        original = server.tool_upsert(args)
+        updated = server.tool_upsert({**args, "content": "Use detailed meeting notes."})
+        archive_id = updated["archive_id"]
+        listing = server.tool_archive_list({})
+        self.assertEqual(listing["total"], 1)
+        self.assertEqual(listing["memories"][0]["original_doc_id"], original["doc_id"])
+        archived = server.tool_archive_list({"archive_id": archive_id})["memory"]
+        self.assertIn(args["content"], archived["content"])
+        self.assertEqual(server.tool_search({"query": "short"})["results"], [])
+
+        review = server.tool_restore({"archive_id": archive_id})
+        self.assertEqual(review["action"], "needs_review")
+        self.assertEqual(review["candidates"][0]["doc_id"], updated["doc_id"])
+        restored = server.tool_restore({"archive_id": archive_id, "current_doc_id": updated["doc_id"]})
+        self.assertEqual(restored["action"], "restored")
+        self.assertEqual(restored["delete_status"], 200)
+        self.assertEqual(server.tool_list({})["total"], 1)
+        self.assertEqual(server.tool_archive_list({})["total"], 2)
+        results = server.tool_search({"query": "short"})["results"]
+        self.assertEqual(results[0]["doc_id"], restored["doc_id"])
+        self.assertEqual(results[0]["content"], archived["content"])
+
     def test_supersede_missing_old_doc_still_keeps_new(self):
         res = server.tool_supersede({"old_doc_id": "nope", "type": "decision", "title": "Z", "content": "c"})
         self.assertEqual(res["delete_status"], 404)
@@ -245,6 +394,292 @@ class TestSQLiteTools(unittest.TestCase):
 
     def test_check_reports_sqlite(self):
         self.assertEqual(server.run_check(), 0)
+
+
+class TestActiveArchive(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.sqlite_cfg = {"MEMORY_BACKEND": "sqlite", "MEMORY_DB_PATH": str(Path(self.temp.name) / "memory.db")}
+        self.remote_cfg = {
+            "WEKNORA_BASE_URL": "http://localhost", "WEKNORA_KB_ID": "active",
+            "WEKNORA_ARCHIVE_KB_ID": "archive", "MEMORY_ARCHIVE_STATE_PATH": str(Path(self.temp.name) / "ops.db"),
+        }
+
+    def test_sqlite_preview_stays_bound_and_restore_replays_across_process_connections(self):
+        backend = server.SQLiteBackend(self.sqlite_cfg)
+        entries = [backend.create_doc(f"[L3-Project] Fixture {i}", f"Unique note {i}\n")[0] for i in range(3)]
+        first, changed, last = entries
+        with mock.patch("server.load_config", return_value=self.sqlite_cfg):
+            preview = server.tool_archive_preview({"doc_ids": entries})
+            self.assertEqual([item["number"] for item in preview["items"]], [1, 2, 3])
+            self.assertEqual(len(backend.list_docs()), 3)
+            self.assertEqual(backend.list_archive(), [])
+            args = {"preview_id": preview["preview_id"], "confirm": True}
+            with closing(backend._connect()) as conn, conn:
+                conn.execute("UPDATE docs SET content=? WHERE id=?", ("Changed while pending", changed))
+            result = server.tool_archive_commit(args)
+            self.assertEqual([row["status"] for row in result["results"]], ["archived", "changed", "archived"])
+            self.assertEqual(server.tool_archive_commit(args), result)
+            self.assertEqual([row["id"] for row in backend.list_docs()], [changed])
+            self.assertNotIn(first, {hit["doc_id"] for hit in backend.search("Unique note 0", 5)})
+            self.assertEqual(backend.read_archive(first)["content"], "Unique note 0\n")
+            self.assertEqual(backend.read_archive(last)["content"], "Unique note 2\n")
+            restore = {"archive_id": first}
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                a, b = pool.map(server.tool_restore, [restore, restore])
+            self.assertEqual(a, b)
+            self.assertEqual(a["action"], "restored")
+            self.assertEqual(a["original_doc_id"], first)
+            self.assertEqual(len(backend.list_docs()), 2)
+            self.assertIn(a["doc_id"], {hit["doc_id"] for hit in backend.search("Unique note 0", 5)})
+            review = server.tool_restore({**restore, "request_id": "later-request"})
+            self.assertEqual(review["action"], "needs_review")
+            self.assertEqual(review["candidates"][0]["doc_id"], a["doc_id"])
+
+    def test_sqlite_archive_failure_rolls_back_snapshot_and_fts(self):
+        backend = server.SQLiteBackend(self.sqlite_cfg)
+        doc_id, _ = backend.create_doc("[L4-SOP] Unused fixture", "Fallback procedure text")
+        with mock.patch("server.load_config", return_value=self.sqlite_cfg):
+            preview = server.tool_archive_preview({"doc_ids": [doc_id]})
+            args = {"preview_id": preview["preview_id"], "confirm": True}
+            with closing(backend._connect()) as conn, conn:
+                conn.execute(
+                    "CREATE TRIGGER skip_remove BEFORE DELETE ON docs BEGIN SELECT RAISE(ABORT, 'test failure'); END"
+                )
+            self.assertEqual(server.tool_archive_commit(args)["results"][0]["status"], "failed")
+            self.assertIsNone(backend.read_archive(doc_id))
+            self.assertEqual(backend.search("Fallback procedure", 5)[0]["doc_id"], doc_id)
+            with closing(backend._connect()) as conn, conn:
+                conn.execute("DROP TRIGGER skip_remove")
+            self.assertEqual(server.tool_archive_commit(args)["results"][0]["status"], "archived")
+            self.assertEqual(backend.search("Fallback procedure", 5), [])
+
+    def test_archive_destination_failure_blocks_pending_batch_and_scope_is_bound(self):
+        backend = server.WeKnoraBackend(self.remote_cfg)
+        with mock.patch("server.load_config", return_value=self.remote_cfg), mock.patch(
+            "server.get_backend", return_value=backend,
+        ), mock.patch.object(backend, "archive_destination", side_effect=[
+            object(), server.ArchiveUnavailable("Archive is offline."),
+        ]) as ready, mock.patch.object(
+            backend, "read_active", return_value={"title": "Test fixture", "content": "original"},
+        ), mock.patch.object(backend, "archive_active") as archive:
+            preview = server.tool_archive_preview({"doc_ids": ["one", "two"]})
+            args = {"preview_id": preview["preview_id"], "confirm": True}
+            result = server.tool_archive_commit(args)
+            self.assertTrue(result["archive_unavailable"])
+            self.assertEqual([row["status"] for row in result["results"]], ["blocked", "blocked"])
+            archive.assert_not_called()
+            self.assertEqual(ready.call_count, 2)
+        with mock.patch("server.load_config", return_value={**self.remote_cfg, "WEKNORA_ARCHIVE_KB_ID": "other"}):
+            self.assertIn("not found", server.tool_archive_commit(args)["error"])
+
+    def test_remote_ambiguous_post_reconciles_without_sending_again(self):
+        backend = server.WeKnoraBackend(self.remote_cfg)
+        log = server.archive_log(backend)
+        remote_doc = {"id": "created", "title": "Fixture", "parse_status": "draft",
+                      "knowledge_base_id": "active", "metadata": {"content": "exact body"}}
+
+        def request(_cfg, method, path, payload=None, **kwargs):
+            if method == "POST":
+                remote_doc["channel"] = payload["channel"]
+                self.assertFalse(kwargs["retry"])
+                raise TimeoutError("response lost")
+            if "/knowledge?" in path:
+                source = urllib.parse.parse_qs(urllib.parse.urlsplit(path).query)["source"][0]
+                self.assertEqual(source, remote_doc["channel"])
+                return 200, {"data": [remote_doc], "total": 1}
+            return 200, {"data": remote_doc}
+
+        with mock.patch.object(server, "api_request", side_effect=request) as api:
+            for _ in range(2):
+                doc_id, verified = backend._operation_document(
+                    log, "fixture", "op", "Fixture", "exact body", status="draft",
+                )
+                self.assertEqual(doc_id, "created")
+                self.assertEqual(verified["content"], "exact body")
+            self.assertEqual(sum(x.args[1] == "POST" for x in api.call_args_list), 1)
+
+    def test_remote_pending_create_is_reconciled_after_reopening_journal(self):
+        backend = server.WeKnoraBackend(self.remote_cfg)
+        remote = {"id": "created", "title": "Fixture", "knowledge_base_id": "active",
+                  "metadata": {"content": "body"}}
+        visible = False
+
+        def request(_cfg, method, path, payload=None, **_opts):
+            if method == "POST":
+                remote["channel"] = payload["channel"]
+                raise TimeoutError("late write")
+            if "/knowledge?" in path:
+                return 200, {"data": [remote] if visible else [], "total": int(visible)}
+            return 200, {"data": remote}
+
+        with mock.patch.object(server, "api_request", side_effect=request) as api:
+            with self.assertRaises(server.ArchivePending):
+                backend._operation_document(server.archive_log(backend), "fixture", "op", "Fixture", "body", status="draft")
+            visible = True
+            doc_id, _ = backend._operation_document(
+                server.archive_log(backend), "fixture", "op", "Fixture", "body", status="draft",
+            )
+            self.assertEqual(doc_id, "created")
+            self.assertEqual(sum(x.args[1] == "POST" for x in api.call_args_list), 1)
+
+    def test_remote_unverified_archive_never_removes_live_memory(self):
+        backend = server.WeKnoraBackend(self.remote_cfg)
+        log = server.archive_log(backend)
+        live = {"title": "Fixture", "content": "exact"}
+        archive = mock.Mock()
+        archive._operation_document.side_effect = server.ArchivePending("Original verification failed.")
+        with mock.patch.object(backend, "_manual_doc", return_value=live), mock.patch.object(
+            server, "list_all_docs", return_value=[],
+        ), mock.patch.object(backend, "_remove_archived") as remove:
+            with self.assertRaises(server.ArchivePending):
+                backend.archive_active(archive, log, "fixture", server._revision(live))
+            remove.assert_not_called()
+
+    @mock.patch("server.get_backend")
+    def test_archive_rejects_duplicates_and_requires_explicit_confirmation(self, backend):
+        self.assertIn("error", server.tool_archive_preview({"doc_ids": ["a", "a"]}))
+        self.assertIn("error", server.tool_archive_preview({"doc_ids": [""]}))
+        self.assertIn("error", server.tool_archive_commit({"preview_id": "a" * 32}))
+        backend.assert_not_called()
+
+
+class TestReadBudget(unittest.TestCase):
+    def test_sqlite_budget_stable_pages_and_exact_profile_reassembly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            backend = server.SQLiteBackend({"MEMORY_DB_PATH": str(Path(tmp) / "demo.db")})
+            content = "原文开头\n\n" + "规则🙂\n" * 800 + "结尾\n"
+            with closing(backend._connect()) as conn, conn:
+                conn.execute(
+                    "INSERT INTO docs VALUES (?, ?, ?, ?, ?)",
+                    ("profile", "旧版个人核心画像", content, "2020-01-01", "2020-01-01"),
+                )
+                conn.executemany("INSERT INTO docs VALUES (?, ?, ?, ?, ?)", [
+                    (f"{i:04}", "[L3-Project] " + "例" * 200, "Fixture note", "2026-01-01", "2026-01-01")
+                    for i in range(65)
+                ])
+                conn.execute("INSERT INTO memory_archive VALUES (?, ?, ?, ?)",
+                             ("archived", "[L3-Project] Old", "Historical note", "2026-01-01"))
+
+            with mock.patch("server.get_backend", return_value=backend), mock.patch.object(
+                backend, "list_docs", side_effect=AssertionError("must not enumerate all documents")
+            ):
+                result = server.tool_get_core_profile({})
+                self.assertEqual(result["total_memories"], 66)
+                self.assertEqual(result["core_profile_doc_id"], "profile")
+                self.assertEqual(result["core_profile"], content[:1500])
+                self.assertTrue(result["profile_has_more"])
+                self.assertTrue(result["profile_lookup_complete"])
+                self.assertEqual(len(result["memory_catalog"]), 30)
+                self.assertTrue(result["memory_catalog"][0]["title_truncated"])
+                self.assertNotIn("profile", [row["doc_id"] for row in result["memory_catalog"]])
+                self.assertEqual(result["catalog_next_cursor"], 30)
+
+                combined = result["core_profile"]
+                while result["profile_has_more"]:
+                    result = server.tool_read_core_profile({
+                        "doc_id": "profile", "offset": result["profile_next_offset"],
+                        "revision": result["profile_revision"],
+                    })
+                    combined += result["core_profile"]
+                self.assertEqual(combined, content)
+                self.assertIn("error", server.tool_read_core_profile({"doc_id": "0000"}))
+                self.assertIn("changed", server.tool_read_core_profile({"doc_id": "profile", "revision": "old"})["error"])
+
+                ids = []
+                cursor = 0
+                while cursor is not None:
+                    page = server.tool_list({"prefix": "[L3-Project]", "limit": 20, "cursor": cursor})
+                    self.assertEqual(page["total"], 65)
+                    ids.extend(doc["doc_id"] for doc in page["memories"])
+                    cursor = page["next_cursor"]
+                    self.assertEqual(page["has_more"], cursor is not None)
+                self.assertEqual(ids, [f"{i:04}" for i in reversed(range(65))])
+                stats = server.tool_stats({})
+                self.assertEqual(stats["total_memories"], 66)
+                self.assertEqual(stats["counts_by_level"]["[L0-Profile]"], 1)
+                self.assertEqual(stats["counts_by_level"]["[L3-Project]"], 65)
+
+    @mock.patch("server.api_request")
+    @mock.patch("server.load_config", return_value={"WEKNORA_KB_ID": "test"})
+    def test_weknora_startup_uses_bounded_sorted_pages_and_original_markdown(self, _config, api):
+        content = "# Profile\n\n" + "画像 " * 700 + "\n"
+        api.side_effect = [
+            (200, {"data": [{"id": str(i), "title": "[L1-Pref] Recent"} for i in range(30)], "total": 1000}),
+            (200, {"data": [], "total": 0}),
+            (200, {"data": [{"id": "profile", "title": "个人核心画像"}], "total": 1}),
+            (200, {"data": {"id": "profile", "knowledge_base_id": "test",
+                            "title": "个人核心画像", "metadata": {"content": content}}}),
+        ]
+        result = server.tool_get_core_profile({})
+        self.assertEqual(api.call_count, 4)
+        calls = [urllib.parse.parse_qs(urllib.parse.urlsplit(c.args[2]).query) for c in api.call_args_list[:3]]
+        self.assertEqual([call["page"] for call in calls], [["1"]] * 3)
+        self.assertEqual([call["page_size"] for call in calls], [["30"]] * 3)
+        self.assertEqual(calls[0]["sort_by"], ["updated_at"])
+        self.assertEqual(calls[1]["keyword"], ["[L0-Profile]"])
+        self.assertEqual(calls[2]["keyword"], ["个人核心画像"])
+        self.assertEqual(result["total_memories"], 1000)
+        self.assertEqual(result["core_profile"], content[:1500])
+        self.assertEqual(result["profile_next_offset"], 1500)
+        self.assertEqual(result["profile_source"], "markdown")
+
+    @mock.patch("server.api_request")
+    def test_weknora_sparse_prefix_pages_resume_without_skipping_matches(self, api):
+        prefix = "[L3-Project]"
+        docs = [
+            {"id": str(i), "title": f"{prefix if i in (1, 8, 9, 11) else 'Other ' + prefix} Demo"}
+            for i in range(12)
+        ]
+
+        def request(_cfg, _method, path):
+            kwargs = urllib.parse.parse_qs(urllib.parse.urlsplit(path).query)
+            self.assertEqual(kwargs["keyword"], [prefix])
+            size, page = int(kwargs["page_size"][0]), int(kwargs["page"][0])
+            return 200, {"data": docs[(page - 1) * size:page * size], "total": len(docs)}
+
+        api.side_effect = request
+        backend = server.WeKnoraBackend({"WEKNORA_KB_ID": "test"})
+        first, total, cursor = backend.catalog_page(2, 0, prefix)
+        self.assertEqual([d["id"] for d in first], ["1"])
+        self.assertIsNone(total)
+        self.assertEqual(cursor, 8)  # Sparse prefix scan stops after four upstream pages.
+        second, _, cursor = backend.catalog_page(2, cursor, prefix)
+        third, _, cursor = backend.catalog_page(2, cursor, prefix)
+        self.assertEqual([d["id"] for d in second + third], ["8", "9", "11"])
+        self.assertIsNone(cursor)
+
+    @mock.patch("server.api_request")
+    def test_weknora_unknown_total_and_bounded_incomplete_profile_lookup(self, api):
+        docs = [{"id": str(i), "title": "Substring [L0-Profile] only"} for i in range(30)]
+        api.return_value = 200, {"data": docs}
+        backend = server.WeKnoraBackend({"WEKNORA_KB_ID": "test"})
+        self.assertEqual(backend.catalog_page(30, 0, ""), (docs, None, 30))
+        self.assertEqual(backend.find_core_profile(), (None, False))
+        self.assertEqual(api.call_count, 2)
+
+    @mock.patch("server.api_request")
+    def test_weknora_legacy_profile_exposes_indexed_chunks_and_reads_later_pages(self, api):
+        api.side_effect = [
+            (200, {"data": {"id": "profile", "knowledge_base_id": "test",
+                            "title": "个人核心画像", "metadata": {}}}),
+            (200, {"data": [{"content": f"First page {i}"} for i in range(50)]}),
+            (200, {"data": [{"content": "A later page"}]}),
+        ]
+        backend = server.WeKnoraBackend({"WEKNORA_KB_ID": "test"})
+        content, source = backend.read_core_profile("profile")
+        self.assertTrue(content.endswith("A later page"))
+        self.assertEqual(source, "indexed_chunks")
+        self.assertIn("page=2&", api.call_args.args[2])
+
+    @mock.patch("server.get_backend")
+    def test_rejects_invalid_bounds_before_querying_backend(self, backend):
+        for args in ({"limit": 0}, {"limit": 101}, {"limit": True}, {"cursor": -1}, {"cursor": "30"}):
+            self.assertIn("error", server.tool_list(args))
+        for args in ({}, {"doc_id": "id", "offset": -8}, {"doc_id": "id", "revision": 2}):
+            self.assertIn("error", server.tool_read_core_profile(args))
+        backend.assert_not_called()
 
 
 class TestHTTPTransport(unittest.TestCase):

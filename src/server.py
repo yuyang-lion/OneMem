@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import re
@@ -29,10 +31,18 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 VERSION = "2.0.0-weknora"
+ARCHIVE_PREFIX = "[OneMem-Archive]"
+CATALOG_LIMIT = 30
+CATALOG_TITLE_CHAR_LIMIT = 160
+MAX_PAGE_SIZE = 100
+PROFILE_CHAR_LIMIT = 1500
+MAX_CURSOR = 2**31 - 1
+ARCHIVE_BATCH_LIMIT = 30
 
 DEFAULT_ENV_PATHS = [
     Path.cwd() / ".env",
@@ -52,10 +62,16 @@ SECRET_PATTERNS = [
     re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
     re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b"),
     re.compile(r"\bmmcp_[A-Za-z0-9_\-]{20,}\b"),
+    re.compile(r"\bcfut_[A-Za-z0-9_-]{16,}(?![A-Za-z0-9_-])"),
+    re.compile(r"\bvc[piark]_[A-Za-z0-9_-]{16,}(?![A-Za-z0-9_-])"),
     re.compile(r"\beyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\b"),
     re.compile(r"(?i)\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|amqp)://[^:\s/]+:[^@\s/]+@[^\s]+"),
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
-    re.compile(r"(?i)\b(password|passwd|secret_key|access_token|api_key|apikey|auth_token|client_secret)\s*[:=]\s*['\"]?[^\s'\"]{8,}"),
+    re.compile(
+        r"(?i)\b(?:[a-z0-9]+[-_])*(?:password|passwd|secret_key|access_token|auth_token|api[-_]?key|client_secret)"
+        r"['\"]?\s*[:=]\s*['\"]?[^\s'\"<>{},;`]{8,}"
+    ),
+    re.compile(r"(?i)\b(?:[a-z0-9]+[-_])*token['\"]?\s*[:=]\s*['\"]?[a-z0-9_.~+/=-]{16,}"),
 ]
 
 TYPE_TO_PREFIX = {
@@ -66,14 +82,24 @@ TYPE_TO_PREFIX = {
     "project": "[L3-Project]",
     "playbook": "[L4-SOP]",
 }
+MEMORY_PREFIXES = tuple(dict.fromkeys(TYPE_TO_PREFIX.values()))
+PROFILE_PREFIX = TYPE_TO_PREFIX["profile"]
+LEGACY_PROFILE_TITLE = "个人核心画像"
+SQLITE_CANONICAL_PROFILE = "title GLOB '[[]L0-Profile]*'"
+SQLITE_PROFILE_FILTER = (
+    SQLITE_CANONICAL_PROFILE + " OR (instr(title, '个人核心画像') > 0 AND " +
+    " AND ".join(f"title NOT GLOB '[[]{prefix[1:]}*'" for prefix in MEMORY_PREFIXES[1:]) + ")"
+)
 
 ENV_KEYS = (
     "WEKNORA_BASE_URL",
     "WEKNORA_API_KEY",
     "WEKNORA_KB_ID",
+    "WEKNORA_ARCHIVE_KB_ID",
     "WEKNORA_VERIFY_SSL",
     "MEMORY_BACKEND",
     "MEMORY_DB_PATH",
+    "MEMORY_ARCHIVE_STATE_PATH",
     "MEMORY_MCP_HOST",
     "MEMORY_MCP_PORT",
     "MEMORY_MCP_TOKEN",
@@ -166,7 +192,7 @@ def _build_ssl_context(cfg: dict) -> ssl.SSLContext:
     return ssl.create_default_context()
 
 
-def api_request(cfg: dict, method: str, path: str, payload=None):
+def api_request(cfg: dict, method: str, path: str, payload=None, *, retry: bool = True):
     missing = validate_config(cfg)
     if missing:
         raise RuntimeError(
@@ -182,7 +208,8 @@ def api_request(cfg: dict, method: str, path: str, payload=None):
         headers["Content-Type"] = "application/json"
 
     last_err = None
-    for attempt in range(3):
+    attempts = 3 if retry else 1
+    for attempt in range(attempts):
         req = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
             with urllib.request.urlopen(req, context=ctx, timeout=20) as resp:
@@ -193,47 +220,197 @@ def api_request(cfg: dict, method: str, path: str, payload=None):
             return e.code, raw
         except (urllib.error.URLError, ssl.SSLError, TimeoutError, ConnectionResetError) as e:
             last_err = e
-            if attempt < 2:
+            if attempt + 1 < attempts:
                 time.sleep(0.8 * (attempt + 1))
     raise last_err
 
 
-def list_all_docs(cfg: dict) -> list[dict]:
+def list_all_docs(cfg: dict, *, source: str = "", keyword: str = "") -> list[dict]:
     kb_id = cfg["WEKNORA_KB_ID"]
+    filters = urllib.parse.urlencode({k: v for k, v in {"source": source, "keyword": keyword}.items() if v})
     docs = []
+    seen_ids = set()
+    expected_count = None
     page = 1
-    while page <= 1000:
+    while True:
         st, res = api_request(
             cfg,
             "GET",
-            f"/api/v1/knowledge-bases/{kb_id}/knowledge?page={page}&page_size=100",
+            f"/api/v1/knowledge-bases/{kb_id}/knowledge?page={page}&page_size=100" + ("&" + filters if filters else ""),
         )
-        if st != 200 or not isinstance(res, dict):
-            break
-        batch = res.get("data") or []
+        if st != 200 or not isinstance(res, dict) or res.get("success") is False:
+            raise RuntimeError(f"Unable to list WeKnora memories (page {page}, HTTP {st}).")
+        batch = res.get("data")
+        if batch is None and "data" in res:
+            batch = []
+        if not isinstance(batch, list):
+            raise RuntimeError(f"Invalid WeKnora memory list on page {page}.")
+        if res.get("total") is not None:
+            expected_count = int(res["total"])
         if not batch:
-            break
-        docs.extend(batch)
-        total = int(res.get("total", len(docs)))
-        if len(docs) >= total:
-            break
+            if expected_count is not None and len(docs) < expected_count:
+                raise RuntimeError(f"WeKnora returned an incomplete memory list on page {page}.")
+            return docs
+        previous_count = len(docs)
+        for doc in batch:
+            doc_id = doc.get("id") if isinstance(doc, dict) else None
+            if not isinstance(doc_id, str) or not doc_id:
+                raise RuntimeError(f"Missing WeKnora memory ID on page {page}.")
+            if doc_id not in seen_ids:
+                seen_ids.add(doc_id)
+                docs.append(doc)
+        if len(docs) == previous_count:
+            raise RuntimeError(f"WeKnora pagination made no progress on page {page}.")
+        if expected_count is not None and len(docs) >= expected_count:
+            return docs
         page += 1
-    return docs
 
 
-def read_doc_content(cfg: dict, doc_id: str) -> str:
-    st, res = api_request(cfg, "GET", f"/api/v1/chunks/{doc_id}?page=1&page_size=50")
-    if st != 200 or not isinstance(res, dict):
-        return ""
-    chunks = res.get("data") or []
+def read_doc_content(cfg: dict, doc_id: str, *, all_pages: bool = False) -> str:
     seen = set()
     parts = []
-    for ch in chunks:
-        txt = (ch.get("content") or "").strip()
-        if txt and txt not in seen:
-            seen.add(txt)
-            parts.append(txt)
-    return "\n\n".join(parts)
+    path = f"/api/v1/chunks/{urllib.parse.quote(doc_id, safe='')}"
+    page = 1
+    while True:
+        st, res = api_request(cfg, "GET", f"{path}?page={page}&page_size=50")
+        valid = isinstance(res, dict) and res.get("success") is not False and "data" in res
+        chunks = (res.get("data") or []) if valid else None
+        if st != 200 or not isinstance(chunks, list):
+            if all_pages:
+                raise RuntimeError(f"Unable to read WeKnora profile chunks (page {page}, HTTP {st}).")
+            return ""
+        previous_count = len(parts)
+        for ch in chunks or []:
+            txt = (ch.get("content") or "").strip()
+            if txt and txt not in seen:
+                seen.add(txt)
+                parts.append(txt)
+        if not all_pages or not chunks or len(chunks) < 50:
+            return "\n\n".join(parts)
+        if len(parts) == previous_count:
+            raise RuntimeError("WeKnora profile chunk pagination made no progress.")
+        page += 1
+
+
+def _is_profile(title: str) -> bool:
+    return _memory_level(title) == PROFILE_PREFIX
+
+
+def _memory_level(title: str) -> str:
+    fallback = PROFILE_PREFIX if LEGACY_PROFILE_TITLE in title else "other"
+    return next((prefix for prefix in MEMORY_PREFIXES if title.startswith(prefix)), fallback)
+
+
+def _digest(*parts: str) -> str:
+    return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def _revision(doc: dict) -> str:
+    return _digest(doc["title"], doc["content"])
+
+
+class ArchiveUnavailable(RuntimeError):
+    """The archive destination is unavailable to the whole batch."""
+
+
+class ArchivePending(RuntimeError):
+    """The outcome of a remote mutation needs reconciliation."""
+
+
+class ArchiveWriteRejected(RuntimeError):
+    """WeKnora returned a definitive rejection before writing."""
+
+    def __init__(self, status: int):
+        super().__init__(f"WeKnora rejected the write (HTTP {status}).")
+        self.status = status
+
+
+class ArchiveLog:
+    """Store previews and mutation receipts without storing memory bodies."""
+
+    def __init__(self, path: Path, scope: str):
+        self.path = path
+        self.scope = scope
+        path.parent.mkdir(parents=True, exist_ok=True)
+        os.close(os.open(path, os.O_CREAT | os.O_WRONLY, 0o600))
+        with closing(self.connect()) as conn, conn:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS memory_archive_operations ("
+                "scope TEXT NOT NULL, stage TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, "
+                "PRIMARY KEY (scope, stage, key))"
+            )
+
+    def connect(self) -> sqlite3.Connection:
+        return sqlite3.connect(str(self.path), timeout=10)
+
+    def _load(self, conn: sqlite3.Connection, stage: str, key: str) -> dict | None:
+        row = conn.execute(
+            "SELECT value FROM memory_archive_operations WHERE scope=? AND stage=? AND key=?",
+            (self.scope, stage, key),
+        ).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def get(self, stage: str, key: str, *, conn: sqlite3.Connection | None = None) -> dict | None:
+        if conn is not None:
+            return self._load(conn, stage, key)
+        with closing(self.connect()) as db:
+            return self._load(db, stage, key)
+
+    def _insert(self, conn: sqlite3.Connection, stage: str, key: str, value: dict) -> tuple[dict, bool]:
+        cur = conn.execute(
+            "INSERT OR IGNORE INTO memory_archive_operations VALUES (?,?,?,?)",
+            (self.scope, stage, key, json.dumps(value, ensure_ascii=False)),
+        )
+        return (value, True) if cur.rowcount else (self._load(conn, stage, key), False)
+
+    def remember(
+        self, stage: str, key: str, value: dict, *, conn: sqlite3.Connection | None = None,
+    ) -> tuple[dict, bool]:
+        if conn is not None:
+            return self._insert(conn, stage, key, value)
+        with closing(self.connect()) as db, db:
+            return self._insert(db, stage, key, value)
+
+    def forget(self, stage: str, key: str, value: dict) -> None:
+        with closing(self.connect()) as conn, conn:
+            conn.execute(
+                "DELETE FROM memory_archive_operations WHERE scope=? AND stage=? AND key=? AND value=?",
+                (self.scope, stage, key, json.dumps(value, ensure_ascii=False)),
+            )
+
+
+def archive_log(backend) -> ArchiveLog:
+    if backend.name == "sqlite":
+        return ArchiveLog(backend.path, "sqlite")
+    cfg = backend.cfg
+    path = cfg.get("MEMORY_ARCHIVE_STATE_PATH") or "~/.config/memory-mcp/archive-operations.db"
+    scope = _digest(cfg.get("WEKNORA_BASE_URL", "").rstrip("/"), cfg["WEKNORA_KB_ID"],
+                    (cfg.get("WEKNORA_ARCHIVE_KB_ID") or "").strip())
+    return ArchiveLog(Path(path).expanduser(), scope)
+
+
+def _restore_conflicts(active: list[dict], title: str, current_id: str) -> dict | None:
+    candidates = [
+        {"doc_id": doc["id"], "title": doc.get("title") or ""}
+        for doc in active if doc.get("title") == title or (_is_profile(title) and _is_profile(doc.get("title") or ""))
+    ]
+    if current_id and not any(doc["doc_id"] == current_id for doc in candidates):
+        return {"error": "current_doc_id must be a matching active memory."}
+    conflicts = [doc for doc in candidates if doc["doc_id"] != current_id]
+    if conflicts:
+        return {"action": "needs_review", "candidates": conflicts,
+                "message": "Confirm which active memory to replace using current_doc_id."}
+    return None
+
+
+def _restored(entry: dict, doc_id: str, current_id: str, replaced_archive_id: str | None, index_status: str) -> dict:
+    result = {
+        "action": "restored", "archive_id": entry["archive_id"], "original_doc_id": entry["original_doc_id"],
+        "doc_id": doc_id, "title": entry["title"], "parse_status": index_status,
+    }
+    if current_id:
+        result.update(replaced_doc_id=current_id, replaced_archive_id=replaced_archive_id, delete_status=200)
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -257,35 +434,416 @@ class WeKnoraBackend:
     def list_docs(self) -> list[dict]:
         return list_all_docs(self.cfg)
 
+    def _knowledge_page(self, page: int, size: int, keyword: str = "") -> tuple[list[dict], int | None]:
+        params = {"page": page, "page_size": size, "sort_by": "updated_at", "sort_order": "desc"}
+        if keyword:
+            params["keyword"] = keyword
+        kb_id = urllib.parse.quote(self.cfg["WEKNORA_KB_ID"], safe="")
+        path = f"/api/v1/knowledge-bases/{kb_id}/knowledge?{urllib.parse.urlencode(params)}"
+        st, res = api_request(self.cfg, "GET", path)
+        if st != 200 or not isinstance(res, dict) or res.get("success") is False:
+            raise RuntimeError(f"Unable to page WeKnora memories (page {page}, HTTP {st}).")
+        docs = res.get("data")
+        if docs is None and "data" in res:
+            docs = []
+        if not isinstance(docs, list) or len(docs) > size or any(
+            not isinstance(doc, dict) or not isinstance(doc.get("id"), str) or not doc["id"] for doc in docs
+        ):
+            raise RuntimeError(f"Invalid WeKnora memory page {page}.")
+        total = res.get("total")
+        if total is not None and (type(total) is not int or total < 0):
+            raise RuntimeError("Invalid WeKnora memory total.")
+        if total is not None and len(docs) < size and (page - 1) * size + len(docs) < total:
+            raise RuntimeError(f"WeKnora returned an incomplete memory page {page}.")
+        return docs, total
+
+    def catalog_page(self, limit: int, cursor: int, prefix: str) -> tuple[list[dict], int | None, int | None]:
+        result = []
+        remaining = True
+        total = None
+        # A keyword can match in the middle of a title. Resume over upstream
+        # rows so sparse exact-prefix matches have a bounded cost per call.
+        for _ in range(4 if prefix else 2):
+            page, offset = divmod(cursor, limit)
+            docs, total = self._knowledge_page(page + 1, limit, prefix)
+            available = docs[offset:]
+            for doc in available:
+                cursor += 1
+                if (doc.get("title") or "").startswith(prefix):
+                    result.append(doc)
+                    if len(result) == limit:
+                        break
+            page_end = page * limit + len(docs)
+            remaining = cursor < page_end or (
+                bool(available) and (page_end < total if total is not None else len(docs) == limit)
+            )
+            if len(result) == limit or not remaining:
+                break
+        # The upstream count for a keyword includes substring matches.
+        return result, None if prefix else total, cursor if remaining else None
+
+    def find_core_profile(self) -> tuple[str | None, bool]:
+        for keyword in (PROFILE_PREFIX, LEGACY_PROFILE_TITLE):
+            docs, total = self._knowledge_page(1, CATALOG_LIMIT, keyword)
+            for doc in docs:
+                title = doc.get("title") or ""
+                if title.startswith(PROFILE_PREFIX) or (
+                    keyword == LEGACY_PROFILE_TITLE and _is_profile(title)
+                ):
+                    return doc["id"], True
+            has_more = len(docs) == CATALOG_LIMIT if total is None else total > len(docs)
+            if has_more:
+                return None, False
+        return None, True
+
+    def read_core_profile(self, doc_id: str) -> tuple[str, str] | None:
+        doc = self._knowledge_document(doc_id)
+        if doc is None or not _is_profile(doc.get("title") or ""):
+            return None
+        metadata = doc.get("metadata")
+        content = metadata.get("content") if isinstance(metadata, dict) else None
+        if isinstance(content, str):
+            return content, "markdown"
+        return read_doc_content(self.cfg, doc_id, all_pages=True), "indexed_chunks"
+
+    def level_counts(self) -> dict[str, int]:
+        counts = dict.fromkeys((*MEMORY_PREFIXES, "other"), 0)
+        for doc in self.list_docs():
+            counts[_memory_level(doc.get("title") or "")] += 1
+        return counts
+
     def read_doc(self, doc_id: str) -> str:
         return read_doc_content(self.cfg, doc_id)
 
-    def create_doc(self, title: str, body: str):
+    def create_doc(self, title: str, body: str, *, status: str = "publish"):
         kb_id = self.cfg.get("WEKNORA_KB_ID", "")
         st, res = api_request(
             self.cfg,
             "POST",
             f"/api/v1/knowledge-bases/{kb_id}/knowledge/manual",
-            {"title": title, "content": body, "status": "publish"},
+            {"title": title, "content": body, "status": status},
         )
-        if not (200 <= st < 300) or not isinstance(res, dict):
-            return None, f"WeKnora upload failed ({st}): {str(res)[:300]}"
-        return (res.get("data") or {}).get("id"), None
+        if not (200 <= st < 300) or not isinstance(res, dict) or res.get("success") is False:
+            return None, f"WeKnora upload failed (HTTP {st})."
+        data = res.get("data")
+        doc_id = data.get("id") if isinstance(data, dict) else None
+        if not isinstance(doc_id, str) or not doc_id.strip():
+            return None, "WeKnora did not confirm the new memory ID."
+        return doc_id, None
 
     def delete_doc(self, doc_id: str) -> int:
-        st, _ = api_request(self.cfg, "DELETE", f"/api/v1/knowledge/{doc_id}")
+        st, _ = api_request(self.cfg, "DELETE", f"/api/v1/knowledge/{urllib.parse.quote(doc_id, safe='')}")
         return st
+
+    def _archive_backend(self):
+        kb_id = (self.cfg.get("WEKNORA_ARCHIVE_KB_ID") or "").strip()
+        if not kb_id:
+            return None
+        if kb_id == self.cfg["WEKNORA_KB_ID"]:
+            raise RuntimeError("The WeKnora archive must be a separate knowledge base.")
+        return WeKnoraBackend({**self.cfg, "WEKNORA_KB_ID": kb_id})
+
+    def _knowledge_document(self, doc_id: str) -> dict | None:
+        st, res = api_request(self.cfg, "GET", f"/api/v1/knowledge/{urllib.parse.quote(doc_id, safe='')}")
+        if st == 404:
+            return None
+        doc = res.get("data") if isinstance(res, dict) and res.get("success") is not False else None
+        if (st != 200 or not isinstance(doc, dict) or doc.get("id") != doc_id
+                or doc.get("knowledge_base_id") != self.cfg["WEKNORA_KB_ID"]):
+            raise RuntimeError("Unable to verify the document belongs to the configured knowledge base.")
+        return doc
+
+    def _manual_doc(self, doc_id: str) -> dict | None:
+        doc = self._knowledge_document(doc_id)
+        if doc is None:
+            return None
+        metadata = doc.get("metadata")
+        content = metadata.get("content") if isinstance(metadata, dict) else None
+        if not isinstance(doc.get("title"), str) or not isinstance(content, str):
+            raise RuntimeError("WeKnora did not return the original Markdown for this document.")
+        return {"title": doc["title"], "content": content, "created_at": doc.get("created_at"),
+                "parse_status": doc.get("parse_status")}
+
+    def archive_destination(self):
+        try:
+            archive = self._archive_backend()
+            if archive is None:
+                raise ArchiveUnavailable("Set WEKNORA_ARCHIVE_KB_ID to enable active memory archiving.")
+            kb_id = archive.cfg["WEKNORA_KB_ID"]
+            status, payload = api_request(self.cfg, "GET", f"/api/v1/knowledge-bases/{urllib.parse.quote(kb_id, safe='')}")
+            kb = payload.get("data") if isinstance(payload, dict) and payload.get("success") is not False else None
+            if status != 200 or not isinstance(kb, dict) or kb.get("id") != kb_id:
+                raise ArchiveUnavailable(f"Cannot verify the configured archive knowledge base (HTTP {status}).")
+        except (RuntimeError, OSError, ValueError) as error:
+            raise ArchiveUnavailable(str(error)) from error
+        return archive
+
+    def read_active(self, doc_id: str) -> dict | None:
+        return self._manual_doc(doc_id)
+
+    def _create_once(self, title: str, body: str, status: str, channel: str) -> str | None:
+        kb_id = urllib.parse.quote(self.cfg["WEKNORA_KB_ID"], safe="")
+        code, payload = api_request(
+            self.cfg, "POST", f"/api/v1/knowledge-bases/{kb_id}/knowledge/manual",
+            {"title": title, "content": body, "status": status, "channel": channel}, retry=False,
+        )
+        if code in (400, 401, 403, 404, 405, 413, 422):
+            raise ArchiveWriteRejected(code)
+        if 200 <= code < 300 and isinstance(payload, dict) and payload.get("success") is not False:
+            doc = payload.get("data")
+            doc_id = doc.get("id") if isinstance(doc, dict) else None
+            if isinstance(doc_id, str) and doc_id:
+                return doc_id
+        return None
+
+    def _operation_document(
+        self, log: ArchiveLog, stage: str, key: str, title: str, body: str, *, status: str,
+    ) -> tuple[str, dict]:
+        receipt = log.get(stage, key)
+        if not receipt:
+            channel = "onemem-" + _digest(log.scope, stage, key)[:24]
+            attempt_stage = stage + "_attempt"
+            claim = {"channel": channel}
+            _, acquired = log.remember(attempt_stage, key, claim)
+            doc_id = None
+            if acquired:
+                try:
+                    doc_id = self._create_once(title, body, status, channel)
+                except ArchiveWriteRejected:
+                    log.forget(attempt_stage, key, claim)
+                    raise
+                except (OSError, ValueError):
+                    pass
+            if not doc_id:
+                docs = list_all_docs(self.cfg, source=channel)
+                candidates = [doc["id"] for doc in docs if doc.get("channel") == channel and doc.get("title") == title]
+                if len(candidates) != 1:
+                    raise ArchivePending("The write is not confirmed. Retry the same operation to reconcile it.")
+                doc_id = candidates[0]
+            receipt, _ = log.remember(stage, key, {"doc_id": doc_id})
+        doc_id = receipt["doc_id"]
+        saved = self._manual_doc(doc_id)
+        if saved is None or saved["title"] != title or saved["content"] != body:
+            raise ArchivePending("The saved original Markdown could not be verified.")
+        return doc_id, saved
+
+    def _snapshot_key(self, doc_id: str, revision: str) -> str:
+        return _digest(doc_id, revision)
+
+    def _save_verified_snapshot(self, archive, log: ArchiveLog, doc_id: str, live: dict) -> str:
+        title = f"{ARCHIVE_PREFIX} {doc_id} {live['title']}"
+        body = json.dumps({"title": live["title"], "content": live["content"]}, ensure_ascii=False)
+        key = self._snapshot_key(doc_id, _revision(live))
+        if not log.get("archive_snapshot", key) and not log.get("archive_snapshot_attempt", key):
+            # Reuse an exact snapshot left by the existing supersede flow.
+            for item in list_all_docs(archive.cfg, keyword=doc_id):
+                if item.get("title") == title:
+                    saved = archive._manual_doc(item["id"])
+                    if saved and saved["title"] == title and saved["content"] == body:
+                        log.remember("archive_snapshot", key, {"doc_id": item["id"]})
+                        break
+        try:
+            snapshot_id, _ = archive._operation_document(log, "archive_snapshot", key, title, body, status="draft")
+        except ArchiveWriteRejected as error:
+            if error.status in (401, 403, 404, 405):
+                raise ArchiveUnavailable(str(error)) from error
+            raise
+        return snapshot_id
+
+    def _remove_archived(self, doc_id: str, revision: str, archive_id: str) -> dict:
+        # Compare the source again only after verifying the archive copy.
+        live = self._manual_doc(doc_id)
+        if live is None:
+            return {"status": "archived", "archive_id": archive_id}
+        if _revision(live) != revision:
+            return {"status": "changed", "archive_id": archive_id, "message": "Preview the changed memory again."}
+        path = f"/api/v1/knowledge/{urllib.parse.quote(doc_id, safe='')}"
+        try:
+            status, _ = api_request(self.cfg, "DELETE", path, retry=False)
+        except (OSError, ValueError):
+            status = None
+        for delay in (0, 0.1, 0.2):
+            if delay:
+                time.sleep(delay)
+            current = self._manual_doc(doc_id)
+            if current is None:
+                return {"status": "archived", "archive_id": archive_id}
+            if _revision(current) != revision:
+                return {"status": "changed", "archive_id": archive_id, "message": "The active memory changed."}
+        if status in (400, 401, 403, 405, 422):
+            return {"status": "failed", "archive_id": archive_id,
+                    "message": f"WeKnora rejected removal (HTTP {status}). The verified archive is available."}
+        return {"status": "pending", "archive_id": archive_id,
+                "message": "The archive was saved. Active removal is not yet confirmed. Retry the same operation."}
+
+    def archive_active(self, archive, log: ArchiveLog, doc_id: str, revision: str) -> dict:
+        live = self._manual_doc(doc_id)
+        if live is None:
+            receipt = log.get("archive_snapshot", self._snapshot_key(doc_id, revision))
+            saved = self.read_archive(receipt["doc_id"]) if receipt else None
+            if saved and saved["original_doc_id"] == doc_id and _revision(saved) == revision:
+                return {"status": "archived", "archive_id": saved["archive_id"]}
+            return {"status": "missing", "message": "Active memory no longer exists."}
+        if _revision(live) != revision:
+            return {"status": "changed", "message": "Preview the changed memory again."}
+        archive_id = self._save_verified_snapshot(archive, log, doc_id, live)
+        return self._remove_archived(doc_id, revision, archive_id)
+
+    def _replacement_snapshot(self, archive, log: ArchiveLog, current_id: str, revision: str) -> str:
+        receipt = log.get("archive_snapshot", self._snapshot_key(current_id, revision))
+        if receipt:
+            saved = self.read_archive(receipt["doc_id"])
+            if saved and saved["original_doc_id"] == current_id and _revision(saved) == revision:
+                return saved["archive_id"]
+            raise ArchivePending("The current memory's archive could not be verified.")
+        live = self._manual_doc(current_id)
+        if live is None or _revision(live) != revision:
+            raise ArchivePending("The current memory changed before it could be archived.")
+        return self._save_verified_snapshot(archive, log, current_id, live)
+
+    def restore_active(self, archive, log: ArchiveLog, entry: dict, current_id: str, key: str) -> dict:
+        if receipt := log.get("restore_done", key):
+            return receipt
+        title = entry["title"]
+        target = _digest(PROFILE_PREFIX if _is_profile(title) else title)
+        owner = {"operation": key, "archive_id": entry["archive_id"]}
+        claim, _ = log.remember("restore_target", target, owner)
+        if claim != owner:
+            return {"action": "pending", "archive_id": entry["archive_id"],
+                    "pending_archive_id": claim["archive_id"],
+                    "message": "Another restore of this memory is pending. Reconcile it first."}
+        try:
+            if receipt := log.get("restore_done", key):
+                return receipt
+            plan = log.get("restore_plan", key)
+            if plan is None:
+                if conflict := _restore_conflicts(self.list_docs(), title, current_id):
+                    return conflict
+                live = self._manual_doc(current_id) if current_id else None
+                if current_id and (live is None or _restore_conflicts(
+                    [{"id": current_id, "title": live["title"]}], title, current_id,
+                )):
+                    return {"error": "The current memory changed. Check it again before restoring."}
+                plan, _ = log.remember("restore_plan", key, {
+                    "archive_revision": _revision(entry), "current_revision": _revision(live) if live else None,
+                })
+            elif plan["archive_revision"] != _revision(entry):
+                return {"error": "The archive changed. Confirm the intended version again."}
+
+            # Continue a confirmed write by its marker without treating it as a new conflict.
+            elif not log.get("restore_document_attempt", key) and not log.get("restore_document", key):
+                if conflict := _restore_conflicts(self.list_docs(), title, current_id):
+                    return conflict
+                live = self._manual_doc(current_id) if current_id else None
+                if current_id and (live is None or _revision(live) != plan["current_revision"]):
+                    return {"error": "The current memory changed. Check it again before restoring."}
+
+            replaced_archive_id = None
+            if current_id:
+                replaced_archive_id = self._replacement_snapshot(archive, log, current_id, plan["current_revision"])
+            new_id, saved = self._operation_document(log, "restore_document", key, title, entry["content"], status="publish")
+            if current_id:
+                if new_id == current_id:
+                    raise ArchivePending("WeKnora returned the current memory ID. No removal was attempted.")
+                removal = self._remove_archived(current_id, plan["current_revision"], replaced_archive_id)
+                if removal["status"] != "archived":
+                    return {"action": "pending" if removal["status"] == "pending" else "needs_review",
+                            "doc_id": new_id, "archive_id": entry["archive_id"],
+                            "replaced_doc_id": current_id, "replaced_archive_id": replaced_archive_id,
+                            "message": removal["message"]}
+            result = _restored(entry, new_id, current_id, replaced_archive_id, saved["parse_status"] or "unknown")
+            receipt, _ = log.remember("restore_done", key, result)
+            return receipt
+        finally:
+            if log.get("restore_done", key) or (
+                not log.get("restore_document_attempt", key) and not log.get("restore_document", key)
+            ):
+                log.forget("restore_target", target, owner)
+
+    def archive_doc(self, doc_id: str) -> str | None:
+        archive = self._archive_backend()
+        if archive is None:
+            return None
+        doc = self._manual_doc(doc_id)
+        if doc is None:
+            return None
+        title = f"{ARCHIVE_PREFIX} {doc_id} {doc['title']}"
+        body = json.dumps({"title": doc["title"], "content": doc["content"]}, ensure_ascii=False)
+        existing = next((item["id"] for item in archive.list_docs() if item.get("title") == title), None)
+        if existing is None:
+            existing, error = archive.create_doc(title, body, status="draft")
+            if error:
+                raise RuntimeError(error)
+        saved = archive._manual_doc(existing)
+        if saved is None or saved["title"] != title or saved["content"] != body:
+            raise RuntimeError("Unable to verify the archived Markdown before replacing the active memory.")
+        return existing
+
+    def list_archive(self) -> list[dict]:
+        archive = self._archive_backend()
+        if archive is None:
+            raise RuntimeError("Set WEKNORA_ARCHIVE_KB_ID to enable memory history.")
+        entries = []
+        for doc in archive.list_docs():
+            parts = (doc.get("title") or "").split(" ", 2)
+            if len(parts) != 3 or parts[0] != ARCHIVE_PREFIX:
+                continue
+            _, old_id, title = parts
+            entries.append({"archive_id": doc["id"], "original_doc_id": old_id,
+                            "title": title, "archived_at": doc.get("created_at")})
+        return entries
+
+    def read_archive(self, archive_id: str) -> dict | None:
+        archive = self._archive_backend()
+        if archive is None:
+            raise RuntimeError("Set WEKNORA_ARCHIVE_KB_ID to enable memory history.")
+        doc = archive._manual_doc(archive_id)
+        if doc is None:
+            return None
+        parts = doc["title"].split(" ", 2)
+        if len(parts) != 3 or parts[0] != ARCHIVE_PREFIX:
+            return None
+        _, old_id, title = parts
+        body = json.loads(doc["content"])
+        if not isinstance(body, dict) or body.get("title") != title or not isinstance(body.get("content"), str):
+            raise RuntimeError("Invalid history record.")
+        return {"archive_id": archive_id, "original_doc_id": old_id, "title": title,
+                "content": body["content"], "archived_at": doc["created_at"]}
 
     def search(self, query: str, top_k: int) -> list[dict]:
         kb_id = self.cfg["WEKNORA_KB_ID"]
-        qs = urllib.parse.urlencode({"query_text": query, "match_count": max(top_k * 2, 10)})
-        st, res = api_request(self.cfg, "GET", f"/api/v1/knowledge-bases/{kb_id}/hybrid-search?{qs}")
-        items: list = []
-        if st == 200 and isinstance(res, dict):
-            data = res.get("data") or []
-            if isinstance(data, dict):
-                data = data.get("results") or data.get("chunks") or []
-            items = data
+        path = f"/api/v1/knowledge-bases/{kb_id}/hybrid-search"
+        params = {"query_text": query, "match_count": max(top_k * 2, 10)}
+        st, res = api_request(self.cfg, "POST", path, params)
+        if st in (404, 405, 501):
+            # Older WeKnora deployments may only expose the GET endpoint.
+            st, res = api_request(self.cfg, "GET", f"{path}?{urllib.parse.urlencode(params)}")
+        if st != 200 or not isinstance(res, dict) or res.get("success") is False:
+            return []
+        return self._search_results(res)
+
+    def find_similar(self, title: str, content: str) -> list[dict]:
+        kb_id = self.cfg["WEKNORA_KB_ID"]
+        # The search response score is a rank, not cosine similarity.
+        st, res = api_request(
+            self.cfg, "POST", f"/api/v1/knowledge-bases/{kb_id}/hybrid-search",
+            {
+                "query_text": f"{title}\n{content}"[:512],
+                "vector_threshold": 0.85,
+                "disable_keywords_match": True,
+                "skip_context_enrichment": True,
+                "match_count": 20,
+            },
+        )
+        if st != 200 or not isinstance(res, dict) or res.get("success") is False:
+            raise RuntimeError("WeKnora similarity check failed.")
+        return self._search_results(res)
+
+    @staticmethod
+    def _search_results(res: dict) -> list[dict]:
+        items = res.get("data") or []
+        if isinstance(items, dict):
+            items = items.get("results") or items.get("chunks") or []
         return [
             {
                 "doc_id": it.get("knowledge_id") or it.get("doc_id"),
@@ -294,6 +852,7 @@ class WeKnoraBackend:
                 "content": it.get("content", ""),
             }
             for it in items
+            if isinstance(it, dict)
         ]
 
 
@@ -325,6 +884,16 @@ class SQLiteBackend:
                 "id TEXT PRIMARY KEY, title TEXT NOT NULL, content TEXT NOT NULL, "
                 "created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"
             )
+            conn.execute("CREATE INDEX IF NOT EXISTS docs_recent ON docs(updated_at DESC, id DESC)")
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS docs_profile_recent ON docs(updated_at DESC, id DESC) "
+                "WHERE " + SQLITE_PROFILE_FILTER
+            )
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS memory_archive ("
+                "original_doc_id TEXT PRIMARY KEY, title TEXT NOT NULL, "
+                "content TEXT NOT NULL, archived_at TEXT NOT NULL)"
+            )
             self.fts = True
             try:
                 conn.execute(
@@ -347,6 +916,53 @@ class SQLiteBackend:
             for r in rows
         ]
 
+    def catalog_page(self, limit: int, cursor: int, prefix: str) -> tuple[list[dict], int, int | None]:
+        where = " WHERE substr(title, 1, length(?)) = ?" if prefix else ""
+        params = (prefix, prefix) if prefix else ()
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN")
+            total = conn.execute("SELECT count(*) FROM docs" + where, params).fetchone()[0]
+            rows = conn.execute(
+                "SELECT id, title, updated_at FROM docs" + where +
+                " ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?", (*params, limit, cursor)
+            ).fetchall()
+        finally:
+            conn.close()
+        docs = [{**dict(row), "parse_status": "completed"} for row in rows]
+        next_cursor = cursor + len(docs)
+        return docs, total, next_cursor if next_cursor < total else None
+
+    def find_core_profile(self) -> tuple[str | None, bool]:
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT id FROM docs WHERE " + SQLITE_PROFILE_FILTER +
+                " ORDER BY (" + SQLITE_CANONICAL_PROFILE + ") DESC, updated_at DESC, id DESC LIMIT 1"
+            ).fetchone()
+        finally:
+            conn.close()
+        return (row["id"] if row else None), True
+
+    def read_core_profile(self, doc_id: str) -> tuple[str, str] | None:
+        conn = self._connect()
+        try:
+            row = conn.execute("SELECT title, content FROM docs WHERE id = ?", (doc_id,)).fetchone()
+        finally:
+            conn.close()
+        return (row["content"], "markdown") if row and _is_profile(row["title"]) else None
+
+    def level_counts(self) -> dict[str, int]:
+        counts = dict.fromkeys((*MEMORY_PREFIXES, "other"), 0)
+        conn = self._connect()
+        try:
+            conn.create_function("memory_level", 1, _memory_level, deterministic=True)
+            rows = conn.execute("SELECT memory_level(title), count(*) FROM docs GROUP BY 1")
+            counts.update(rows)
+        finally:
+            conn.close()
+        return counts
+
     def read_doc(self, doc_id: str) -> str:
         conn = self._connect()
         try:
@@ -355,19 +971,22 @@ class SQLiteBackend:
             conn.close()
         return row["content"] if row else ""
 
+    def _insert_doc(self, conn: sqlite3.Connection, doc_id: str, title: str, body: str) -> None:
+        now = datetime.datetime.now().isoformat(timespec="seconds")
+        cur = conn.execute(
+            "INSERT INTO docs (id, title, content, created_at, updated_at) VALUES (?,?,?,?,?)",
+            (doc_id, title, body, now, now),
+        )
+        if self.fts:
+            conn.execute(
+                "INSERT INTO docs_fts (rowid, title, content) VALUES (?,?,?)", (cur.lastrowid, title, body)
+            )
+
     def create_doc(self, title: str, body: str):
         new_id = uuid.uuid4().hex
-        now = datetime.datetime.now().isoformat(timespec="seconds")
         conn = self._connect()
         try:
-            cur = conn.execute(
-                "INSERT INTO docs (id, title, content, created_at, updated_at) VALUES (?,?,?,?,?)",
-                (new_id, title, body, now, now),
-            )
-            if self.fts:
-                conn.execute(
-                    "INSERT INTO docs_fts (rowid, title, content) VALUES (?,?,?)", (cur.lastrowid, title, body)
-                )
+            self._insert_doc(conn, new_id, title, body)
             conn.commit()
         except sqlite3.Error as e:
             conn.rollback()
@@ -376,20 +995,113 @@ class SQLiteBackend:
             conn.close()
         return new_id, None
 
+    def _remove_doc(self, conn: sqlite3.Connection, rowid: int, doc_id: str) -> None:
+        if self.fts:
+            conn.execute("DELETE FROM docs_fts WHERE rowid = ?", (rowid,))
+        conn.execute("DELETE FROM docs WHERE id = ?", (doc_id,))
+
     def delete_doc(self, doc_id: str) -> int:
         conn = self._connect()
         try:
             row = conn.execute("SELECT rowid FROM docs WHERE id = ?", (doc_id,)).fetchone()
             if not row:
                 return 404
-            if self.fts:
-                conn.execute("DELETE FROM docs_fts WHERE rowid = ?", (row[0],))
-            conn.execute("DELETE FROM docs WHERE id = ?", (doc_id,))
+            self._remove_doc(conn, row[0], doc_id)
             conn.commit()
             return 200
         except sqlite3.Error:
             conn.rollback()
             return 500
+        finally:
+            conn.close()
+
+    def archive_doc(self, doc_id: str) -> str | None:
+        conn = self._connect()
+        try:
+            with conn:
+                conn.execute(
+                    "INSERT OR IGNORE INTO memory_archive (original_doc_id, title, content, archived_at) "
+                    "SELECT id, title, content, ? FROM docs WHERE id = ?",
+                    (datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), doc_id),
+                )
+                row = conn.execute("SELECT 1 FROM memory_archive WHERE original_doc_id = ?", (doc_id,)).fetchone()
+                return doc_id if row else None
+        finally:
+            conn.close()
+
+    def archive_destination(self):
+        return self
+
+    def read_active(self, doc_id: str) -> dict | None:
+        with closing(self._connect()) as conn:
+            row = conn.execute("SELECT title, content FROM docs WHERE id=?", (doc_id,)).fetchone()
+            return dict(row) if row else None
+
+    def _archive_row(self, conn: sqlite3.Connection, doc_id: str, row: sqlite3.Row) -> None:
+        conn.execute(
+            "INSERT OR IGNORE INTO memory_archive VALUES (?,?,?,?)",
+            (doc_id, row["title"], row["content"], datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")),
+        )
+        archived = conn.execute("SELECT title,content FROM memory_archive WHERE original_doc_id=?", (doc_id,)).fetchone()
+        if not archived or archived["title"] != row["title"] or archived["content"] != row["content"]:
+            raise RuntimeError("The archived original does not match the active memory.")
+
+    def archive_active(self, _archive, _log: ArchiveLog, doc_id: str, revision: str) -> dict:
+        with closing(self._connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT rowid,title,content FROM docs WHERE id=?", (doc_id,)).fetchone()
+            if not row:
+                saved = conn.execute(
+                    "SELECT title,content FROM memory_archive WHERE original_doc_id=?", (doc_id,),
+                ).fetchone()
+                if saved and _revision(saved) == revision:
+                    return {"status": "archived", "archive_id": doc_id}
+                return {"status": "missing", "message": "Active memory no longer exists."}
+            if _revision(row) != revision:
+                return {"status": "changed", "message": "Preview the changed memory again."}
+            self._archive_row(conn, doc_id, row)
+            self._remove_doc(conn, row["rowid"], doc_id)
+            return {"status": "archived", "archive_id": doc_id}
+
+    def restore_active(self, _archive, log: ArchiveLog, entry: dict, current_id: str, key: str) -> dict:
+        title, content = entry["title"], entry["content"]
+        with closing(self._connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if receipt := log.get("restore_done", key, conn=conn):
+                return receipt
+            where = "title=? OR (" + SQLITE_PROFILE_FILTER + ")" if _is_profile(title) else "title=?"
+            rows = conn.execute("SELECT id,title FROM docs WHERE " + where, (title,))
+            if conflict := _restore_conflicts([dict(row) for row in rows], title, current_id):
+                return conflict
+            if current_id:
+                row = conn.execute("SELECT rowid,title,content FROM docs WHERE id=?", (current_id,)).fetchone()
+                self._archive_row(conn, current_id, row)
+            new_id = uuid.uuid4().hex
+            self._insert_doc(conn, new_id, title, content)
+            if current_id:
+                self._remove_doc(conn, row["rowid"], current_id)
+            result = _restored(entry, new_id, current_id, current_id or None, "completed")
+            log.remember("restore_done", key, result, conn=conn)
+            return result
+
+    def list_archive(self) -> list[dict]:
+        conn = self._connect()
+        try:
+            return [dict(row) for row in conn.execute(
+                "SELECT original_doc_id AS archive_id, original_doc_id, title, archived_at "
+                "FROM memory_archive ORDER BY archived_at DESC, original_doc_id"
+            )]
+        finally:
+            conn.close()
+
+    def read_archive(self, archive_id: str) -> dict | None:
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT original_doc_id AS archive_id, original_doc_id, title, content, archived_at "
+                "FROM memory_archive WHERE original_doc_id = ?", (archive_id,),
+            ).fetchone()
+            return dict(row) if row else None
         finally:
             conn.close()
 
@@ -429,6 +1141,16 @@ class SQLiteBackend:
             {"doc_id": r["id"], "title": r["title"], "score": r["score"], "content": r["content"]} for r in rows
         ]
 
+    def find_similar(self, _title: str, content: str) -> list[dict]:
+        # The stored body includes a generated heading and metadata block.
+        matches = []
+        for hit in self.search(content[:512], 20):
+            parts = hit["content"].split("\n\n", 2)
+            body = parts[2] if len(parts) == 3 and parts[1].startswith("> Type:") else hit["content"]
+            if " ".join(body.split()) == " ".join(content.split()):
+                matches.append(hit)
+        return matches
+
 
 def get_backend(cfg: dict):
     name = (cfg.get("MEMORY_BACKEND") or "weknora").strip().lower()
@@ -451,31 +1173,64 @@ def format_title(mtype: str, raw_title: str, lang: str = "zh") -> str:
     return f"{prefix} {t}"
 
 
-def tool_get_core_profile(_args: dict) -> dict:
-    cfg = load_config()
-    be = get_backend(cfg)
-    docs = be.list_docs()
-    core_doc = None
-    catalog = []
-    for d in docs:
-        title = d.get("title") or ""
-        catalog.append(
-            {
-                "doc_id": d.get("id"),
-                "title": title,
-                "parse_status": d.get("parse_status"),
-                "updated_at": d.get("updated_at"),
-            }
-        )
-        if title.startswith("[L0-Profile]") or "个人核心画像" in title:
-            core_doc = d
-    core_text = be.read_doc(core_doc["id"]) if core_doc else ""
-    return {
-        "core_profile_doc_id": core_doc["id"] if core_doc else None,
-        "core_profile": core_text,
-        "total_memories": len(catalog),
-        "memory_catalog": catalog,
+def _catalog_entry(doc: dict, *, preview: bool = False) -> dict:
+    title = doc.get("title") or ""
+    entry = {
+        "doc_id": doc.get("id"), "title": title,
+        "parse_status": doc.get("parse_status"), "updated_at": doc.get("updated_at"),
     }
+    if preview and len(title) > CATALOG_TITLE_CHAR_LIMIT:
+        entry.update(title=title[:CATALOG_TITLE_CHAR_LIMIT], title_truncated=True)
+    return entry
+
+
+def _profile_page(doc_id: str, content: str, source: str, offset: int, revision: str | None = None) -> dict:
+    actual_revision = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    if revision is not None and revision != actual_revision:
+        return {"error": "The core profile changed. Call memory_get_core_profile again."}
+    if offset > len(content):
+        return {"error": "offset exceeds the core profile length."}
+    end = offset + PROFILE_CHAR_LIMIT
+    more = end < len(content)
+    return {
+        "core_profile_doc_id": doc_id, "core_profile": content[offset:end],
+        "profile_offset": offset, "profile_next_offset": end if more else None,
+        "profile_has_more": more, "profile_revision": actual_revision, "profile_source": source,
+    }
+
+
+def tool_get_core_profile(_args: dict) -> dict:
+    backend = get_backend(load_config())
+    docs, total, next_cursor = backend.catalog_page(CATALOG_LIMIT, 0, "")
+    doc_id, lookup_complete = backend.find_core_profile()
+    profile = backend.read_core_profile(doc_id) if doc_id else None
+    result = {
+        "core_profile_doc_id": None, "core_profile": "",
+        "profile_next_offset": None, "profile_has_more": False,
+        "profile_lookup_complete": lookup_complete and (doc_id is None or profile is not None),
+        "total_memories": total,
+        "memory_catalog": [_catalog_entry(doc, preview=True) for doc in docs],
+        "catalog_has_more": next_cursor is not None, "catalog_next_cursor": next_cursor,
+    }
+    if profile is not None:
+        result.update(_profile_page(doc_id, *profile, 0))
+    return result
+
+
+def tool_read_core_profile(args: dict) -> dict:
+    doc_id = args.get("doc_id")
+    offset = args.get("offset", 0)
+    revision = args.get("revision")
+    if not isinstance(doc_id, str) or not doc_id.strip():
+        return {"error": "doc_id is required."}
+    if type(offset) is not int or not 0 <= offset <= MAX_CURSOR:
+        return {"error": "offset must be a nonnegative integer."}
+    if revision is not None and not isinstance(revision, str):
+        return {"error": "revision must be a string."}
+    profile = get_backend(load_config()).read_core_profile(doc_id)
+    if profile is None:
+        return {"error": "Core profile not found. Call memory_get_core_profile again."}
+    return _profile_page(doc_id, *profile, offset, revision)
 
 
 def tool_search(args: dict) -> dict:
@@ -507,6 +1262,12 @@ def tool_search(args: dict) -> dict:
     return {"query": query, "type_filter": type_filter or "all", "results": cleaned}
 
 
+def _write_replacement(be, title: str, body: str, old_doc_id: str | None):
+    archive_id = be.archive_doc(old_doc_id) if old_doc_id else None
+    new_id, error = be.create_doc(title, body)
+    return new_id, archive_id, error
+
+
 def tool_upsert(args: dict) -> dict:
     mtype = str(args.get("type", "playbook")).strip().lower()
     raw_title = str(args.get("title", "")).strip()
@@ -517,26 +1278,12 @@ def tool_upsert(args: dict) -> dict:
 
     if not raw_title or not content:
         return {"error": "title and content are required"}
-    if has_secret(raw_title + "\n" + content):
-        return {
-            "error": "Refused: potential secret/credential detected. Redact sensitive values before archiving."
-        }
-
     cfg = load_config()
-    be = get_backend(cfg)
     lang = _normalize_lang(cfg.get("MEMORY_MCP_LANG"))
 
     full_title = format_title(mtype, raw_title, lang=lang)
     today = datetime.date.today().isoformat()
     tags_str = "[" + ", ".join(str(t).strip() for t in tags) + "]" if isinstance(tags, list) else str(tags)
-
-    existing_docs = be.list_docs()
-    replaced_id = None
-    for d in existing_docs:
-        dtitle = d.get("title") or ""
-        if dtitle == full_title or (mtype == "profile" and dtitle.startswith("[L0-Profile]")):
-            replaced_id = d.get("id")
-            break
 
     body = f"""# {full_title}
 
@@ -545,7 +1292,39 @@ def tool_upsert(args: dict) -> dict:
 
 {content}
 """
-    new_id, err = be.create_doc(full_title, body)
+    if has_secret(raw_title + "\n" + body):
+        return {"error": "Refused: potential secret/credential detected. Redact sensitive values before archiving."}
+
+    be = get_backend(cfg)
+    existing_docs = be.list_docs()
+    replaced_id = None
+    same_type = {}
+    prefix = full_title.split(" ", 1)[0] + " "
+    for d in existing_docs:
+        dtitle = d.get("title") or ""
+        if dtitle == full_title or (mtype == "profile" and dtitle.startswith("[L0-Profile]")):
+            replaced_id = d.get("id")
+            break
+        if dtitle.startswith(prefix):
+            same_type[d.get("id")] = dtitle
+
+    warning = None
+    if not replaced_id and same_type and args.get("allow_similar") is not True:
+        try:
+            hits = be.find_similar(raw_title, content)
+        except (RuntimeError, OSError, ValueError):
+            warning = "Similarity check unavailable. Memory saved using title-based deduplication only."
+        else:
+            candidate_ids = dict.fromkeys(hit["doc_id"] for hit in hits if hit.get("doc_id") in same_type)
+            if candidate_ids:
+                return {
+                    "action": "needs_review",
+                    "title": full_title,
+                    "candidates": [{"doc_id": doc_id, "title": same_type[doc_id]} for doc_id in candidate_ids],
+                    "message": "No memory was written. Review candidates before merging or retry with allow_similar=true to keep both.",
+                }
+
+    new_id, archive_id, err = _write_replacement(be, full_title, body, replaced_id)
     if err:
         return {"error": err}
 
@@ -555,6 +1334,10 @@ def tool_upsert(args: dict) -> dict:
         "replaced_doc_id": replaced_id,
         "title": full_title,
     }
+    if warning:
+        out["warning"] = warning
+    if archive_id:
+        out["archive_id"] = archive_id
     # Write-then-delete: old doc is removed only after the new one is safely stored.
     if replaced_id and replaced_id != new_id:
         del_st = be.delete_doc(replaced_id)
@@ -575,11 +1358,7 @@ def tool_supersede(args: dict) -> dict:
 
     if not old_doc_id or not raw_title or not content:
         return {"error": "old_doc_id, title, and content are required"}
-    if has_secret(raw_title + "\n" + content):
-        return {"error": "Refused: potential secret/credential detected."}
-
     cfg = load_config()
-    be = get_backend(cfg)
     lang = _normalize_lang(cfg.get("MEMORY_MCP_LANG"))
     if not reason:
         reason = DEFAULT_SUPERSEDE_REASONS.get(lang, DEFAULT_SUPERSEDE_REASONS["zh"])
@@ -595,46 +1374,194 @@ def tool_supersede(args: dict) -> dict:
 
 {content}
 """
-    new_id, err = be.create_doc(full_title, body)
+    if has_secret(raw_title + "\n" + body):
+        return {"error": "Refused: potential secret/credential detected."}
+
+    be = get_backend(cfg)
+    new_id, archive_id, err = _write_replacement(be, full_title, body, old_doc_id)
     if err:
         return {"error": f"{err}; old doc kept"}
+    if new_id == old_doc_id:
+        return {"error": "Backend returned the old ID as the replacement. No deletion was attempted."}
 
     # Write-then-delete: remove old doc only after the new one is stored.
     del_st = be.delete_doc(old_doc_id)
-    return {
+    out = {
         "action": "superseded",
         "deleted_old_doc_id": old_doc_id,
         "delete_status": del_st,
         "new_doc_id": new_id,
         "title": full_title,
     }
+    if archive_id:
+        out["archive_id"] = archive_id
+    return out
+
+
+def tool_archive_preview(args: dict) -> dict:
+    doc_ids = args.get("doc_ids")
+    if (not isinstance(doc_ids, list) or not 1 <= len(doc_ids) <= ARCHIVE_BATCH_LIMIT
+            or any(not isinstance(doc_id, str) or not doc_id or doc_id != doc_id.strip() for doc_id in doc_ids)):
+        return {"error": f"Provide 1 to {ARCHIVE_BATCH_LIMIT} active memory IDs in doc_ids."}
+    if len(set(doc_ids)) != len(doc_ids):
+        return {"error": "Each active memory ID must appear only once."}
+    backend = get_backend(load_config())
+    try:
+        backend.archive_destination()
+    except ArchiveUnavailable as error:
+        return {"error": str(error)}
+    log = archive_log(backend)
+    items = []
+    for number, doc_id in enumerate(doc_ids, 1):
+        item = {"number": number, "doc_id": doc_id}
+        try:
+            live = backend.read_active(doc_id)
+            if live is None:
+                item.update(status="missing", message="Active memory not found.")
+            else:
+                item.update(status="ready", title=live["title"], revision=_revision(live))
+        except (RuntimeError, OSError, ValueError, sqlite3.Error) as error:
+            item.update(status="unavailable", message=str(error))
+        items.append(item)
+    preview_id = uuid.uuid4().hex
+    log.remember("archive_preview", preview_id, {"items": items})
+    return {"action": "confirm_archive", "preview_id": preview_id, "items": items,
+            "message": "Show the exact ready items to the user. Commit only after the user confirms that selection."}
+
+
+def tool_archive_commit(args: dict) -> dict:
+    preview_id = args.get("preview_id")
+    if args.get("confirm") is not True or not isinstance(preview_id, str) or not re.fullmatch(r"[0-9a-f]{32}", preview_id):
+        return {"error": "A preview_id and explicit confirm=true are required."}
+    backend = get_backend(load_config())
+    log = archive_log(backend)
+    preview = log.get("archive_preview", preview_id)
+    if preview is None:
+        return {"error": "Archive preview not found for this backend. Preview the selection again."}
+    results = []
+    archive = None
+    blocked = None
+    for item in preview["items"]:
+        result = {field: item[field] for field in ("number", "doc_id", "title", "message") if field in item}
+        key = _digest(preview_id, item["doc_id"])
+        if item["status"] != "ready":
+            result["status"] = item["status"]
+        elif receipt := log.get("archive_item", key):
+            result.update(receipt)
+        elif blocked:
+            result.update(status="blocked", message=blocked)
+        else:
+            try:
+                if archive is None:
+                    archive = backend.archive_destination()
+                outcome = backend.archive_active(archive, log, item["doc_id"], item["revision"])
+                if outcome["status"] in ("archived", "changed", "missing"):
+                    outcome, _ = log.remember("archive_item", key, outcome)
+                result.update(outcome)
+            except ArchiveUnavailable as error:
+                blocked = str(error)
+                result.update(status="blocked", message=blocked)
+            except ArchivePending as error:
+                result.update(status="pending", message=str(error))
+            except (RuntimeError, OSError, ValueError, sqlite3.Error) as error:
+                result.update(status="failed", message=str(error))
+            if result["status"] in ("pending", "failed") and backend.name == "weknora":
+                try:
+                    backend.archive_destination()
+                except ArchiveUnavailable as error:
+                    blocked = str(error)
+        results.append(result)
+    return {"action": "archive_batch", "preview_id": preview_id, "results": results,
+            "archive_unavailable": blocked is not None}
+
+
+def tool_archive_list(args: dict) -> dict:
+    be = get_backend(load_config())
+    archive_id = str(args.get("archive_id") or "").strip()
+    if archive_id:
+        entry = be.read_archive(archive_id)
+        return {"memory": entry} if entry else {"error": "Archived memory not found."}
+    entries = be.list_archive()
+    return {"total": len(entries), "memories": entries}
+
+
+def tool_restore(args: dict) -> dict:
+    archive_id = str(args.get("archive_id") or "").strip()
+    current_id = str(args.get("current_doc_id") or "").strip()
+    request_id = args.get("request_id", "")
+    if not archive_id:
+        return {"error": "archive_id is required"}
+    if not isinstance(request_id, str) or len(request_id) > 128:
+        return {"error": "request_id must be a string of at most 128 characters."}
+    be = get_backend(load_config())
+    try:
+        archive = be.archive_destination()
+        log = archive_log(be)
+        key = _digest(archive_id, current_id, request_id)
+        if receipt := log.get("restore_done", key):
+            return receipt
+        entry = be.read_archive(archive_id)
+        if not entry:
+            return {"error": "Archived memory not found."}
+        if has_secret(entry["title"] + "\n" + entry["content"]):
+            return {"error": "Refused: archived memory contains a potential credential."}
+        return be.restore_active(archive, log, entry, current_id, key)
+    except ArchivePending as error:
+        return {"action": "pending", "archive_id": archive_id, "message": str(error)}
+    except (ArchiveUnavailable, ArchiveWriteRejected) as error:
+        return {"error": str(error)}
 
 
 def tool_list(args: dict) -> dict:
-    cfg = load_config()
     prefix = str(args.get("prefix", "")).strip()
-    docs = get_backend(cfg).list_docs()
-    result = []
-    for d in docs:
-        title = d.get("title") or ""
-        if prefix and not title.startswith(prefix):
-            continue
-        result.append(
-            {
-                "doc_id": d.get("id"),
-                "title": title,
-                "parse_status": d.get("parse_status"),
-                "updated_at": d.get("updated_at"),
-            }
-        )
+    if "limit" in args or "cursor" in args:
+        limit = args.get("limit", CATALOG_LIMIT)
+        cursor = args.get("cursor", 0)
+        if type(limit) is not int or not 1 <= limit <= MAX_PAGE_SIZE:
+            return {"error": f"limit must be an integer between 1 and {MAX_PAGE_SIZE}."}
+        if type(cursor) is not int or not 0 <= cursor <= MAX_CURSOR:
+            return {"error": "cursor must be a nonnegative integer."}
+        docs, total, next_cursor = get_backend(load_config()).catalog_page(limit, cursor, prefix)
+        return {
+            "total": total, "memories": [_catalog_entry(doc) for doc in docs],
+            "has_more": next_cursor is not None, "next_cursor": next_cursor,
+        }
+    docs = get_backend(load_config()).list_docs()
+    result = [_catalog_entry(doc) for doc in docs if (doc.get("title") or "").startswith(prefix)]
     return {"total": len(result), "memories": result}
+
+
+def tool_stats(_args: dict) -> dict:
+    counts = get_backend(load_config()).level_counts()
+    return {"total_memories": sum(counts.values()), "counts_by_level": counts}
 
 
 TOOLS = [
     {
         "name": "memory_get_core_profile",
-        "description": "Load the user's [L0-Profile] Core Profile and catalog of all active long-term memories directly from WeKnora.",
+        "description": (
+            "Load the first 1,500 characters of the active core profile, the active memory count, "
+            "and up to 30 recently updated catalog entries. If profile_has_more is true, call "
+            "memory_read_core_profile with core_profile_doc_id, profile_next_offset, and profile_revision "
+            "when the task depends on rules outside the preview. Use memory_list with limit=30 and "
+            "catalog_next_cursor to continue the catalog."
+        ),
+        "annotations": {"readOnlyHint": True},
         "inputSchema": {"type": "object", "properties": {}, "required": []},
+    },
+    {
+        "name": "memory_read_core_profile",
+        "description": "Read the next 1,500 characters of the active core profile. Follow profile_next_offset to finish reading it.",
+        "annotations": {"readOnlyHint": True},
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "doc_id": {"type": "string", "description": "core_profile_doc_id from memory_get_core_profile."},
+                "offset": {"type": "integer", "minimum": 0, "maximum": MAX_CURSOR, "default": 0},
+                "revision": {"type": "string", "description": "Pass profile_revision to detect a changed profile."},
+            },
+            "required": ["doc_id"],
+        },
     },
     {
         "name": "memory_search",
@@ -655,7 +1582,7 @@ TOOLS = [
     },
     {
         "name": "memory_upsert",
-        "description": "Create or update a durable long-term memory directly in WeKnora (with automatic secret sanitization and title-based deduplication).",
+        "description": "Create or update a long-term memory. Rejects detected credentials. Returns needs_review and candidate IDs without writing when a different-title memory may be a duplicate.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -668,13 +1595,14 @@ TOOLS = [
                 "scope": {"type": "string", "default": "global"},
                 "tags": {"type": "array", "items": {"type": "string"}},
                 "source_agent": {"type": "string", "default": "unknown"},
+                "allow_similar": {"type": "boolean", "default": False, "description": "Keep a separate entry after reviewing similar memories."},
             },
             "required": ["type", "title", "content"],
         },
     },
     {
         "name": "memory_supersede",
-        "description": "Delete an outdated preference or decision by doc_id from WeKnora and store the new active replacement.",
+        "description": "Store a new active memory, then delete the outdated memory by doc_id after the new ID is confirmed.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -695,23 +1623,95 @@ TOOLS = [
     },
     {
         "name": "memory_list",
-        "description": "List all stored long-term memories in WeKnora (optionally filtered by prefix such as [L1-Pref], [L2-ADR], [L3-Project], [L4-SOP]).",
+        "description": (
+            "Browse active memory metadata. For bounded results pass limit (for example 30), "
+            "and follow next_cursor with the same prefix until has_more is false. "
+            "Omitting both limit and cursor returns the complete legacy list."
+        ),
+        "annotations": {"readOnlyHint": True},
         "inputSchema": {
             "type": "object",
             "properties": {
-                "prefix": {"type": "string", "description": "Optional title prefix filter"},
+                "prefix": {"type": "string", "description": "Exact title prefix, for example [L3-Project]."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": MAX_PAGE_SIZE},
+                "cursor": {"type": "integer", "minimum": 0, "maximum": MAX_CURSOR, "description": "next_cursor from the previous page."},
             },
             "required": [],
+        },
+    },
+    {
+        "name": "memory_stats",
+        "description": "Count active memories by level on demand. Use for inventory, not at session startup.",
+        "annotations": {"readOnlyHint": True},
+        "inputSchema": {"type": "object", "properties": {}, "required": []},
+    },
+    {
+        "name": "memory_archive_preview",
+        "description": (
+            "Preview active memories selected by the user. Use memory_list or memory_search to find their IDs, "
+            "show the numbered ready items, and wait for the user to confirm the exact list before committing."
+        ),
+        "annotations": {"readOnlyHint": True},
+        "inputSchema": {
+            "type": "object",
+            "properties": {"doc_ids": {
+                "type": "array", "minItems": 1, "maxItems": ARCHIVE_BATCH_LIMIT, "uniqueItems": True,
+                "items": {"type": "string"},
+            }},
+            "required": ["doc_ids"],
+        },
+    },
+    {
+        "name": "memory_archive_commit",
+        "description": (
+            "Archive the exact previewed selection after user confirmation. Changed memories are skipped. "
+            "Reuse the same preview_id on retry to reconcile pending results without repeating completed writes."
+        ),
+        "annotations": {"destructiveHint": True, "idempotentHint": True},
+        "inputSchema": {
+            "type": "object",
+            "properties": {"preview_id": {"type": "string"}, "confirm": {"type": "boolean"}},
+            "required": ["preview_id", "confirm"],
+        },
+    },
+    {
+        "name": "memory_archive_list",
+        "description": "List archived versions, or read the full Markdown for one archive ID.",
+        "annotations": {"readOnlyHint": True},
+        "inputSchema": {
+            "type": "object", "properties": {"archive_id": {"type": "string"}},
+        },
+    },
+    {
+        "name": "memory_restore",
+        "description": (
+            "Restore an archived version. Pass current_doc_id only after confirming the matching active version to replace. "
+            "Retry with the same arguments. Pass a fresh request_id only for a new, explicitly requested restore."
+        ),
+        "annotations": {"destructiveHint": True, "idempotentHint": True},
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "archive_id": {"type": "string"}, "current_doc_id": {"type": "string"},
+                "request_id": {"type": "string", "maxLength": 128},
+            },
+            "required": ["archive_id"],
         },
     },
 ]
 
 TOOL_HANDLERS = {
     "memory_get_core_profile": tool_get_core_profile,
+    "memory_read_core_profile": tool_read_core_profile,
     "memory_search": tool_search,
     "memory_upsert": tool_upsert,
     "memory_supersede": tool_supersede,
     "memory_list": tool_list,
+    "memory_stats": tool_stats,
+    "memory_archive_preview": tool_archive_preview,
+    "memory_archive_commit": tool_archive_commit,
+    "memory_archive_list": tool_archive_list,
+    "memory_restore": tool_restore,
 }
 
 
@@ -896,6 +1896,12 @@ def run_check() -> int:
         print("       Copy .env.example to .env and fill in your WeKnora credentials.", file=sys.stderr)
         return 1
     print(f"[OK] Config loaded (WEKNORA_BASE_URL={cfg['WEKNORA_BASE_URL']}, KB={cfg['WEKNORA_KB_ID']})")
+    try:
+        address = ipaddress.ip_address(urllib.parse.urlsplit(cfg["WEKNORA_BASE_URL"]).hostname)
+    except ValueError:
+        address = None
+    if address is not None and address.is_global:
+        print("[WARN] WeKnora is configured through a public IP. Prefer an HTTPS hostname or a private connection.")
     try:
         st, res = api_request(
             cfg,

@@ -188,6 +188,10 @@ personal-memory-mcp --check
 | `memory_upsert` | 拦截敏感凭据并标准化标题，同名更新先写后删。新标题命中相似记忆时返回 `needs_review` 和候选 ID |
 | `memory_supersede` | 写入带演进说明的新版，确认新 ID 后按 `doc_id` 删除过时记忆 |
 | `memory_list` | 列出知识库中全部活跃记忆（支持前缀筛选） |
+| `memory_archive_list` | 列出历史版本，传入 `archive_id` 可读取原始 Markdown |
+| `memory_restore` | 恢复历史版本。若存在当前版本，确认后传入 `current_doc_id` 替换，并归档当前版本 |
+
+SQLite 自动保存被替换的历史版本。WeKnora 使用独立知识库，各端将 `WEKNORA_ARCHIVE_KB_ID` 指向同一个归档库即可。历史记录以草稿保存，并排除在活跃记忆检索之外。归档校验失败时，当前记忆会保留。
 
 ---
 

@@ -103,6 +103,8 @@ class TestRPCAndTools(unittest.TestCase):
                 "memory_upsert",
                 "memory_supersede",
                 "memory_list",
+                "memory_archive_list",
+                "memory_restore",
             ],
         )
 
@@ -182,6 +184,39 @@ class TestRPCAndTools(unittest.TestCase):
                 res = server.tool_supersede({"old_doc_id": "old-1", "title": "Keep it", "content": "New"})
                 self.assertIn("error", res)
                 self.assertEqual([c.args[1] for c in mock_api.call_args_list], ["POST"])
+
+    @mock.patch("server.api_request")
+    @mock.patch("server.load_config", return_value={"WEKNORA_KB_ID": "active", "WEKNORA_ARCHIVE_KB_ID": "history"})
+    def test_supersede_verifies_full_draft_archive_before_removing_old_doc(self, _mock_cfg, mock_api):
+        title = "[L1-Pref] Writing"
+        body = "  Original **Markdown**\n\n## Detail\n\n你好 👋\n"
+        archive_title = f"{server.ARCHIVE_PREFIX} old-1 {title}"
+        archive_body = json.dumps({"title": title, "content": body}, ensure_ascii=False)
+        mock_api.side_effect = [
+            (200, {"data": {"id": "old-1", "title": title, "knowledge_base_id": "active", "metadata": {"content": body}}}),
+            (200, {"data": [], "total": 0}),
+            (200, {"data": {"id": "snapshot"}}),
+            (200, {"data": {"id": "snapshot", "title": archive_title, "knowledge_base_id": "history", "metadata": {"content": archive_body}}}),
+            (200, {"data": {"id": "new-1"}}),
+            (200, {}),
+        ]
+        res = server.tool_supersede({"old_doc_id": "old-1", "title": "Writing", "content": "New"})
+        self.assertEqual(res["archive_id"], "snapshot")
+        self.assertEqual([c.args[1] for c in mock_api.call_args_list], ["GET", "GET", "POST", "GET", "POST", "DELETE"])
+        self.assertEqual(mock_api.call_args_list[2].args[3], {"title": archive_title, "content": archive_body, "status": "draft"})
+
+    @mock.patch("server.api_request")
+    @mock.patch("server.load_config", return_value={"WEKNORA_KB_ID": "active", "WEKNORA_ARCHIVE_KB_ID": "history"})
+    def test_archive_verification_failure_preserves_active_record(self, _mock_cfg, mock_api):
+        mock_api.side_effect = [
+            (200, {"data": {"id": "old", "title": "Original", "knowledge_base_id": "active", "metadata": {"content": "Full source"}}}),
+            (200, {"data": [], "total": 0}),
+            (200, {"data": {"id": "snapshot"}}),
+            (404, {}),
+        ]
+        with self.assertRaisesRegex(RuntimeError, "Unable to verify the archived Markdown"):
+            server.tool_supersede({"old_doc_id": "old", "title": "Next", "content": "New"})
+        self.assertEqual([c.args[1] for c in mock_api.call_args_list], ["GET", "GET", "POST", "GET"])
 
     @mock.patch("server.api_request")
     @mock.patch("server.load_config", return_value={"WEKNORA_KB_ID": "kb-1"})
@@ -315,6 +350,30 @@ class TestSQLiteTools(unittest.TestCase):
         prof = server.tool_get_core_profile({})
         self.assertIn("developer", prof["core_profile"])
         self.assertEqual(prof["total_memories"], 2)
+
+    def test_archive_and_restore_keep_both_versions_without_indexing_history(self):
+        args = {"type": "preference", "title": "Review notes", "content": "Use short meeting notes."}
+        original = server.tool_upsert(args)
+        updated = server.tool_upsert({**args, "content": "Use detailed meeting notes."})
+        archive_id = updated["archive_id"]
+        listing = server.tool_archive_list({})
+        self.assertEqual(listing["total"], 1)
+        self.assertEqual(listing["memories"][0]["original_doc_id"], original["doc_id"])
+        archived = server.tool_archive_list({"archive_id": archive_id})["memory"]
+        self.assertIn(args["content"], archived["content"])
+        self.assertEqual(server.tool_search({"query": "short"})["results"], [])
+
+        review = server.tool_restore({"archive_id": archive_id})
+        self.assertEqual(review["action"], "needs_review")
+        self.assertEqual(review["candidates"][0]["doc_id"], updated["doc_id"])
+        restored = server.tool_restore({"archive_id": archive_id, "current_doc_id": updated["doc_id"]})
+        self.assertEqual(restored["action"], "restored")
+        self.assertEqual(restored["delete_status"], 200)
+        self.assertEqual(server.tool_list({})["total"], 1)
+        self.assertEqual(server.tool_archive_list({})["total"], 2)
+        results = server.tool_search({"query": "short"})["results"]
+        self.assertEqual(results[0]["doc_id"], restored["doc_id"])
+        self.assertEqual(results[0]["content"], archived["content"])
 
     def test_supersede_missing_old_doc_still_keeps_new(self):
         res = server.tool_supersede({"old_doc_id": "nope", "type": "decision", "title": "Z", "content": "c"})

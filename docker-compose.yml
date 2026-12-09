@@ -44,6 +44,7 @@ services:
       - "443:443"
     environment:
       MCP_DOMAIN: "${MCP_DOMAIN:-localhost}"
+      MEMORY_MCP_PORT: "${MEMORY_MCP_PORT:-3789}"
     volumes:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data

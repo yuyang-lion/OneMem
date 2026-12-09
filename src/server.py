@@ -34,6 +34,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 VERSION = "2.0.0-weknora"
+ARCHIVE_PREFIX = "[OneMem-Archive]"
 
 DEFAULT_ENV_PATHS = [
     Path.cwd() / ".env",
@@ -78,6 +79,7 @@ ENV_KEYS = (
     "WEKNORA_BASE_URL",
     "WEKNORA_API_KEY",
     "WEKNORA_KB_ID",
+    "WEKNORA_ARCHIVE_KB_ID",
     "WEKNORA_VERIFY_SSL",
     "MEMORY_BACKEND",
     "MEMORY_DB_PATH",
@@ -284,13 +286,13 @@ class WeKnoraBackend:
     def read_doc(self, doc_id: str) -> str:
         return read_doc_content(self.cfg, doc_id)
 
-    def create_doc(self, title: str, body: str):
+    def create_doc(self, title: str, body: str, *, status: str = "publish"):
         kb_id = self.cfg.get("WEKNORA_KB_ID", "")
         st, res = api_request(
             self.cfg,
             "POST",
             f"/api/v1/knowledge-bases/{kb_id}/knowledge/manual",
-            {"title": title, "content": body, "status": "publish"},
+            {"title": title, "content": body, "status": status},
         )
         if not (200 <= st < 300) or not isinstance(res, dict) or res.get("success") is False:
             return None, f"WeKnora upload failed (HTTP {st})."
@@ -301,8 +303,79 @@ class WeKnoraBackend:
         return doc_id, None
 
     def delete_doc(self, doc_id: str) -> int:
-        st, _ = api_request(self.cfg, "DELETE", f"/api/v1/knowledge/{doc_id}")
+        st, _ = api_request(self.cfg, "DELETE", f"/api/v1/knowledge/{urllib.parse.quote(doc_id, safe='')}")
         return st
+
+    def _archive_backend(self):
+        kb_id = (self.cfg.get("WEKNORA_ARCHIVE_KB_ID") or "").strip()
+        if not kb_id:
+            return None
+        if kb_id == self.cfg["WEKNORA_KB_ID"]:
+            raise RuntimeError("The WeKnora archive must be a separate knowledge base.")
+        return WeKnoraBackend({**self.cfg, "WEKNORA_KB_ID": kb_id})
+
+    def _manual_doc(self, doc_id: str) -> dict | None:
+        st, res = api_request(self.cfg, "GET", f"/api/v1/knowledge/{urllib.parse.quote(doc_id, safe='')}")
+        if st == 404:
+            return None
+        doc = res.get("data") if isinstance(res, dict) and res.get("success") is not False else None
+        if st != 200 or not isinstance(doc, dict) or doc.get("knowledge_base_id") != self.cfg["WEKNORA_KB_ID"]:
+            raise RuntimeError("Unable to verify the document belongs to the configured knowledge base.")
+        metadata = doc.get("metadata")
+        content = metadata.get("content") if isinstance(metadata, dict) else None
+        if doc.get("id") != doc_id or not isinstance(doc.get("title"), str) or not isinstance(content, str):
+            raise RuntimeError("WeKnora did not return the original Markdown for this document.")
+        return {"title": doc["title"], "content": content, "created_at": doc.get("created_at")}
+
+    def archive_doc(self, doc_id: str) -> str | None:
+        archive = self._archive_backend()
+        if archive is None:
+            return None
+        doc = self._manual_doc(doc_id)
+        if doc is None:
+            return None
+        title = f"{ARCHIVE_PREFIX} {doc_id} {doc['title']}"
+        body = json.dumps({"title": doc["title"], "content": doc["content"]}, ensure_ascii=False)
+        existing = next((item["id"] for item in archive.list_docs() if item.get("title") == title), None)
+        if existing is None:
+            existing, error = archive.create_doc(title, body, status="draft")
+            if error:
+                raise RuntimeError(error)
+        saved = archive._manual_doc(existing)
+        if saved is None or saved["title"] != title or saved["content"] != body:
+            raise RuntimeError("Unable to verify the archived Markdown before replacing the active memory.")
+        return existing
+
+    def list_archive(self) -> list[dict]:
+        archive = self._archive_backend()
+        if archive is None:
+            raise RuntimeError("Set WEKNORA_ARCHIVE_KB_ID to enable memory history.")
+        entries = []
+        for doc in archive.list_docs():
+            parts = (doc.get("title") or "").split(" ", 2)
+            if len(parts) != 3 or parts[0] != ARCHIVE_PREFIX:
+                continue
+            _, old_id, title = parts
+            entries.append({"archive_id": doc["id"], "original_doc_id": old_id,
+                            "title": title, "archived_at": doc.get("created_at")})
+        return entries
+
+    def read_archive(self, archive_id: str) -> dict | None:
+        archive = self._archive_backend()
+        if archive is None:
+            raise RuntimeError("Set WEKNORA_ARCHIVE_KB_ID to enable memory history.")
+        doc = archive._manual_doc(archive_id)
+        if doc is None:
+            return None
+        parts = doc["title"].split(" ", 2)
+        if len(parts) != 3 or parts[0] != ARCHIVE_PREFIX:
+            return None
+        _, old_id, title = parts
+        body = json.loads(doc["content"])
+        if not isinstance(body, dict) or body.get("title") != title or not isinstance(body.get("content"), str):
+            raise RuntimeError("Invalid history record.")
+        return {"archive_id": archive_id, "original_doc_id": old_id, "title": title,
+                "content": body["content"], "archived_at": doc["created_at"]}
 
     def search(self, query: str, top_k: int) -> list[dict]:
         kb_id = self.cfg["WEKNORA_KB_ID"]
@@ -378,6 +451,11 @@ class SQLiteBackend:
                 "id TEXT PRIMARY KEY, title TEXT NOT NULL, content TEXT NOT NULL, "
                 "created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"
             )
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS memory_archive ("
+                "original_doc_id TEXT PRIMARY KEY, title TEXT NOT NULL, "
+                "content TEXT NOT NULL, archived_at TEXT NOT NULL)"
+            )
             self.fts = True
             try:
                 conn.execute(
@@ -443,6 +521,41 @@ class SQLiteBackend:
         except sqlite3.Error:
             conn.rollback()
             return 500
+        finally:
+            conn.close()
+
+    def archive_doc(self, doc_id: str) -> str | None:
+        conn = self._connect()
+        try:
+            with conn:
+                conn.execute(
+                    "INSERT OR IGNORE INTO memory_archive (original_doc_id, title, content, archived_at) "
+                    "SELECT id, title, content, ? FROM docs WHERE id = ?",
+                    (datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), doc_id),
+                )
+                row = conn.execute("SELECT 1 FROM memory_archive WHERE original_doc_id = ?", (doc_id,)).fetchone()
+                return doc_id if row else None
+        finally:
+            conn.close()
+
+    def list_archive(self) -> list[dict]:
+        conn = self._connect()
+        try:
+            return [dict(row) for row in conn.execute(
+                "SELECT original_doc_id AS archive_id, original_doc_id, title, archived_at "
+                "FROM memory_archive ORDER BY archived_at DESC, original_doc_id"
+            )]
+        finally:
+            conn.close()
+
+    def read_archive(self, archive_id: str) -> dict | None:
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT original_doc_id AS archive_id, original_doc_id, title, content, archived_at "
+                "FROM memory_archive WHERE original_doc_id = ?", (archive_id,),
+            ).fetchone()
+            return dict(row) if row else None
         finally:
             conn.close()
 
@@ -570,6 +683,12 @@ def tool_search(args: dict) -> dict:
     return {"query": query, "type_filter": type_filter or "all", "results": cleaned}
 
 
+def _write_replacement(be, title: str, body: str, old_doc_id: str | None):
+    archive_id = be.archive_doc(old_doc_id) if old_doc_id else None
+    new_id, error = be.create_doc(title, body)
+    return new_id, archive_id, error
+
+
 def tool_upsert(args: dict) -> dict:
     mtype = str(args.get("type", "playbook")).strip().lower()
     raw_title = str(args.get("title", "")).strip()
@@ -626,7 +745,7 @@ def tool_upsert(args: dict) -> dict:
                     "message": "No memory was written. Review candidates before merging or retry with allow_similar=true to keep both.",
                 }
 
-    new_id, err = be.create_doc(full_title, body)
+    new_id, archive_id, err = _write_replacement(be, full_title, body, replaced_id)
     if err:
         return {"error": err}
 
@@ -638,6 +757,8 @@ def tool_upsert(args: dict) -> dict:
     }
     if warning:
         out["warning"] = warning
+    if archive_id:
+        out["archive_id"] = archive_id
     # Write-then-delete: old doc is removed only after the new one is safely stored.
     if replaced_id and replaced_id != new_id:
         del_st = be.delete_doc(replaced_id)
@@ -678,7 +799,7 @@ def tool_supersede(args: dict) -> dict:
         return {"error": "Refused: potential secret/credential detected."}
 
     be = get_backend(cfg)
-    new_id, err = be.create_doc(full_title, body)
+    new_id, archive_id, err = _write_replacement(be, full_title, body, old_doc_id)
     if err:
         return {"error": f"{err}; old doc kept"}
     if new_id == old_doc_id:
@@ -686,13 +807,66 @@ def tool_supersede(args: dict) -> dict:
 
     # Write-then-delete: remove old doc only after the new one is stored.
     del_st = be.delete_doc(old_doc_id)
-    return {
+    out = {
         "action": "superseded",
         "deleted_old_doc_id": old_doc_id,
         "delete_status": del_st,
         "new_doc_id": new_id,
         "title": full_title,
     }
+    if archive_id:
+        out["archive_id"] = archive_id
+    return out
+
+
+def tool_archive_list(args: dict) -> dict:
+    be = get_backend(load_config())
+    archive_id = str(args.get("archive_id") or "").strip()
+    if archive_id:
+        entry = be.read_archive(archive_id)
+        return {"memory": entry} if entry else {"error": "Archived memory not found."}
+    entries = be.list_archive()
+    return {"total": len(entries), "memories": entries}
+
+
+def tool_restore(args: dict) -> dict:
+    archive_id = str(args.get("archive_id") or "").strip()
+    current_id = str(args.get("current_doc_id") or "").strip()
+    if not archive_id:
+        return {"error": "archive_id is required"}
+    be = get_backend(load_config())
+    entry = be.read_archive(archive_id)
+    if not entry:
+        return {"error": "Archived memory not found."}
+    title, content = entry["title"], entry["content"]
+    if has_secret(title + "\n" + content):
+        return {"error": "Refused: archived memory contains a potential credential."}
+
+    active = be.list_docs()
+    if current_id and not any(doc["id"] == current_id for doc in active):
+        return {"error": "current_doc_id is not an active memory."}
+    conflicts = []
+    for doc in active:
+        active_title = doc.get("title") or ""
+        same_profile = title.startswith("[L0-Profile]") and active_title.startswith("[L0-Profile]")
+        if doc["id"] != current_id and (active_title == title or same_profile):
+            conflicts.append({"doc_id": doc["id"], "title": active_title})
+    if conflicts:
+        return {"action": "needs_review", "candidates": conflicts,
+                "message": "Choose the active memory to replace using current_doc_id. No memory was changed."}
+
+    new_id, replaced_archive_id, error = _write_replacement(be, title, content, current_id)
+    if error:
+        return {"error": error}
+    if new_id == current_id:
+        return {"error": "Backend returned the current ID as the replacement. No deletion was attempted."}
+    result = {"action": "restored", "archive_id": archive_id, "doc_id": new_id, "title": title}
+    if current_id:
+        result["replaced_doc_id"] = current_id
+        result["delete_status"] = be.delete_doc(current_id)
+        if replaced_archive_id:
+            result["replaced_archive_id"] = replaced_archive_id
+    return result
 
 
 def tool_list(args: dict) -> dict:
@@ -790,6 +964,24 @@ TOOLS = [
             "required": [],
         },
     },
+    {
+        "name": "memory_archive_list",
+        "description": "List archived versions, or read the full Markdown for one archive ID.",
+        "annotations": {"readOnlyHint": True},
+        "inputSchema": {
+            "type": "object", "properties": {"archive_id": {"type": "string"}},
+        },
+    },
+    {
+        "name": "memory_restore",
+        "description": "Restore an archived version as an active memory. Pass current_doc_id only after confirming which active version should be replaced.",
+        "annotations": {"destructiveHint": True},
+        "inputSchema": {
+            "type": "object",
+            "properties": {"archive_id": {"type": "string"}, "current_doc_id": {"type": "string"}},
+            "required": ["archive_id"],
+        },
+    },
 ]
 
 TOOL_HANDLERS = {
@@ -798,6 +990,8 @@ TOOL_HANDLERS = {
     "memory_upsert": tool_upsert,
     "memory_supersede": tool_supersede,
     "memory_list": tool_list,
+    "memory_archive_list": tool_archive_list,
+    "memory_restore": tool_restore,
 }
 
 

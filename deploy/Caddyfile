@@ -1,13 +1,13 @@
 {$MCP_DOMAIN:localhost} {
     encode gzip
     handle /memory-mcp {
-        reverse_proxy personal-memory-mcp:3789
+        reverse_proxy personal-memory-mcp:{$MEMORY_MCP_PORT:3789}
     }
     handle /mcp {
-        reverse_proxy personal-memory-mcp:3789
+        reverse_proxy personal-memory-mcp:{$MEMORY_MCP_PORT:3789}
     }
     handle /health {
-        reverse_proxy personal-memory-mcp:3789
+        reverse_proxy personal-memory-mcp:{$MEMORY_MCP_PORT:3789}
     }
     handle {
         respond "personal-memory-mcp gateway" 200

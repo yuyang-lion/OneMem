@@ -24,6 +24,17 @@ sys.path.insert(0, str(ROOT / "src"))
 import server  # noqa: E402
 
 
+def manual_response(doc_id, title, kb="kb-1", *, kind="preference", scope="global", content="Old body."):
+    body = (f"# {title}\n\n"
+            f"> Type: {kind} | Scope: {scope} | Status: active | Updated: 2026-12-09\n"
+            f"> Tags: [fixture] | Source-Agent: unit-test\n\n{content}\n")
+    return 200, {"data": {"id": doc_id, "title": title, "knowledge_base_id": kb, "metadata": {"content": body}}}
+
+
+def confirm_merge(preview):
+    return server.tool_merge_commit({"preview_id": preview["preview_id"], "draft": preview["draft"], "confirm": True})
+
+
 class TestFormattingAndSecurity(unittest.TestCase):
     def test_format_title_prefixes(self):
         self.assertEqual(server.format_title("profile", "anything"), "[L0-Profile] 个人核心画像")
@@ -105,6 +116,8 @@ class TestRPCAndTools(unittest.TestCase):
                 "memory_read_core_profile",
                 "memory_search",
                 "memory_upsert",
+                "memory_merge_preview",
+                "memory_merge_commit",
                 "memory_supersede",
                 "memory_list",
                 "memory_stats",
@@ -139,47 +152,39 @@ class TestRPCAndTools(unittest.TestCase):
 
     @mock.patch("server.api_request")
     @mock.patch("server.load_config")
-    def test_upsert_replaces_existing_same_title(self, mock_cfg, mock_api):
-        mock_cfg.return_value = {
-            "WEKNORA_BASE_URL": "http://127.0.0.1:8080",
-            "WEKNORA_API_KEY": "test",
-            "WEKNORA_KB_ID": "kb-1",
-        }
-        mock_api.side_effect = [
-            (200, {"data": [{"id": "old-1", "title": "[L1-Pref] Coding Style"}], "total": 1}),
-            (200, {"data": {"id": "new-2"}}),
-            (200, {}),
-        ]
-        res = server.tool_upsert(
-            {
-                "type": "preference",
-                "title": "Coding Style",
-                "content": "Prefer concise functions.",
-                "tags": ["python"],
-                "source_agent": "unit-test",
-            }
-        )
-        self.assertEqual(res["action"], "updated")
-        self.assertEqual(res["replaced_doc_id"], "old-1")
-        self.assertEqual(res["doc_id"], "new-2")
-        methods = [c.args[1] for c in mock_api.call_args_list]
-        self.assertEqual(methods, ["GET", "POST", "DELETE"])
+    def test_upsert_same_title_previews_original_markup_without_remote_writes(self, mock_cfg, mock_api):
+        title = "[L1-Pref] Coding Style"
+        with tempfile.TemporaryDirectory() as temp:
+            mock_cfg.return_value = {"WEKNORA_KB_ID": "kb-1", "MEMORY_ARCHIVE_STATE_PATH": str(Path(temp) / "ops.db")}
+            mock_api.side_effect = [
+                (200, {"data": [{"id": "old-1", "title": title}], "total": 1}),
+                manual_response("old-1", title, content="Keep detailed functions."),
+            ]
+            res = server.tool_upsert({"type": "preference", "title": "Coding Style", "content": "Prefer concise functions."})
+        self.assertEqual(res["action"], "needs_review")
+        self.assertTrue(res["preview_id"])
+        self.assertEqual(res["candidates"][0]["doc_id"], "old-1")
+        self.assertIn("-Keep detailed functions.", res["candidates"][0]["diff"])
+        self.assertEqual([call.args[1] for call in mock_api.call_args_list], ["GET", "GET"])
 
-    @mock.patch("server.api_request")
-    @mock.patch("server.load_config")
-    def test_upsert_keeps_old_doc_when_post_fails(self, mock_cfg, mock_api):
-        mock_cfg.return_value = {
-            "WEKNORA_BASE_URL": "http://127.0.0.1:8080",
-            "WEKNORA_API_KEY": "test",
-            "WEKNORA_KB_ID": "kb-1",
-        }
-        mock_api.side_effect = [
-            (200, {"data": [{"id": "old-1", "title": "[L1-Pref] Coding Style"}], "total": 1}),
-            (503, {"error": "down"}),
-        ]
-        res = server.tool_upsert({"type": "preference", "title": "Coding Style", "content": "x"})
-        self.assertIn("error", res)
-        self.assertNotIn("DELETE", [c.args[1] for c in mock_api.call_args_list])
+    def test_confirmed_update_keeps_old_doc_when_remote_write_fails(self):
+        with tempfile.TemporaryDirectory() as temp:
+            cfg = {"WEKNORA_KB_ID": "kb-1", "MEMORY_ARCHIVE_STATE_PATH": str(Path(temp) / "ops.db")}
+            backend = server.WeKnoraBackend(cfg)
+            live = {"title": "[L1-Pref] Coding Style",
+                    "content": manual_response("old", "[L1-Pref] Coding Style")[1]["data"]["metadata"]["content"]}
+            draft = server._draft({"type": "preference", "title": "Coding Style", "content": "New draft."}, "en")
+            preview = server._make_merge_preview(backend, [{**live, "id": "old"}], draft, action="updated")
+            with mock.patch("server.get_backend", return_value=backend), mock.patch.object(
+                backend, "archive_destination", return_value=object(),
+            ), mock.patch.object(backend, "read_active", return_value=live), mock.patch.object(
+                backend, "list_docs", return_value=[{"id": "old", "title": live["title"]}],
+            ), mock.patch.object(backend, "_replacement_snapshot", return_value="snapshot"), mock.patch.object(
+                backend, "_operation_document", side_effect=server.ArchiveWriteRejected(422),
+            ), mock.patch.object(backend, "_remove_archived") as remove:
+                result = confirm_merge(preview)
+                self.assertIn("error", result)
+                remove.assert_not_called()
 
     @mock.patch("server.api_request")
     @mock.patch("server.load_config", return_value={"WEKNORA_KB_ID": "kb-1"})
@@ -187,43 +192,50 @@ class TestRPCAndTools(unittest.TestCase):
         for data in ({}, {"id": "old-1"}):
             with self.subTest(data=data):
                 mock_api.reset_mock()
-                mock_api.return_value = (200, {"data": data})
+                mock_api.side_effect = [
+                    manual_response("old-1", "[L2-ADR] Original", kind="decision"),
+                    (200, {"data": [], "total": 0}),
+                    (200, {"data": data}),
+                ]
                 res = server.tool_supersede({"old_doc_id": "old-1", "title": "Keep it", "content": "New"})
                 self.assertIn("error", res)
-                self.assertEqual([c.args[1] for c in mock_api.call_args_list], ["POST"])
+                self.assertEqual([c.args[1] for c in mock_api.call_args_list], ["GET", "GET", "POST"])
 
     @mock.patch("server.api_request")
     @mock.patch("server.load_config", return_value={"WEKNORA_KB_ID": "active", "WEKNORA_ARCHIVE_KB_ID": "history"})
     def test_supersede_verifies_full_draft_archive_before_removing_old_doc(self, _mock_cfg, mock_api):
         title = "[L1-Pref] Writing"
-        body = "  Original **Markdown**\n\n## Detail\n\n你好 👋\n"
+        old = manual_response("old-1", title, "active", content="  Original **Markdown**\n\n## Detail\n\n你好 👋")
+        body = old[1]["data"]["metadata"]["content"]
         archive_title = f"{server.ARCHIVE_PREFIX} old-1 {title}"
         archive_body = json.dumps({"title": title, "content": body}, ensure_ascii=False)
         mock_api.side_effect = [
-            (200, {"data": {"id": "old-1", "title": title, "knowledge_base_id": "active", "metadata": {"content": body}}}),
-            (200, {"data": [], "total": 0}),
+            old, (200, {"data": [], "total": 0}),
+            old, (200, {"data": [], "total": 0}),
             (200, {"data": {"id": "snapshot"}}),
             (200, {"data": {"id": "snapshot", "title": archive_title, "knowledge_base_id": "history", "metadata": {"content": archive_body}}}),
             (200, {"data": {"id": "new-1"}}),
             (200, {}),
         ]
-        res = server.tool_supersede({"old_doc_id": "old-1", "title": "Writing", "content": "New"})
+        res = server.tool_supersede({"old_doc_id": "old-1", "type": "preference", "title": "Revised writing", "content": "New"})
         self.assertEqual(res["archive_id"], "snapshot")
-        self.assertEqual([c.args[1] for c in mock_api.call_args_list], ["GET", "GET", "POST", "GET", "POST", "DELETE"])
-        self.assertEqual(mock_api.call_args_list[2].args[3], {"title": archive_title, "content": archive_body, "status": "draft"})
+        self.assertEqual([c.args[1] for c in mock_api.call_args_list],
+                         ["GET", "GET", "GET", "GET", "POST", "GET", "POST", "DELETE"])
+        self.assertEqual(mock_api.call_args_list[4].args[3], {"title": archive_title, "content": archive_body, "status": "draft"})
 
     @mock.patch("server.api_request")
     @mock.patch("server.load_config", return_value={"WEKNORA_KB_ID": "active", "WEKNORA_ARCHIVE_KB_ID": "history"})
     def test_archive_verification_failure_preserves_active_record(self, _mock_cfg, mock_api):
+        old = manual_response("old", "[L2-ADR] Original", "active", kind="decision", content="Full source")
         mock_api.side_effect = [
-            (200, {"data": {"id": "old", "title": "Original", "knowledge_base_id": "active", "metadata": {"content": "Full source"}}}),
-            (200, {"data": [], "total": 0}),
+            old, (200, {"data": [], "total": 0}),
+            old, (200, {"data": [], "total": 0}),
             (200, {"data": {"id": "snapshot"}}),
             (404, {}),
         ]
         with self.assertRaisesRegex(RuntimeError, "Unable to verify the archived Markdown"):
             server.tool_supersede({"old_doc_id": "old", "title": "Next", "content": "New"})
-        self.assertEqual([c.args[1] for c in mock_api.call_args_list], ["GET", "GET", "POST", "GET"])
+        self.assertEqual([c.args[1] for c in mock_api.call_args_list], ["GET", "GET", "GET", "GET", "POST", "GET"])
 
     @mock.patch("server.api_request")
     @mock.patch("server.load_config", return_value={"WEKNORA_KB_ID": "kb-1"})
@@ -232,13 +244,29 @@ class TestRPCAndTools(unittest.TestCase):
         mock_api.side_effect = [
             (200, {"data": [old], "total": 1}),
             (200, {"data": [{"knowledge_id": old["id"], "score": 0.02}] * 2}),
+            manual_response(old["id"], old["title"], content="Keep pip in this workspace."),
         ]
         res = server.tool_upsert({"type": "preference", "title": "Package manager", "content": "Use uv with Python"})
         self.assertEqual(res["action"], "needs_review")
-        self.assertEqual(res["candidates"], [{"doc_id": "old-1", "title": old["title"]}])
-        self.assertEqual(mock_api.call_count, 2)
-        self.assertTrue(mock_api.call_args.args[2].endswith("/hybrid-search"))
-        self.assertEqual(mock_api.call_args.args[3]["vector_threshold"], 0.85)
+        self.assertEqual([doc["doc_id"] for doc in res["candidates"]], ["old-1"])
+        self.assertEqual(res["candidates"][0]["reason"], "vector_similarity")
+        self.assertIn("-Keep pip in this workspace.", res["candidates"][0]["diff"])
+        self.assertEqual(mock_api.call_count, 3)
+        self.assertTrue(mock_api.call_args_list[1].args[2].endswith("/hybrid-search"))
+        self.assertEqual(mock_api.call_args_list[1].args[3]["vector_threshold"], 0.85)
+
+    @mock.patch("server.api_request")
+    @mock.patch("server.load_config", return_value={"WEKNORA_KB_ID": "kb-1"})
+    def test_weknora_new_title_can_report_unavailable_similarity_without_replacing_anything(self, _cfg, api):
+        api.side_effect = [
+            (200, {"data": [{"id": "old", "title": "[L1-Pref] Existing"}], "total": 1}),
+            (503, {"error": "test unavailable"}),
+            (200, {"data": {"id": "new"}}),
+        ]
+        result = server.tool_upsert({"type": "preference", "title": "Separate", "content": "New fact."})
+        self.assertEqual(result["action"], "created")
+        self.assertIn("Similarity check unavailable", result["warning"])
+        self.assertEqual([call.args[1] for call in api.call_args_list], ["GET", "POST", "POST"])
 
     @mock.patch("server.api_request")
     def test_weknora_search_sends_json_and_supports_legacy_get(self, mock_api):
@@ -325,7 +353,10 @@ class TestSQLiteTools(unittest.TestCase):
 
     def test_upsert_same_title_replaces_without_duplicates(self):
         a = server.tool_upsert({"type": "preference", "title": "Editor", "content": "vim"})
-        b = server.tool_upsert({"type": "preference", "title": "Editor", "content": "neovim"})
+        preview = server.tool_upsert({"type": "preference", "title": "Editor", "content": "neovim"})
+        self.assertEqual(preview["action"], "needs_review")
+        self.assertEqual(server.tool_list({})["memories"][0]["doc_id"], a["doc_id"])
+        b = confirm_merge(preview)
         self.assertEqual(b["action"], "updated")
         self.assertEqual(b["replaced_doc_id"], a["doc_id"])
         self.assertEqual(server.tool_list({})["total"], 1)
@@ -340,6 +371,107 @@ class TestSQLiteTools(unittest.TestCase):
         self.assertEqual(review["candidates"][0]["doc_id"], original["doc_id"])
         self.assertEqual(server.tool_list({})["total"], 1)
         self.assertEqual(server.tool_upsert({**duplicate, "allow_similar": True})["action"], "created")
+
+    def test_matching_title_preserves_project_and_memory_type_boundaries(self):
+        args = {"type": "preference", "title": "Package tooling", "scope": "alpha", "content": "Use pip."}
+        first = server.tool_upsert(args)
+        self.assertEqual(server.tool_upsert({**args, "source_agent": "another-client"})["doc_id"], first["doc_id"])
+        self.assertEqual(server.tool_upsert(args)["action"], "unchanged")
+        beta = server.tool_upsert({**args, "scope": "beta", "content": "Use uv."})
+        habit = server.tool_upsert({**args, "type": "habit", "content": "Use pip on Mondays."})
+        self.assertEqual(beta["action"], "created")
+        self.assertEqual(habit["action"], "created")
+        preview = server.tool_upsert({**args, "content": "Use uv.", "allow_similar": True})
+        self.assertEqual(preview["action"], "needs_review")
+        self.assertEqual([item["doc_id"] for item in preview["candidates"]], [first["doc_id"]])
+        tags_change = server.tool_upsert({**args, "tags": ["environment"]})
+        self.assertEqual(tags_change["action"], "needs_review")
+        for other in (beta, habit):
+            result = server.tool_merge_preview({"doc_ids": [first["doc_id"], other["doc_id"]]})
+            self.assertIn("same known type and scope", result["error"])
+        self.assertEqual(server.tool_list({})["total"], 3)
+        self.assertEqual(server.tool_archive_list({})["total"], 0)
+
+    def test_manual_merge_archives_both_sources_and_replays_with_no_duplicate_write(self):
+        args = {"type": "project", "scope": "alpha", "allow_similar": True}
+        first = server.tool_upsert({**args, "title": "Release checklist", "content": "Fixture: verify backups.", "tags": ["backup"]})
+        second = server.tool_upsert({**args, "title": "Staging checklist", "content": "Fixture: use the staging flag.", "tags": ["staging"]})
+        other = server.tool_upsert({**args, "scope": "beta", "title": "Release checklist", "content": "Beta uses another checklist."})
+        backend = server.get_backend(server.load_config())
+        ids = [first["doc_id"], second["doc_id"]]
+        raw = {doc_id: backend.read_active(doc_id)["content"] for doc_id in ids}
+        inspect = server.tool_merge_preview({"doc_ids": ids})
+        self.assertEqual(inspect["action"], "review_sources")
+        self.assertEqual(inspect["scope"], "alpha")
+        preview = server.tool_merge_preview({
+            "doc_ids": ids, "title": "Release summary", "content": "Verification recipe: verify backups and use the staging flag.",
+        })
+        self.assertEqual(preview["draft"]["tags"], ["backup", "staging"])
+        self.assertEqual(server.tool_archive_list({})["total"], 0)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            result, replay = pool.map(confirm_merge, [preview, preview])
+        self.assertEqual(result, replay)
+        self.assertEqual(result["action"], "merged")
+        self.assertEqual({doc["id"] for doc in backend.list_docs()}, {result["doc_id"], other["doc_id"]})
+        self.assertIn(result["doc_id"], {hit["doc_id"] for hit in backend.search("Verification recipe", 5)})
+        for doc_id in ids:
+            self.assertEqual(backend.read_archive(doc_id)["content"], raw[doc_id])
+        restore_wrong = server.tool_restore({"archive_id": first["doc_id"], "current_doc_id": other["doc_id"]})
+        self.assertIn("known type, scope and title", restore_wrong["error"])
+        restored = server.tool_restore({"archive_id": first["doc_id"]})
+        self.assertEqual(restored["action"], "restored")
+        self.assertEqual(backend.read_active(restored["doc_id"])["content"], raw[first["doc_id"]])
+        self.assertIsNotNone(backend.read_active(other["doc_id"]))
+
+    def test_merge_preview_rejects_changed_draft_and_permanently_invalidates_stale_source(self):
+        first = server.tool_upsert({"type": "project", "title": "A", "content": "Source alpha."})
+        second = server.tool_upsert({"type": "project", "title": "B", "content": "Source beta.", "allow_similar": True})
+        ids = [first["doc_id"], second["doc_id"]]
+        draft = {"doc_ids": ids, "title": "Summary", "content": "Approved draft."}
+        preview = server.tool_merge_preview(draft)
+        bad = server.tool_merge_commit({"preview_id": preview["preview_id"], "confirm": True,
+                                        "draft": {**preview["draft"], "content": "Different draft."}})
+        self.assertIn("draft changed", bad["error"])
+        backend = server.get_backend(server.load_config())
+        raw = backend.read_active(first["doc_id"])["content"]
+        with closing(backend._connect()) as conn, conn:
+            conn.execute("UPDATE docs SET content=? WHERE id=?", (raw + "Edited.", first["doc_id"]))
+        stale = confirm_merge(preview)
+        self.assertEqual(stale["action"], "needs_review")
+        self.assertEqual(server.tool_archive_list({})["total"], 0)
+        with closing(backend._connect()) as conn, conn:
+            conn.execute("UPDATE docs SET content=? WHERE id=?", (raw, first["doc_id"]))
+        self.assertEqual(confirm_merge(preview), stale)
+        self.assertEqual(server.tool_list({})["total"], 2)
+        self.assertEqual(confirm_merge(server.tool_merge_preview(draft))["action"], "merged")
+
+    def test_merge_transaction_rolls_back_new_record_and_archives_on_cleanup_failure(self):
+        first = server.tool_upsert({"type": "project", "title": "A", "content": "First fixture."})
+        second = server.tool_upsert({"type": "project", "title": "B", "content": "Second fixture.", "allow_similar": True})
+        preview = server.tool_merge_preview({"doc_ids": [first["doc_id"], second["doc_id"]],
+                                             "title": "Both", "content": "Combined fixture."})
+        backend = server.get_backend(server.load_config())
+        with closing(backend._connect()) as conn, conn:
+            conn.execute("CREATE TRIGGER merge_fault BEFORE DELETE ON docs BEGIN SELECT RAISE(ABORT,'fixture'); END")
+        result = confirm_merge(preview)
+        self.assertIn("fixture", result["error"])
+        self.assertEqual(server.tool_list({})["total"], 2)
+        self.assertEqual(server.tool_archive_list({})["total"], 0)
+        self.assertEqual(backend.search("Combined", 5), [])
+        with closing(backend._connect()) as conn, conn:
+            conn.execute("DROP TRIGGER merge_fault")
+        self.assertEqual(confirm_merge(preview)["action"], "merged")
+
+    def test_unknown_scope_cannot_be_selected_or_replaced_by_notification_bypass(self):
+        backend = server.get_backend(server.load_config())
+        legacy, _ = backend.create_doc("[L3-Project] Legacy", "Imported document with no confirmed scope.")
+        review = server.tool_upsert({"type": "project", "title": "Legacy", "scope": "alpha",
+                                     "content": "Proposed overwrite.", "allow_similar": True})
+        self.assertEqual(review["action"], "needs_review")
+        self.assertEqual(review["candidates"][0]["reason"], "unknown_identity")
+        self.assertNotIn("preview_id", review)
+        self.assertIn("same known type and scope", server.tool_merge_preview({"doc_ids": [legacy]})["error"])
+        self.assertEqual(server.tool_list({})["total"], 1)
 
     def test_chinese_search(self):
         server.tool_upsert({"type": "decision", "title": "数据库选型", "content": "决定使用 SQLite 做本地存储方案"})
@@ -361,7 +493,7 @@ class TestSQLiteTools(unittest.TestCase):
     def test_archive_and_restore_keep_both_versions_without_indexing_history(self):
         args = {"type": "preference", "title": "Review notes", "content": "Use short meeting notes."}
         original = server.tool_upsert(args)
-        updated = server.tool_upsert({**args, "content": "Use detailed meeting notes."})
+        updated = confirm_merge(server.tool_upsert({**args, "content": "Use detailed meeting notes."}))
         archive_id = updated["archive_id"]
         listing = server.tool_archive_list({})
         self.assertEqual(listing["total"], 1)
@@ -382,10 +514,10 @@ class TestSQLiteTools(unittest.TestCase):
         self.assertEqual(results[0]["doc_id"], restored["doc_id"])
         self.assertEqual(results[0]["content"], archived["content"])
 
-    def test_supersede_missing_old_doc_still_keeps_new(self):
+    def test_supersede_missing_old_doc_fails_scope_validation(self):
         res = server.tool_supersede({"old_doc_id": "nope", "type": "decision", "title": "Z", "content": "c"})
-        self.assertEqual(res["delete_status"], 404)
-        self.assertEqual(server.tool_list({})["total"], 1)
+        self.assertIn("same known type and scope", res["error"])
+        self.assertEqual(server.tool_list({})["total"], 0)
 
     def test_secret_still_blocked(self):
         res = server.tool_upsert({"type": "playbook", "title": "k", "content": "token sk-abcdefghijklmnop12345"})

@@ -73,6 +73,19 @@ jobs:
           assert review["action"] == "needs_review", review
           assert [item["doc_id"] for item in review["candidates"]] == [saved["doc_id"]], review
           assert call("memory_list", {})["total"] == 1
+
+          update = call("memory_upsert", {
+              "type": "preference", "title": "Docker smoke test", "content": "Updated launch procedure.",
+          })
+          assert update["action"] == "needs_review", update
+          assert call("memory_list", {})["memories"][0]["doc_id"] == saved["doc_id"]
+          confirmation = {"preview_id": update["preview_id"], "draft": update["draft"], "confirm": True}
+          result = call("memory_merge_commit", confirmation)
+          assert result["action"] == "updated" and result["replaced_doc_id"] == saved["doc_id"], result
+          assert call("memory_merge_commit", confirmation) == result
+          history = call("memory_archive_list", {"archive_id": result["archive_id"]})
+          assert "Persistent SQLite memory." in history["memory"]["content"]
+          assert call("memory_list", {})["total"] == 1
           PY
       - name: Verify Caddy HTTPS and the configured upstream port
         run: |

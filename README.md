@@ -190,6 +190,8 @@ personal-memory-mcp --check
 | `memory_supersede` | 写入带演进说明的新版，确认新 ID 后按 `doc_id` 删除过时记忆 |
 | `memory_list` | 按标题前缀查看活跃目录，传入 `limit` 开启分页 |
 | `memory_stats` | 按需统计活跃记忆总数及各层条数 |
+| `memory_archive_preview` | 按所选活跃记录 ID 生成带编号的归档预览 |
+| `memory_archive_commit` | 确认同一预览，逐条归档并报告结果 |
 | `memory_archive_list` | 列出历史版本，传入 `archive_id` 可读取原始 Markdown |
 | `memory_restore` | 恢复历史版本。若存在当前版本，确认后传入 `current_doc_id` 替换，并归档当前版本 |
 
@@ -198,6 +200,19 @@ personal-memory-mcp --check
 用 `memory_list({"prefix":"[L3-Project]","limit":30})` 浏览项目目录，并将返回的 `next_cursor` 传入同一个筛选条件下的下一次调用，直到 `has_more` 为假。浏览的是实时目录，翻页期间若有写入，重新从第一页可以刷新顺序。按前缀浏览时，WeKnora 的单页响应中 `total` 为 `null`，需要精确层级统计时调用 `memory_stats({})`。`limit` 和 `cursor` 都省略时，`memory_list` 仍返回原有的完整列表。
 
 SQLite 自动保存被替换的历史版本。WeKnora 使用独立知识库，各端将 `WEKNORA_ARCHIVE_KB_ID` 指向同一个归档库即可。历史记录以草稿保存，并排除在活跃记忆检索之外。归档校验失败时，当前记忆会保留。
+
+### 在 AI 对话里主动归档
+
+让 AI 列出候选记忆，回复「归档第 1、3 条」，核对它展示的最终清单后确认。客户端用选中记录的 `doc_ids` 调用 `memory_archive_preview`，再用返回的 `preview_id` 和 `confirm: true` 调用 `memory_archive_commit`。每批最多 30 条。
+
+- `archived` 表示原文已验证且活跃记录已移除。返回的 `archive_id` 可传给 `memory_archive_list` 或 `memory_restore`。
+- `changed` 表示原文版本有变化，这条需要重新预览和确认。其他可安全归档的记录继续执行。
+- `pending` 表示等待确认后端结果。用相同的 `preview_id` 重试。已完成的条目会返回原结果。
+- 归档库不可用时，未处理的条目标记为 `blocked`。归档库恢复后可重试同一预览。
+
+恢复异常时用相同参数重试。只有用户明确要求再次恢复同一个历史版本时，才传入新的 `request_id`。WeKnora 的恢复记录可能正在建立索引，可通过 `parse_status` 查看写回时的状态。
+
+SQLite 把主动归档和恢复的操作记录保存在记忆数据库内。WeKnora 使用本机的 `MEMORY_ARCHIVE_STATE_PATH`，Docker 默认写入持久卷。备份记忆时一并备份该文件。各客户端通过同一个 OneMem 服务执行预览、确认和重试，可共享操作结果。在 WeKnora 外部直接修改记录时，归档的版本检查与上游删除之间仍可能发生并发变更。WeKnora 导入文档若无法取得原始 Markdown，预览会把该条标记为不可归档。
 
 ---
 

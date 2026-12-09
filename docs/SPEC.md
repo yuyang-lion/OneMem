@@ -131,6 +131,15 @@ flowchart TB
 7. **`memory_stats`**
    - 输入 `{}`。按需返回 `{total_memories, counts_by_level}`，未分类条目计入 `other`。仅统计活跃记忆。
 
+8. **`memory_archive_preview` 与 `memory_archive_commit`**
+   - 预览输入 `{doc_ids: string[]}`，1–30 个不同的活跃 ID。返回 `preview_id`，以及带编号、ID、标题和状态的所选条目。准备就绪的条目绑定原文版本。
+   - 确认输入 `{preview_id: string, confirm: true}`。逐条核验后返回 `archived`、`changed`、`missing`、`unavailable`、`pending`、`failed` 或 `blocked`。归档库不可用时停止未处理条目。已确认的执行结果随同一预览 ID 返回。
+   - SQLite 在单事务中验证快照、移出活跃表并清理全文索引。WeKnora 验证独立库的原始 Markdown 后再移除活跃条目。创建回包不可确认时，按持久化的操作标识对账。
+
+9. **`memory_archive_list` 与 `memory_restore`**
+   - 按 `archive_id` 读取原文。恢复输入 `{archive_id: string, current_doc_id?: string, request_id?: string}`，成功返回原记录 ID、归档 ID 和恢复后的活跃 ID。
+   - 恢复时，同名活跃记录或同类核心画像触发 `needs_review`。明确选中匹配的 `current_doc_id` 后，可将其归档并替换。保留归档原文，复用原请求参数可读取或重试此前的恢复操作。
+
 ---
 
 ## 4. 底层存储依赖

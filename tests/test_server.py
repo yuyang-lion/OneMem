@@ -12,6 +12,7 @@ import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -107,6 +108,8 @@ class TestRPCAndTools(unittest.TestCase):
                 "memory_supersede",
                 "memory_list",
                 "memory_stats",
+                "memory_archive_preview",
+                "memory_archive_commit",
                 "memory_archive_list",
                 "memory_restore",
             ],
@@ -391,6 +394,155 @@ class TestSQLiteTools(unittest.TestCase):
 
     def test_check_reports_sqlite(self):
         self.assertEqual(server.run_check(), 0)
+
+
+class TestActiveArchive(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.sqlite_cfg = {"MEMORY_BACKEND": "sqlite", "MEMORY_DB_PATH": str(Path(self.temp.name) / "memory.db")}
+        self.remote_cfg = {
+            "WEKNORA_BASE_URL": "http://localhost", "WEKNORA_KB_ID": "active",
+            "WEKNORA_ARCHIVE_KB_ID": "archive", "MEMORY_ARCHIVE_STATE_PATH": str(Path(self.temp.name) / "ops.db"),
+        }
+
+    def test_sqlite_preview_stays_bound_and_restore_replays_across_process_connections(self):
+        backend = server.SQLiteBackend(self.sqlite_cfg)
+        entries = [backend.create_doc(f"[L3-Project] Fixture {i}", f"Unique note {i}\n")[0] for i in range(3)]
+        first, changed, last = entries
+        with mock.patch("server.load_config", return_value=self.sqlite_cfg):
+            preview = server.tool_archive_preview({"doc_ids": entries})
+            self.assertEqual([item["number"] for item in preview["items"]], [1, 2, 3])
+            self.assertEqual(len(backend.list_docs()), 3)
+            self.assertEqual(backend.list_archive(), [])
+            args = {"preview_id": preview["preview_id"], "confirm": True}
+            with closing(backend._connect()) as conn, conn:
+                conn.execute("UPDATE docs SET content=? WHERE id=?", ("Changed while pending", changed))
+            result = server.tool_archive_commit(args)
+            self.assertEqual([row["status"] for row in result["results"]], ["archived", "changed", "archived"])
+            self.assertEqual(server.tool_archive_commit(args), result)
+            self.assertEqual([row["id"] for row in backend.list_docs()], [changed])
+            self.assertNotIn(first, {hit["doc_id"] for hit in backend.search("Unique note 0", 5)})
+            self.assertEqual(backend.read_archive(first)["content"], "Unique note 0\n")
+            self.assertEqual(backend.read_archive(last)["content"], "Unique note 2\n")
+            restore = {"archive_id": first}
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                a, b = pool.map(server.tool_restore, [restore, restore])
+            self.assertEqual(a, b)
+            self.assertEqual(a["action"], "restored")
+            self.assertEqual(a["original_doc_id"], first)
+            self.assertEqual(len(backend.list_docs()), 2)
+            self.assertIn(a["doc_id"], {hit["doc_id"] for hit in backend.search("Unique note 0", 5)})
+            review = server.tool_restore({**restore, "request_id": "later-request"})
+            self.assertEqual(review["action"], "needs_review")
+            self.assertEqual(review["candidates"][0]["doc_id"], a["doc_id"])
+
+    def test_sqlite_archive_failure_rolls_back_snapshot_and_fts(self):
+        backend = server.SQLiteBackend(self.sqlite_cfg)
+        doc_id, _ = backend.create_doc("[L4-SOP] Unused fixture", "Fallback procedure text")
+        with mock.patch("server.load_config", return_value=self.sqlite_cfg):
+            preview = server.tool_archive_preview({"doc_ids": [doc_id]})
+            args = {"preview_id": preview["preview_id"], "confirm": True}
+            with closing(backend._connect()) as conn, conn:
+                conn.execute(
+                    "CREATE TRIGGER skip_remove BEFORE DELETE ON docs BEGIN SELECT RAISE(ABORT, 'test failure'); END"
+                )
+            self.assertEqual(server.tool_archive_commit(args)["results"][0]["status"], "failed")
+            self.assertIsNone(backend.read_archive(doc_id))
+            self.assertEqual(backend.search("Fallback procedure", 5)[0]["doc_id"], doc_id)
+            with closing(backend._connect()) as conn, conn:
+                conn.execute("DROP TRIGGER skip_remove")
+            self.assertEqual(server.tool_archive_commit(args)["results"][0]["status"], "archived")
+            self.assertEqual(backend.search("Fallback procedure", 5), [])
+
+    def test_archive_destination_failure_blocks_pending_batch_and_scope_is_bound(self):
+        backend = server.WeKnoraBackend(self.remote_cfg)
+        with mock.patch("server.load_config", return_value=self.remote_cfg), mock.patch(
+            "server.get_backend", return_value=backend,
+        ), mock.patch.object(backend, "archive_destination", side_effect=[
+            object(), server.ArchiveUnavailable("Archive is offline."),
+        ]) as ready, mock.patch.object(
+            backend, "read_active", return_value={"title": "Test fixture", "content": "original"},
+        ), mock.patch.object(backend, "archive_active") as archive:
+            preview = server.tool_archive_preview({"doc_ids": ["one", "two"]})
+            args = {"preview_id": preview["preview_id"], "confirm": True}
+            result = server.tool_archive_commit(args)
+            self.assertTrue(result["archive_unavailable"])
+            self.assertEqual([row["status"] for row in result["results"]], ["blocked", "blocked"])
+            archive.assert_not_called()
+            self.assertEqual(ready.call_count, 2)
+        with mock.patch("server.load_config", return_value={**self.remote_cfg, "WEKNORA_ARCHIVE_KB_ID": "other"}):
+            self.assertIn("not found", server.tool_archive_commit(args)["error"])
+
+    def test_remote_ambiguous_post_reconciles_without_sending_again(self):
+        backend = server.WeKnoraBackend(self.remote_cfg)
+        log = server.archive_log(backend)
+        remote_doc = {"id": "created", "title": "Fixture", "parse_status": "draft",
+                      "knowledge_base_id": "active", "metadata": {"content": "exact body"}}
+
+        def request(_cfg, method, path, payload=None, **kwargs):
+            if method == "POST":
+                remote_doc["channel"] = payload["channel"]
+                self.assertFalse(kwargs["retry"])
+                raise TimeoutError("response lost")
+            if "/knowledge?" in path:
+                source = urllib.parse.parse_qs(urllib.parse.urlsplit(path).query)["source"][0]
+                self.assertEqual(source, remote_doc["channel"])
+                return 200, {"data": [remote_doc], "total": 1}
+            return 200, {"data": remote_doc}
+
+        with mock.patch.object(server, "api_request", side_effect=request) as api:
+            for _ in range(2):
+                doc_id, verified = backend._operation_document(
+                    log, "fixture", "op", "Fixture", "exact body", status="draft",
+                )
+                self.assertEqual(doc_id, "created")
+                self.assertEqual(verified["content"], "exact body")
+            self.assertEqual(sum(x.args[1] == "POST" for x in api.call_args_list), 1)
+
+    def test_remote_pending_create_is_reconciled_after_reopening_journal(self):
+        backend = server.WeKnoraBackend(self.remote_cfg)
+        remote = {"id": "created", "title": "Fixture", "knowledge_base_id": "active",
+                  "metadata": {"content": "body"}}
+        visible = False
+
+        def request(_cfg, method, path, payload=None, **_opts):
+            if method == "POST":
+                remote["channel"] = payload["channel"]
+                raise TimeoutError("late write")
+            if "/knowledge?" in path:
+                return 200, {"data": [remote] if visible else [], "total": int(visible)}
+            return 200, {"data": remote}
+
+        with mock.patch.object(server, "api_request", side_effect=request) as api:
+            with self.assertRaises(server.ArchivePending):
+                backend._operation_document(server.archive_log(backend), "fixture", "op", "Fixture", "body", status="draft")
+            visible = True
+            doc_id, _ = backend._operation_document(
+                server.archive_log(backend), "fixture", "op", "Fixture", "body", status="draft",
+            )
+            self.assertEqual(doc_id, "created")
+            self.assertEqual(sum(x.args[1] == "POST" for x in api.call_args_list), 1)
+
+    def test_remote_unverified_archive_never_removes_live_memory(self):
+        backend = server.WeKnoraBackend(self.remote_cfg)
+        log = server.archive_log(backend)
+        live = {"title": "Fixture", "content": "exact"}
+        archive = mock.Mock()
+        archive._operation_document.side_effect = server.ArchivePending("Original verification failed.")
+        with mock.patch.object(backend, "_manual_doc", return_value=live), mock.patch.object(
+            server, "list_all_docs", return_value=[],
+        ), mock.patch.object(backend, "_remove_archived") as remove:
+            with self.assertRaises(server.ArchivePending):
+                backend.archive_active(archive, log, "fixture", server._revision(live))
+            remove.assert_not_called()
+
+    @mock.patch("server.get_backend")
+    def test_archive_rejects_duplicates_and_requires_explicit_confirmation(self, backend):
+        self.assertIn("error", server.tool_archive_preview({"doc_ids": ["a", "a"]}))
+        self.assertIn("error", server.tool_archive_preview({"doc_ids": [""]}))
+        self.assertIn("error", server.tool_archive_commit({"preview_id": "a" * 32}))
+        backend.assert_not_called()
 
 
 class TestReadBudget(unittest.TestCase):

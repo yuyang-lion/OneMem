@@ -31,6 +31,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -41,6 +42,7 @@ CATALOG_TITLE_CHAR_LIMIT = 160
 MAX_PAGE_SIZE = 100
 PROFILE_CHAR_LIMIT = 1500
 MAX_CURSOR = 2**31 - 1
+ARCHIVE_BATCH_LIMIT = 30
 
 DEFAULT_ENV_PATHS = [
     Path.cwd() / ".env",
@@ -97,6 +99,7 @@ ENV_KEYS = (
     "WEKNORA_VERIFY_SSL",
     "MEMORY_BACKEND",
     "MEMORY_DB_PATH",
+    "MEMORY_ARCHIVE_STATE_PATH",
     "MEMORY_MCP_HOST",
     "MEMORY_MCP_PORT",
     "MEMORY_MCP_TOKEN",
@@ -189,7 +192,7 @@ def _build_ssl_context(cfg: dict) -> ssl.SSLContext:
     return ssl.create_default_context()
 
 
-def api_request(cfg: dict, method: str, path: str, payload=None):
+def api_request(cfg: dict, method: str, path: str, payload=None, *, retry: bool = True):
     missing = validate_config(cfg)
     if missing:
         raise RuntimeError(
@@ -205,7 +208,8 @@ def api_request(cfg: dict, method: str, path: str, payload=None):
         headers["Content-Type"] = "application/json"
 
     last_err = None
-    for attempt in range(3):
+    attempts = 3 if retry else 1
+    for attempt in range(attempts):
         req = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
             with urllib.request.urlopen(req, context=ctx, timeout=20) as resp:
@@ -216,13 +220,14 @@ def api_request(cfg: dict, method: str, path: str, payload=None):
             return e.code, raw
         except (urllib.error.URLError, ssl.SSLError, TimeoutError, ConnectionResetError) as e:
             last_err = e
-            if attempt < 2:
+            if attempt + 1 < attempts:
                 time.sleep(0.8 * (attempt + 1))
     raise last_err
 
 
-def list_all_docs(cfg: dict) -> list[dict]:
+def list_all_docs(cfg: dict, *, source: str = "", keyword: str = "") -> list[dict]:
     kb_id = cfg["WEKNORA_KB_ID"]
+    filters = urllib.parse.urlencode({k: v for k, v in {"source": source, "keyword": keyword}.items() if v})
     docs = []
     seen_ids = set()
     expected_count = None
@@ -231,7 +236,7 @@ def list_all_docs(cfg: dict) -> list[dict]:
         st, res = api_request(
             cfg,
             "GET",
-            f"/api/v1/knowledge-bases/{kb_id}/knowledge?page={page}&page_size=100",
+            f"/api/v1/knowledge-bases/{kb_id}/knowledge?page={page}&page_size=100" + ("&" + filters if filters else ""),
         )
         if st != 200 or not isinstance(res, dict) or res.get("success") is False:
             raise RuntimeError(f"Unable to list WeKnora memories (page {page}, HTTP {st}).")
@@ -294,6 +299,118 @@ def _is_profile(title: str) -> bool:
 def _memory_level(title: str) -> str:
     fallback = PROFILE_PREFIX if LEGACY_PROFILE_TITLE in title else "other"
     return next((prefix for prefix in MEMORY_PREFIXES if title.startswith(prefix)), fallback)
+
+
+def _digest(*parts: str) -> str:
+    return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def _revision(doc: dict) -> str:
+    return _digest(doc["title"], doc["content"])
+
+
+class ArchiveUnavailable(RuntimeError):
+    """The archive destination is unavailable to the whole batch."""
+
+
+class ArchivePending(RuntimeError):
+    """The outcome of a remote mutation needs reconciliation."""
+
+
+class ArchiveWriteRejected(RuntimeError):
+    """WeKnora returned a definitive rejection before writing."""
+
+    def __init__(self, status: int):
+        super().__init__(f"WeKnora rejected the write (HTTP {status}).")
+        self.status = status
+
+
+class ArchiveLog:
+    """Store previews and mutation receipts without storing memory bodies."""
+
+    def __init__(self, path: Path, scope: str):
+        self.path = path
+        self.scope = scope
+        path.parent.mkdir(parents=True, exist_ok=True)
+        os.close(os.open(path, os.O_CREAT | os.O_WRONLY, 0o600))
+        with closing(self.connect()) as conn, conn:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS memory_archive_operations ("
+                "scope TEXT NOT NULL, stage TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, "
+                "PRIMARY KEY (scope, stage, key))"
+            )
+
+    def connect(self) -> sqlite3.Connection:
+        return sqlite3.connect(str(self.path), timeout=10)
+
+    def _load(self, conn: sqlite3.Connection, stage: str, key: str) -> dict | None:
+        row = conn.execute(
+            "SELECT value FROM memory_archive_operations WHERE scope=? AND stage=? AND key=?",
+            (self.scope, stage, key),
+        ).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def get(self, stage: str, key: str, *, conn: sqlite3.Connection | None = None) -> dict | None:
+        if conn is not None:
+            return self._load(conn, stage, key)
+        with closing(self.connect()) as db:
+            return self._load(db, stage, key)
+
+    def _insert(self, conn: sqlite3.Connection, stage: str, key: str, value: dict) -> tuple[dict, bool]:
+        cur = conn.execute(
+            "INSERT OR IGNORE INTO memory_archive_operations VALUES (?,?,?,?)",
+            (self.scope, stage, key, json.dumps(value, ensure_ascii=False)),
+        )
+        return (value, True) if cur.rowcount else (self._load(conn, stage, key), False)
+
+    def remember(
+        self, stage: str, key: str, value: dict, *, conn: sqlite3.Connection | None = None,
+    ) -> tuple[dict, bool]:
+        if conn is not None:
+            return self._insert(conn, stage, key, value)
+        with closing(self.connect()) as db, db:
+            return self._insert(db, stage, key, value)
+
+    def forget(self, stage: str, key: str, value: dict) -> None:
+        with closing(self.connect()) as conn, conn:
+            conn.execute(
+                "DELETE FROM memory_archive_operations WHERE scope=? AND stage=? AND key=? AND value=?",
+                (self.scope, stage, key, json.dumps(value, ensure_ascii=False)),
+            )
+
+
+def archive_log(backend) -> ArchiveLog:
+    if backend.name == "sqlite":
+        return ArchiveLog(backend.path, "sqlite")
+    cfg = backend.cfg
+    path = cfg.get("MEMORY_ARCHIVE_STATE_PATH") or "~/.config/memory-mcp/archive-operations.db"
+    scope = _digest(cfg.get("WEKNORA_BASE_URL", "").rstrip("/"), cfg["WEKNORA_KB_ID"],
+                    (cfg.get("WEKNORA_ARCHIVE_KB_ID") or "").strip())
+    return ArchiveLog(Path(path).expanduser(), scope)
+
+
+def _restore_conflicts(active: list[dict], title: str, current_id: str) -> dict | None:
+    candidates = [
+        {"doc_id": doc["id"], "title": doc.get("title") or ""}
+        for doc in active if doc.get("title") == title or (_is_profile(title) and _is_profile(doc.get("title") or ""))
+    ]
+    if current_id and not any(doc["doc_id"] == current_id for doc in candidates):
+        return {"error": "current_doc_id must be a matching active memory."}
+    conflicts = [doc for doc in candidates if doc["doc_id"] != current_id]
+    if conflicts:
+        return {"action": "needs_review", "candidates": conflicts,
+                "message": "Confirm which active memory to replace using current_doc_id."}
+    return None
+
+
+def _restored(entry: dict, doc_id: str, current_id: str, replaced_archive_id: str | None, index_status: str) -> dict:
+    result = {
+        "action": "restored", "archive_id": entry["archive_id"], "original_doc_id": entry["original_doc_id"],
+        "doc_id": doc_id, "title": entry["title"], "parse_status": index_status,
+    }
+    if current_id:
+        result.update(replaced_doc_id=current_id, replaced_archive_id=replaced_archive_id, delete_status=200)
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -444,7 +561,204 @@ class WeKnoraBackend:
         content = metadata.get("content") if isinstance(metadata, dict) else None
         if not isinstance(doc.get("title"), str) or not isinstance(content, str):
             raise RuntimeError("WeKnora did not return the original Markdown for this document.")
-        return {"title": doc["title"], "content": content, "created_at": doc.get("created_at")}
+        return {"title": doc["title"], "content": content, "created_at": doc.get("created_at"),
+                "parse_status": doc.get("parse_status")}
+
+    def archive_destination(self):
+        try:
+            archive = self._archive_backend()
+            if archive is None:
+                raise ArchiveUnavailable("Set WEKNORA_ARCHIVE_KB_ID to enable active memory archiving.")
+            kb_id = archive.cfg["WEKNORA_KB_ID"]
+            status, payload = api_request(self.cfg, "GET", f"/api/v1/knowledge-bases/{urllib.parse.quote(kb_id, safe='')}")
+            kb = payload.get("data") if isinstance(payload, dict) and payload.get("success") is not False else None
+            if status != 200 or not isinstance(kb, dict) or kb.get("id") != kb_id:
+                raise ArchiveUnavailable(f"Cannot verify the configured archive knowledge base (HTTP {status}).")
+        except (RuntimeError, OSError, ValueError) as error:
+            raise ArchiveUnavailable(str(error)) from error
+        return archive
+
+    def read_active(self, doc_id: str) -> dict | None:
+        return self._manual_doc(doc_id)
+
+    def _create_once(self, title: str, body: str, status: str, channel: str) -> str | None:
+        kb_id = urllib.parse.quote(self.cfg["WEKNORA_KB_ID"], safe="")
+        code, payload = api_request(
+            self.cfg, "POST", f"/api/v1/knowledge-bases/{kb_id}/knowledge/manual",
+            {"title": title, "content": body, "status": status, "channel": channel}, retry=False,
+        )
+        if code in (400, 401, 403, 404, 405, 413, 422):
+            raise ArchiveWriteRejected(code)
+        if 200 <= code < 300 and isinstance(payload, dict) and payload.get("success") is not False:
+            doc = payload.get("data")
+            doc_id = doc.get("id") if isinstance(doc, dict) else None
+            if isinstance(doc_id, str) and doc_id:
+                return doc_id
+        return None
+
+    def _operation_document(
+        self, log: ArchiveLog, stage: str, key: str, title: str, body: str, *, status: str,
+    ) -> tuple[str, dict]:
+        receipt = log.get(stage, key)
+        if not receipt:
+            channel = "onemem-" + _digest(log.scope, stage, key)[:24]
+            attempt_stage = stage + "_attempt"
+            claim = {"channel": channel}
+            _, acquired = log.remember(attempt_stage, key, claim)
+            doc_id = None
+            if acquired:
+                try:
+                    doc_id = self._create_once(title, body, status, channel)
+                except ArchiveWriteRejected:
+                    log.forget(attempt_stage, key, claim)
+                    raise
+                except (OSError, ValueError):
+                    pass
+            if not doc_id:
+                docs = list_all_docs(self.cfg, source=channel)
+                candidates = [doc["id"] for doc in docs if doc.get("channel") == channel and doc.get("title") == title]
+                if len(candidates) != 1:
+                    raise ArchivePending("The write is not confirmed. Retry the same operation to reconcile it.")
+                doc_id = candidates[0]
+            receipt, _ = log.remember(stage, key, {"doc_id": doc_id})
+        doc_id = receipt["doc_id"]
+        saved = self._manual_doc(doc_id)
+        if saved is None or saved["title"] != title or saved["content"] != body:
+            raise ArchivePending("The saved original Markdown could not be verified.")
+        return doc_id, saved
+
+    def _snapshot_key(self, doc_id: str, revision: str) -> str:
+        return _digest(doc_id, revision)
+
+    def _save_verified_snapshot(self, archive, log: ArchiveLog, doc_id: str, live: dict) -> str:
+        title = f"{ARCHIVE_PREFIX} {doc_id} {live['title']}"
+        body = json.dumps({"title": live["title"], "content": live["content"]}, ensure_ascii=False)
+        key = self._snapshot_key(doc_id, _revision(live))
+        if not log.get("archive_snapshot", key) and not log.get("archive_snapshot_attempt", key):
+            # Reuse an exact snapshot left by the existing supersede flow.
+            for item in list_all_docs(archive.cfg, keyword=doc_id):
+                if item.get("title") == title:
+                    saved = archive._manual_doc(item["id"])
+                    if saved and saved["title"] == title and saved["content"] == body:
+                        log.remember("archive_snapshot", key, {"doc_id": item["id"]})
+                        break
+        try:
+            snapshot_id, _ = archive._operation_document(log, "archive_snapshot", key, title, body, status="draft")
+        except ArchiveWriteRejected as error:
+            if error.status in (401, 403, 404, 405):
+                raise ArchiveUnavailable(str(error)) from error
+            raise
+        return snapshot_id
+
+    def _remove_archived(self, doc_id: str, revision: str, archive_id: str) -> dict:
+        # Compare the source again only after verifying the archive copy.
+        live = self._manual_doc(doc_id)
+        if live is None:
+            return {"status": "archived", "archive_id": archive_id}
+        if _revision(live) != revision:
+            return {"status": "changed", "archive_id": archive_id, "message": "Preview the changed memory again."}
+        path = f"/api/v1/knowledge/{urllib.parse.quote(doc_id, safe='')}"
+        try:
+            status, _ = api_request(self.cfg, "DELETE", path, retry=False)
+        except (OSError, ValueError):
+            status = None
+        for delay in (0, 0.1, 0.2):
+            if delay:
+                time.sleep(delay)
+            current = self._manual_doc(doc_id)
+            if current is None:
+                return {"status": "archived", "archive_id": archive_id}
+            if _revision(current) != revision:
+                return {"status": "changed", "archive_id": archive_id, "message": "The active memory changed."}
+        if status in (400, 401, 403, 405, 422):
+            return {"status": "failed", "archive_id": archive_id,
+                    "message": f"WeKnora rejected removal (HTTP {status}). The verified archive is available."}
+        return {"status": "pending", "archive_id": archive_id,
+                "message": "The archive was saved. Active removal is not yet confirmed. Retry the same operation."}
+
+    def archive_active(self, archive, log: ArchiveLog, doc_id: str, revision: str) -> dict:
+        live = self._manual_doc(doc_id)
+        if live is None:
+            receipt = log.get("archive_snapshot", self._snapshot_key(doc_id, revision))
+            saved = self.read_archive(receipt["doc_id"]) if receipt else None
+            if saved and saved["original_doc_id"] == doc_id and _revision(saved) == revision:
+                return {"status": "archived", "archive_id": saved["archive_id"]}
+            return {"status": "missing", "message": "Active memory no longer exists."}
+        if _revision(live) != revision:
+            return {"status": "changed", "message": "Preview the changed memory again."}
+        archive_id = self._save_verified_snapshot(archive, log, doc_id, live)
+        return self._remove_archived(doc_id, revision, archive_id)
+
+    def _replacement_snapshot(self, archive, log: ArchiveLog, current_id: str, revision: str) -> str:
+        receipt = log.get("archive_snapshot", self._snapshot_key(current_id, revision))
+        if receipt:
+            saved = self.read_archive(receipt["doc_id"])
+            if saved and saved["original_doc_id"] == current_id and _revision(saved) == revision:
+                return saved["archive_id"]
+            raise ArchivePending("The current memory's archive could not be verified.")
+        live = self._manual_doc(current_id)
+        if live is None or _revision(live) != revision:
+            raise ArchivePending("The current memory changed before it could be archived.")
+        return self._save_verified_snapshot(archive, log, current_id, live)
+
+    def restore_active(self, archive, log: ArchiveLog, entry: dict, current_id: str, key: str) -> dict:
+        if receipt := log.get("restore_done", key):
+            return receipt
+        title = entry["title"]
+        target = _digest(PROFILE_PREFIX if _is_profile(title) else title)
+        owner = {"operation": key, "archive_id": entry["archive_id"]}
+        claim, _ = log.remember("restore_target", target, owner)
+        if claim != owner:
+            return {"action": "pending", "archive_id": entry["archive_id"],
+                    "pending_archive_id": claim["archive_id"],
+                    "message": "Another restore of this memory is pending. Reconcile it first."}
+        try:
+            if receipt := log.get("restore_done", key):
+                return receipt
+            plan = log.get("restore_plan", key)
+            if plan is None:
+                if conflict := _restore_conflicts(self.list_docs(), title, current_id):
+                    return conflict
+                live = self._manual_doc(current_id) if current_id else None
+                if current_id and (live is None or _restore_conflicts(
+                    [{"id": current_id, "title": live["title"]}], title, current_id,
+                )):
+                    return {"error": "The current memory changed. Check it again before restoring."}
+                plan, _ = log.remember("restore_plan", key, {
+                    "archive_revision": _revision(entry), "current_revision": _revision(live) if live else None,
+                })
+            elif plan["archive_revision"] != _revision(entry):
+                return {"error": "The archive changed. Confirm the intended version again."}
+
+            # Continue a confirmed write by its marker without treating it as a new conflict.
+            elif not log.get("restore_document_attempt", key) and not log.get("restore_document", key):
+                if conflict := _restore_conflicts(self.list_docs(), title, current_id):
+                    return conflict
+                live = self._manual_doc(current_id) if current_id else None
+                if current_id and (live is None or _revision(live) != plan["current_revision"]):
+                    return {"error": "The current memory changed. Check it again before restoring."}
+
+            replaced_archive_id = None
+            if current_id:
+                replaced_archive_id = self._replacement_snapshot(archive, log, current_id, plan["current_revision"])
+            new_id, saved = self._operation_document(log, "restore_document", key, title, entry["content"], status="publish")
+            if current_id:
+                if new_id == current_id:
+                    raise ArchivePending("WeKnora returned the current memory ID. No removal was attempted.")
+                removal = self._remove_archived(current_id, plan["current_revision"], replaced_archive_id)
+                if removal["status"] != "archived":
+                    return {"action": "pending" if removal["status"] == "pending" else "needs_review",
+                            "doc_id": new_id, "archive_id": entry["archive_id"],
+                            "replaced_doc_id": current_id, "replaced_archive_id": replaced_archive_id,
+                            "message": removal["message"]}
+            result = _restored(entry, new_id, current_id, replaced_archive_id, saved["parse_status"] or "unknown")
+            receipt, _ = log.remember("restore_done", key, result)
+            return receipt
+        finally:
+            if log.get("restore_done", key) or (
+                not log.get("restore_document_attempt", key) and not log.get("restore_document", key)
+            ):
+                log.forget("restore_target", target, owner)
 
     def archive_doc(self, doc_id: str) -> str | None:
         archive = self._archive_backend()
@@ -657,19 +971,22 @@ class SQLiteBackend:
             conn.close()
         return row["content"] if row else ""
 
+    def _insert_doc(self, conn: sqlite3.Connection, doc_id: str, title: str, body: str) -> None:
+        now = datetime.datetime.now().isoformat(timespec="seconds")
+        cur = conn.execute(
+            "INSERT INTO docs (id, title, content, created_at, updated_at) VALUES (?,?,?,?,?)",
+            (doc_id, title, body, now, now),
+        )
+        if self.fts:
+            conn.execute(
+                "INSERT INTO docs_fts (rowid, title, content) VALUES (?,?,?)", (cur.lastrowid, title, body)
+            )
+
     def create_doc(self, title: str, body: str):
         new_id = uuid.uuid4().hex
-        now = datetime.datetime.now().isoformat(timespec="seconds")
         conn = self._connect()
         try:
-            cur = conn.execute(
-                "INSERT INTO docs (id, title, content, created_at, updated_at) VALUES (?,?,?,?,?)",
-                (new_id, title, body, now, now),
-            )
-            if self.fts:
-                conn.execute(
-                    "INSERT INTO docs_fts (rowid, title, content) VALUES (?,?,?)", (cur.lastrowid, title, body)
-                )
+            self._insert_doc(conn, new_id, title, body)
             conn.commit()
         except sqlite3.Error as e:
             conn.rollback()
@@ -678,15 +995,18 @@ class SQLiteBackend:
             conn.close()
         return new_id, None
 
+    def _remove_doc(self, conn: sqlite3.Connection, rowid: int, doc_id: str) -> None:
+        if self.fts:
+            conn.execute("DELETE FROM docs_fts WHERE rowid = ?", (rowid,))
+        conn.execute("DELETE FROM docs WHERE id = ?", (doc_id,))
+
     def delete_doc(self, doc_id: str) -> int:
         conn = self._connect()
         try:
             row = conn.execute("SELECT rowid FROM docs WHERE id = ?", (doc_id,)).fetchone()
             if not row:
                 return 404
-            if self.fts:
-                conn.execute("DELETE FROM docs_fts WHERE rowid = ?", (row[0],))
-            conn.execute("DELETE FROM docs WHERE id = ?", (doc_id,))
+            self._remove_doc(conn, row[0], doc_id)
             conn.commit()
             return 200
         except sqlite3.Error:
@@ -708,6 +1028,61 @@ class SQLiteBackend:
                 return doc_id if row else None
         finally:
             conn.close()
+
+    def archive_destination(self):
+        return self
+
+    def read_active(self, doc_id: str) -> dict | None:
+        with closing(self._connect()) as conn:
+            row = conn.execute("SELECT title, content FROM docs WHERE id=?", (doc_id,)).fetchone()
+            return dict(row) if row else None
+
+    def _archive_row(self, conn: sqlite3.Connection, doc_id: str, row: sqlite3.Row) -> None:
+        conn.execute(
+            "INSERT OR IGNORE INTO memory_archive VALUES (?,?,?,?)",
+            (doc_id, row["title"], row["content"], datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")),
+        )
+        archived = conn.execute("SELECT title,content FROM memory_archive WHERE original_doc_id=?", (doc_id,)).fetchone()
+        if not archived or archived["title"] != row["title"] or archived["content"] != row["content"]:
+            raise RuntimeError("The archived original does not match the active memory.")
+
+    def archive_active(self, _archive, _log: ArchiveLog, doc_id: str, revision: str) -> dict:
+        with closing(self._connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT rowid,title,content FROM docs WHERE id=?", (doc_id,)).fetchone()
+            if not row:
+                saved = conn.execute(
+                    "SELECT title,content FROM memory_archive WHERE original_doc_id=?", (doc_id,),
+                ).fetchone()
+                if saved and _revision(saved) == revision:
+                    return {"status": "archived", "archive_id": doc_id}
+                return {"status": "missing", "message": "Active memory no longer exists."}
+            if _revision(row) != revision:
+                return {"status": "changed", "message": "Preview the changed memory again."}
+            self._archive_row(conn, doc_id, row)
+            self._remove_doc(conn, row["rowid"], doc_id)
+            return {"status": "archived", "archive_id": doc_id}
+
+    def restore_active(self, _archive, log: ArchiveLog, entry: dict, current_id: str, key: str) -> dict:
+        title, content = entry["title"], entry["content"]
+        with closing(self._connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if receipt := log.get("restore_done", key, conn=conn):
+                return receipt
+            where = "title=? OR (" + SQLITE_PROFILE_FILTER + ")" if _is_profile(title) else "title=?"
+            rows = conn.execute("SELECT id,title FROM docs WHERE " + where, (title,))
+            if conflict := _restore_conflicts([dict(row) for row in rows], title, current_id):
+                return conflict
+            if current_id:
+                row = conn.execute("SELECT rowid,title,content FROM docs WHERE id=?", (current_id,)).fetchone()
+                self._archive_row(conn, current_id, row)
+            new_id = uuid.uuid4().hex
+            self._insert_doc(conn, new_id, title, content)
+            if current_id:
+                self._remove_doc(conn, row["rowid"], current_id)
+            result = _restored(entry, new_id, current_id, current_id or None, "completed")
+            log.remember("restore_done", key, result, conn=conn)
+            return result
 
     def list_archive(self) -> list[dict]:
         conn = self._connect()
@@ -1023,6 +1398,83 @@ def tool_supersede(args: dict) -> dict:
     return out
 
 
+def tool_archive_preview(args: dict) -> dict:
+    doc_ids = args.get("doc_ids")
+    if (not isinstance(doc_ids, list) or not 1 <= len(doc_ids) <= ARCHIVE_BATCH_LIMIT
+            or any(not isinstance(doc_id, str) or not doc_id or doc_id != doc_id.strip() for doc_id in doc_ids)):
+        return {"error": f"Provide 1 to {ARCHIVE_BATCH_LIMIT} active memory IDs in doc_ids."}
+    if len(set(doc_ids)) != len(doc_ids):
+        return {"error": "Each active memory ID must appear only once."}
+    backend = get_backend(load_config())
+    try:
+        backend.archive_destination()
+    except ArchiveUnavailable as error:
+        return {"error": str(error)}
+    log = archive_log(backend)
+    items = []
+    for number, doc_id in enumerate(doc_ids, 1):
+        item = {"number": number, "doc_id": doc_id}
+        try:
+            live = backend.read_active(doc_id)
+            if live is None:
+                item.update(status="missing", message="Active memory not found.")
+            else:
+                item.update(status="ready", title=live["title"], revision=_revision(live))
+        except (RuntimeError, OSError, ValueError, sqlite3.Error) as error:
+            item.update(status="unavailable", message=str(error))
+        items.append(item)
+    preview_id = uuid.uuid4().hex
+    log.remember("archive_preview", preview_id, {"items": items})
+    return {"action": "confirm_archive", "preview_id": preview_id, "items": items,
+            "message": "Show the exact ready items to the user. Commit only after the user confirms that selection."}
+
+
+def tool_archive_commit(args: dict) -> dict:
+    preview_id = args.get("preview_id")
+    if args.get("confirm") is not True or not isinstance(preview_id, str) or not re.fullmatch(r"[0-9a-f]{32}", preview_id):
+        return {"error": "A preview_id and explicit confirm=true are required."}
+    backend = get_backend(load_config())
+    log = archive_log(backend)
+    preview = log.get("archive_preview", preview_id)
+    if preview is None:
+        return {"error": "Archive preview not found for this backend. Preview the selection again."}
+    results = []
+    archive = None
+    blocked = None
+    for item in preview["items"]:
+        result = {field: item[field] for field in ("number", "doc_id", "title", "message") if field in item}
+        key = _digest(preview_id, item["doc_id"])
+        if item["status"] != "ready":
+            result["status"] = item["status"]
+        elif receipt := log.get("archive_item", key):
+            result.update(receipt)
+        elif blocked:
+            result.update(status="blocked", message=blocked)
+        else:
+            try:
+                if archive is None:
+                    archive = backend.archive_destination()
+                outcome = backend.archive_active(archive, log, item["doc_id"], item["revision"])
+                if outcome["status"] in ("archived", "changed", "missing"):
+                    outcome, _ = log.remember("archive_item", key, outcome)
+                result.update(outcome)
+            except ArchiveUnavailable as error:
+                blocked = str(error)
+                result.update(status="blocked", message=blocked)
+            except ArchivePending as error:
+                result.update(status="pending", message=str(error))
+            except (RuntimeError, OSError, ValueError, sqlite3.Error) as error:
+                result.update(status="failed", message=str(error))
+            if result["status"] in ("pending", "failed") and backend.name == "weknora":
+                try:
+                    backend.archive_destination()
+                except ArchiveUnavailable as error:
+                    blocked = str(error)
+        results.append(result)
+    return {"action": "archive_batch", "preview_id": preview_id, "results": results,
+            "archive_unavailable": blocked is not None}
+
+
 def tool_archive_list(args: dict) -> dict:
     be = get_backend(load_config())
     archive_id = str(args.get("archive_id") or "").strip()
@@ -1036,41 +1488,28 @@ def tool_archive_list(args: dict) -> dict:
 def tool_restore(args: dict) -> dict:
     archive_id = str(args.get("archive_id") or "").strip()
     current_id = str(args.get("current_doc_id") or "").strip()
+    request_id = args.get("request_id", "")
     if not archive_id:
         return {"error": "archive_id is required"}
+    if not isinstance(request_id, str) or len(request_id) > 128:
+        return {"error": "request_id must be a string of at most 128 characters."}
     be = get_backend(load_config())
-    entry = be.read_archive(archive_id)
-    if not entry:
-        return {"error": "Archived memory not found."}
-    title, content = entry["title"], entry["content"]
-    if has_secret(title + "\n" + content):
-        return {"error": "Refused: archived memory contains a potential credential."}
-
-    active = be.list_docs()
-    if current_id and not any(doc["id"] == current_id for doc in active):
-        return {"error": "current_doc_id is not an active memory."}
-    conflicts = []
-    for doc in active:
-        active_title = doc.get("title") or ""
-        same_profile = title.startswith("[L0-Profile]") and active_title.startswith("[L0-Profile]")
-        if doc["id"] != current_id and (active_title == title or same_profile):
-            conflicts.append({"doc_id": doc["id"], "title": active_title})
-    if conflicts:
-        return {"action": "needs_review", "candidates": conflicts,
-                "message": "Choose the active memory to replace using current_doc_id. No memory was changed."}
-
-    new_id, replaced_archive_id, error = _write_replacement(be, title, content, current_id)
-    if error:
-        return {"error": error}
-    if new_id == current_id:
-        return {"error": "Backend returned the current ID as the replacement. No deletion was attempted."}
-    result = {"action": "restored", "archive_id": archive_id, "doc_id": new_id, "title": title}
-    if current_id:
-        result["replaced_doc_id"] = current_id
-        result["delete_status"] = be.delete_doc(current_id)
-        if replaced_archive_id:
-            result["replaced_archive_id"] = replaced_archive_id
-    return result
+    try:
+        archive = be.archive_destination()
+        log = archive_log(be)
+        key = _digest(archive_id, current_id, request_id)
+        if receipt := log.get("restore_done", key):
+            return receipt
+        entry = be.read_archive(archive_id)
+        if not entry:
+            return {"error": "Archived memory not found."}
+        if has_secret(entry["title"] + "\n" + entry["content"]):
+            return {"error": "Refused: archived memory contains a potential credential."}
+        return be.restore_active(archive, log, entry, current_id, key)
+    except ArchivePending as error:
+        return {"action": "pending", "archive_id": archive_id, "message": str(error)}
+    except (ArchiveUnavailable, ArchiveWriteRejected) as error:
+        return {"error": str(error)}
 
 
 def tool_list(args: dict) -> dict:
@@ -1207,6 +1646,35 @@ TOOLS = [
         "inputSchema": {"type": "object", "properties": {}, "required": []},
     },
     {
+        "name": "memory_archive_preview",
+        "description": (
+            "Preview active memories selected by the user. Use memory_list or memory_search to find their IDs, "
+            "show the numbered ready items, and wait for the user to confirm the exact list before committing."
+        ),
+        "annotations": {"readOnlyHint": True},
+        "inputSchema": {
+            "type": "object",
+            "properties": {"doc_ids": {
+                "type": "array", "minItems": 1, "maxItems": ARCHIVE_BATCH_LIMIT, "uniqueItems": True,
+                "items": {"type": "string"},
+            }},
+            "required": ["doc_ids"],
+        },
+    },
+    {
+        "name": "memory_archive_commit",
+        "description": (
+            "Archive the exact previewed selection after user confirmation. Changed memories are skipped. "
+            "Reuse the same preview_id on retry to reconcile pending results without repeating completed writes."
+        ),
+        "annotations": {"destructiveHint": True, "idempotentHint": True},
+        "inputSchema": {
+            "type": "object",
+            "properties": {"preview_id": {"type": "string"}, "confirm": {"type": "boolean"}},
+            "required": ["preview_id", "confirm"],
+        },
+    },
+    {
         "name": "memory_archive_list",
         "description": "List archived versions, or read the full Markdown for one archive ID.",
         "annotations": {"readOnlyHint": True},
@@ -1216,11 +1684,17 @@ TOOLS = [
     },
     {
         "name": "memory_restore",
-        "description": "Restore an archived version as an active memory. Pass current_doc_id only after confirming which active version should be replaced.",
-        "annotations": {"destructiveHint": True},
+        "description": (
+            "Restore an archived version. Pass current_doc_id only after confirming the matching active version to replace. "
+            "Retry with the same arguments. Pass a fresh request_id only for a new, explicitly requested restore."
+        ),
+        "annotations": {"destructiveHint": True, "idempotentHint": True},
         "inputSchema": {
             "type": "object",
-            "properties": {"archive_id": {"type": "string"}, "current_doc_id": {"type": "string"}},
+            "properties": {
+                "archive_id": {"type": "string"}, "current_doc_id": {"type": "string"},
+                "request_id": {"type": "string", "maxLength": 128},
+            },
             "required": ["archive_id"],
         },
     },
@@ -1234,6 +1708,8 @@ TOOL_HANDLERS = {
     "memory_supersede": tool_supersede,
     "memory_list": tool_list,
     "memory_stats": tool_stats,
+    "memory_archive_preview": tool_archive_preview,
+    "memory_archive_commit": tool_archive_commit,
     "memory_archive_list": tool_archive_list,
     "memory_restore": tool_restore,
 }

@@ -38,7 +38,7 @@
 | 场景 | 触发条件 | 核心链路与安全机制 | 关键调用 |
 | :--- | :--- | :--- | :--- |
 | **1. 自动读取** | 新会话涉及偏好/历史项目 | 本地 7 端（`stdio` / API）→ Memory MCP v2.0 → WeKnora `<2ms` 内网拉取 `[L0-Profile]` + 混合检索 | `memory_get_core_profile()` / `memory_search()` |
-| **2. 自动写入查重** | 产生新偏好、ADR、SOP 或口头“记住这个” | 写前正则拦截密钥 / JWT / DB URI / 私钥 / 密码 → 自动补前缀 `[L1-Pref]`/`[L4-SOP]` → **先写后删**（写入成功再删旧） | `memory_upsert(type, title, content)` |
+| **2. 自动写入查重** | 产生新偏好、ADR、SOP 或口头“记住这个” | 写前检查凭据与相似记忆。相同范围的同名变更先展示差异，等待确认 | `memory_upsert(type, title, content)` / `memory_merge_commit` |
 | **3. 冲突淘汰** | 偏好变更或旧技术选型被推翻 | `memory_list` 定位旧 `doc_id` → **先写入**带 `Supersedes` 演进说明的新版 → 成功后再 `DELETE` 旧文档 | `memory_supersede(old_doc_id, ...)` |
 | **4. Mac 关机手机用** | Mac 关机或外出使用 iOS / ChatGPT Web | 手机端 `HTTPS + Bearer Token` → Tailscale Funnel / Caddy（Let's Encrypt 443）→ 云端 `:3789` → 同机 WeKnora `127.0.0.1:8080` | `POST /memory-mcp`（恒定时间鉴权） |
 
@@ -49,7 +49,7 @@
 > **交互式判定演示（五语言）**：打开 [docs/memory-decision-flow.html](./docs/memory-decision-flow.html) 可点击「长期偏好」「整份 PRD/手册」「推翻旧决策」「含敏感凭据」4 类场景，直观查看三道判定门控：
 > 1. **敏感凭据硬拦截**：命中 `sk-*` / `sk_live_*` / `ghp_*` / `AIza*` / `AKIA*` / `xox*-` / `mmcp_` / JWT / 带凭据 DB URI / 私钥 / 明文密码直接 `Refused`；
 > 2. **长期价值与信噪比评估**：整份 PRD / 手册 / 源码 / 流水账留在 GitHub（防记忆污染），仅按需提炼 `[L3-Project]` 摘要进 `mem`；
-> 3. **L0–L4 分层与冲突路由**：新增/更新走 `memory_upsert`（先写后删），推翻旧决策先 `memory_list` 查旧 ID 再 `memory_supersede` 先写新、后删旧。
+> 3. 新增记忆使用 `memory_upsert`。若返回待审阅差异，先请用户选择。明确推翻不同标题的旧决策时，可在同类型、同范围内使用 `memory_supersede`。
 
 ---
 
@@ -57,9 +57,9 @@
 
 - **单一真相源（SSOT）**：单一存储后端同时承担持久化与检索——**WeKnora**（Vector + BM25 混合语义检索，进阶）或本地 **SQLite**（FTS5 关键词 / 中文子串检索，零部署），彻底消除多端同步漂移。
 - **双存储后端（`MEMORY_BACKEND`）**：`sqlite`（零部署）/ `weknora`（缺省，既有部署零改动）；五个 MCP 工具与安全门控在两个后端上行为一致。
-- **先写后删，不丢记忆**：`memory_upsert` / `memory_supersede` 先写入新文档、成功后才删除旧文档，写入失败时旧记忆保留。
+- **归档后再合并**。确认后先保存原文并验证新记录，再移出旧记录。新记录仍在索引中时，可以重试同一个预览。
 - **5 层结构化记忆模型**：自动规范化前缀（`[L0-Profile]` / `[L1-Pref]` / `[L2-ADR]` / `[L3-Project]` / `[L4-SOP]`），单知识库清晰分层。
-- **防写烂与写前安全门控**：内置敏感凭据正则拦截（`sk-*`、`sk_live_*`、`ghp_*`、`AIza*`、`AKIA*`、`xox*-`、`mmcp_`、JWT、DB URI、私钥块、明文密码/`api_key=`）、同名查重**先写后删**、`memory_supersede` 冲突淘汰，以及支持超过 1000 条记忆的动态分页。
+- **写前安全门控**。内置敏感凭据扫描、按类型和范围查重，以及支持超过 1000 条记忆的动态分页。
 - **双协议传输**：同时支持本地 `stdio` 与云端 7×24 `Streamable HTTP`（恒定时间 Bearer Token 鉴权 + `/health` 探活）。
 - **零依赖 & 一键部署**：提供交互式 `install.sh`、Docker Compose（含可选 Caddy 自动 HTTPS）、Linux `systemd`、Render / Railway 云平台一键部署与 `pip` 安装。
 - **数据主权兜底**：内置 `backup_to_markdown.py` 单向只读导出，随时将全部记忆导出为本地 Markdown，无供应商锁定。
@@ -186,8 +186,10 @@ personal-memory-mcp --check
 | `memory_get_core_profile` | 读取核心画像前 1,500 字、活跃记忆总数和最近更新的最多 30 条目录 |
 | `memory_read_core_profile` | 按 `doc_id`、`offset`、`revision` 继续读取超长核心画像 |
 | `memory_search` | 调用 WeKnora Vector + BM25 混合语义检索（支持按层级过滤） |
-| `memory_upsert` | 拦截敏感凭据并标准化标题，同名更新先写后删。新标题命中相似记忆时返回 `needs_review` 和候选 ID |
-| `memory_supersede` | 写入带演进说明的新版，确认新 ID 后按 `doc_id` 删除过时记忆 |
+| `memory_upsert` | 新建记忆或返回现有 ID。遇到同范围的同名变更或疑似重复时返回差异供确认 |
+| `memory_merge_preview` | 查看选定原文，再为同类型、同范围的记忆提供一份合并稿 |
+| `memory_merge_commit` | 用户确认后提交原样草稿，归档旧记忆并发布新稿 |
+| `memory_supersede` | 以不同标题替换同类型、同范围的已选记录。同名变更返回待确认预览 |
 | `memory_list` | 按标题前缀查看活跃目录，传入 `limit` 开启分页 |
 | `memory_stats` | 按需统计活跃记忆总数及各层条数 |
 | `memory_archive_preview` | 按所选活跃记录 ID 生成带编号的归档预览 |
@@ -213,6 +215,14 @@ SQLite 自动保存被替换的历史版本。WeKnora 使用独立知识库，�
 恢复异常时用相同参数重试。只有用户明确要求再次恢复同一个历史版本时，才传入新的 `request_id`。WeKnora 的恢复记录可能正在建立索引，可通过 `parse_status` 查看写回时的状态。
 
 SQLite 把主动归档和恢复的操作记录保存在记忆数据库内。WeKnora 使用本机的 `MEMORY_ARCHIVE_STATE_PATH`，Docker 默认写入持久卷。备份记忆时一并备份该文件。各客户端通过同一个 OneMem 服务执行预览、确认和重试，可共享操作结果。在 WeKnora 外部直接修改记录时，归档的版本检查与上游删除之间仍可能发生并发变更。WeKnora 导入文档若无法取得原始 Markdown，预览会把该条标记为不可归档。
+
+### 在 AI 对话里查重与合并
+
+例如，两个 AI 分别记下「项目 A 用 uv 安装依赖」和「项目 A 用 uv 管包」。写入时发现相似内容，AI 会展示差异，让你决定合并、保留不同标题或取消。同一项目的同名正文变更也需要确认。不同项目的同名记录各自保存。
+
+已有记录可以从搜索结果选中 1–10 条。客户端先用 `memory_merge_preview({"doc_ids":[...]})` 读取原文，再传入拟定的 `title` 和 `content` 生成合并预览。请用户核对保留的信息、冲突和最终正文。确认后，把原样返回的 `draft`、`preview_id` 和 `confirm: true` 传给 `memory_merge_commit`。候选必须具有相同的已知类型和范围，旧记录缺少归属时需要先核对。
+
+合并成功会返回新记忆的 `doc_id` 和各源的 `archive_id`。WeKnora 尚在索引新稿时会返回 `pending`，可用同一个已确认预览重试。预览后若原文或草稿改变，需要重新确认。WeKnora 用向量搜索提出候选，SQLite 用正文一致和词面相似度提出候选。写入新标题时如果查重服务失效，响应会明确提示降级。
 
 ---
 

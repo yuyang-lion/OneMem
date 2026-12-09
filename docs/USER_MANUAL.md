@@ -28,7 +28,7 @@
 | **本地 7 端客户端** | 个人电脑（macOS / Linux） | 通过 `stdio` 或远程 HTTPS API 调用 MCP 工具，在对话中无感读写记忆 |
 | **手机 / ChatGPT 端** | iOS / Web / 任意远程设备 | 通过 `HTTPS + Bearer Token` 直连云端网关，Mac 彻底关机时照常读写 |
 | **Tailscale Funnel / Caddy** | 云主机公网入口（443） | 自动签发正式 Let's Encrypt HTTPS 证书并将 `/memory-mcp` 或 `/mcp` 反代至本机 `:3789` |
-| **Memory MCP v2.0** | 云主机 Docker / systemd（`:3789`）或本地 `stdio` | 写前敏感凭据拦截、5 层标题前缀自动查重、先写后删、冲突淘汰旧文档、提供 5 个精简 MCP 工具 |
+| **Memory MCP v2.0** | 云主机 Docker / systemd（`:3789`）或本地 `stdio` | 写前敏感凭据拦截、按类型和范围查重、确认式合并、归档与恢复 |
 | **存储后端（二选一）** | `MEMORY_BACKEND=weknora`（缺省）或 `sqlite` | **WeKnora**：`127.0.0.1:8080` 内网直连 + Vector/BM25 混合语义检索；**SQLite**：本地单文件 + WAL + FTS5 trigram / `LIKE` 回退 |
 
 ### 2.2 动态架构图四大核心场景详解
@@ -46,8 +46,8 @@
 | 步骤 | 阶段名称 | 详细流转说明 | 核心调用 / 返回 |
 | :--- | :--- | :--- | :--- |
 | **步骤 1/3** | 识别高价值信息触发沉淀 | 对话中出现新的长期偏好、架构决策（ADR）、排障 SOP 或你口头说「记住这个」时，AI 自动调用写入工具。 | `memory_upsert(type, title, content)` |
-| **步骤 2/3** | 写前安全门控 + 前缀查重 | MCP 网关强制正则拦截 `sk-*`、`sk_live_*`、`ghp_*`、`AIza*`、`AKIA*`、`xox*-`、`mmcp_`、JWT、DB URI、私钥块及明文密码；自动补齐 `[L1-Pref]` / `[L4-SOP]` 前缀并定位同名旧文档。 | `has_secret() -> format_title() -> dedup` |
-| **步骤 3/3** | 先写后删写入存储后端 | **先写入新文档**（WeKnora `POST` 或 SQLite `INSERT`），确认成功后再删除同名旧文档，写入失败不丢旧记忆。 | `create_doc -> delete_doc -> { action: "updated" }` |
+| **步骤 2/3** | 写前校验与查重 | OneMem 拦截可识别的敏感凭据，在同类型、同范围内查找候选。 | `memory_upsert` |
+| **步骤 3/3** | 审阅后合并或更新 | 若返回 `needs_review`，先核对差异。确认后保存原文，等新稿可用再移出旧记录。 | `memory_merge_preview` / `memory_merge_commit` |
 
 #### 场景 3：冲突淘汰（偏好变更与旧决策下线）
 
@@ -73,7 +73,7 @@
 
 1. **① 敏感凭据门控（硬拦截）**：命中 `sk-*`、`sk_live_*`、`ghp_*`、`AIza*`、`AKIA*`、`xox*-`、`mmcp_`、JWT、带凭据 DB URI、私钥或明文密码/API Key 时，服务端直接返回 `Refused`，零风险泄露至存储后端。
 2. **② 长期价值与信噪比判断（防记忆污染）**：整份 PRD / SPEC / 使用手册 / 源码 / 一次性流水账不整篇写入 `mem`（留在 GitHub 仓库或独立项目库），仅在需要跨端记忆时提炼 200 字左右 `[L3-Project]` 浓缩卡片。
-3. **③ L0–L4 分层与冲突路由**：新增或更新走 `memory_upsert`（自动前缀 + 先写后删）；推翻历史决策走 `memory_list` → `memory_supersede`（先写入新版再删除旧 `doc_id`）。
+3. **③ L0–L4 分层与冲突路由**。新增使用 `memory_upsert`，收到待审阅差异时等用户确认。明确推翻不同标题的历史决策时，先用 `memory_list` 找到同范围的旧记录，再用 `memory_supersede`。
 
 ---
 
@@ -84,10 +84,10 @@
 | 层级前缀 | 对应 `type` | 适用内容 | 更新策略 |
 | :--- | :--- | :--- | :--- |
 | `[L0-Profile]` | `profile` | 个人核心画像（身份、常用技术栈、本机环境、长期原则） | 固定单文档 `[L0-Profile] 个人核心画像`，写入自动覆盖 |
-| `[L1-Pref]` | `preference` / `habit` | 沟通偏好、代码风格、工作习惯、AI 协作规范 | 同名精确匹配覆盖；推翻时走 `memory_supersede` |
+| `[L1-Pref]` | `preference` / `habit` | 沟通偏好、代码风格、工作习惯、AI 协作规范 | 同类型同范围的同名变更需要确认 |
 | `[L2-ADR]` | `decision` | 关键架构决策记录（自动附加 `YYYY-MM-DD` 日期） | 推翻旧决策时调用 `memory_supersede` 淘汰旧版 |
 | `[L3-Project]` | `project` | 跨会话项目上下文、关键架构总结、里程碑复盘 | 按项目名聚合，持续迭代更新 |
-| `[L4-SOP]` | `playbook` | 可复用的排障手册、部署踩坑记录、标准操作流程 | 同名精确匹配覆盖升级 |
+| `[L4-SOP]` | `playbook` | 可复用的排障手册、部署踩坑记录、标准操作流程 | 同范围的同名变更需要确认 |
 
 ---
 
@@ -196,7 +196,7 @@ python3 src/server.py --check   # 验证配置与 WeKnora 连通性
 ```markdown
 # 长期记忆规则
 1. 读取时机：当任务涉及我的个人偏好、本机环境、历史技术决策或跨项目背景时，自动调用 `memory_get_core_profile` 读取核心画像，或调用 `memory_search` 检索历史记忆。
-2. 写入时机：当我表达新的长期偏好/习惯、做出重要架构决策、解决可复用的复杂故障，或明确说「记住这个」时，自动调用 `memory_upsert` 归档（推翻旧结论时先查出旧 doc_id 再调用 `memory_supersede`），并在回复末尾用一句话提示已归档标题。
+2. 当我表达长期偏好、做出架构决策、解决可复用的问题，或说「记住这个」时，调用 `memory_upsert`。收到 `needs_review` 时展示差异，等我确认后再调用 `memory_merge_commit`。完成后告诉我已保存的标题。
 3. 安全红线：严禁写入任何 API Key、密码、Cookie、Token、私钥等敏感凭据。
 ```
 

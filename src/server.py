@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import difflib
 import hashlib
 import hmac
 import ipaddress
@@ -43,6 +44,9 @@ MAX_PAGE_SIZE = 100
 PROFILE_CHAR_LIMIT = 1500
 MAX_CURSOR = 2**31 - 1
 ARCHIVE_BATCH_LIMIT = 30
+MERGE_SOURCE_LIMIT = 10
+REVIEW_CANDIDATE_LIMIT = 5
+REVIEW_DIFF_LIMIT = 4000
 
 DEFAULT_ENV_PATHS = [
     Path.cwd() / ".env",
@@ -309,8 +313,109 @@ def _revision(doc: dict) -> str:
     return _digest(doc["title"], doc["content"])
 
 
+def _memory_data(doc: dict) -> dict:
+    content = doc["content"]
+    blocks = content.split("\n\n", 2)
+    if len(blocks) != 3 or blocks[0] != "# " + doc["title"]:
+        return {"identity": None, "body": content, "tags": None}
+    header, _, attribution = blocks[1].partition("\n")
+    match = re.fullmatch(r"> Type: ([a-z]+) \| Scope: ([^|]+) \| Status: active(?: \| .+)?", header)
+    if not match:
+        return {"identity": None, "body": content, "tags": None}
+    mtype, scope = match.groups()
+    if (mtype not in TYPE_TO_PREFIX or not scope.strip()
+            or not doc["title"].startswith(TYPE_TO_PREFIX[mtype] + " ")):
+        return {"identity": None, "body": content, "tags": None}
+    tags_header = attribution.partition("\n")[0]
+    tags_text, marker, _ = tags_header.removeprefix("> Tags: ").rpartition(" | Source-Agent: ")
+    tags = None
+    if tags_header.startswith("> Tags: ") and marker:
+        try:
+            parsed = json.loads(tags_text)
+        except ValueError:
+            parsed = tags_text[1:-1].split(", ") if tags_text.startswith("[") and tags_text.endswith("]") else None
+        if isinstance(parsed, list) and all(isinstance(tag, str) for tag in parsed):
+            tags = sorted(set(parsed))
+    return {"identity": (mtype, scope.strip()), "body": blocks[2].strip(), "tags": tags}
+
+
+def _identity(doc: dict) -> tuple[str, str] | None:
+    return _memory_data(doc)["identity"]
+
+
+def _same_title(left: str, right: str) -> bool:
+    return left == right or (_is_profile(left) and _is_profile(right))
+
+
+def _named_documents(backend, title: str, listed: list[dict] | None = None) -> list[dict]:
+    listed = backend.list_docs() if listed is None else listed
+    records = []
+    for item in listed:
+        if _same_title(item.get("title") or "", title):
+            try:
+                doc = backend.read_active(item["id"])
+            except OriginalMarkdownUnavailable:
+                doc = {"title": item["title"], "content": ""}
+            if doc and _same_title(doc["title"], title):
+                records.append({**doc, "id": item["id"]})
+    return records
+
+
+def _slot_conflicts(records: list[dict], title: str, identity: tuple[str, str] | None, ignored: set[str]) -> list[dict]:
+    conflicts = []
+    for doc in records:
+        if doc["id"] in ignored or not _same_title(doc["title"], title):
+            continue
+        actual = _identity(doc)
+        if not actual or not identity or actual == identity:
+            conflicts.append({"doc_id": doc["id"], "title": doc["title"],
+                              "scope": actual[1] if actual else None})
+    return conflicts
+
+
+def _draft(args: dict, lang: str, identity: tuple[str, str] | None = None) -> dict:
+    mtype, scope = identity or (str(args.get("type", "playbook")).strip().lower(),
+                               str(args.get("scope", "global")).strip())
+    title = str(args.get("title") or "").strip()
+    content = str(args.get("content") or "").strip()
+    tags = args.get("tags", [])
+    agent = str(args.get("source_agent", "unknown")).strip()
+    if mtype not in TYPE_TO_PREFIX or not title or not content:
+        raise ValueError("A known memory type, title and content are required.")
+    if not scope or any(c in scope + agent for c in "|\r\n") or "\n" in title or "\r" in title:
+        raise ValueError("Title, scope and source agent must be single-line fields. Scope and source agent cannot contain pipes.")
+    if not isinstance(tags, list) or any(not isinstance(tag, str) for tag in tags):
+        raise ValueError("tags must be a list of strings.")
+    return {"title": format_title(mtype, title, lang=lang), "type": mtype, "scope": scope,
+            "content": content, "tags": sorted(set(tag.strip() for tag in tags if tag.strip())), "source_agent": agent}
+
+
+def _draft_body(draft: dict, date: str) -> str:
+    tags = json.dumps(draft["tags"], ensure_ascii=False)
+    return (
+        f"# {draft['title']}\n\n"
+        f"> Type: {draft['type']} | Scope: {draft['scope']} | Status: active | Updated: {date}\n"
+        f"> Tags: {tags} | Source-Agent: {draft['source_agent']}\n\n{draft['content']}\n"
+    )
+
+
+def _candidate_view(doc: dict, draft: dict, reason: str) -> dict:
+    data = _memory_data(doc)
+    identity = data["identity"]
+    diff = "\n".join(difflib.unified_diff(
+        data["body"].splitlines(), draft["content"].splitlines(), fromfile="current", tofile="proposed", lineterm="",
+    ))
+    return {"doc_id": doc["id"], "title": doc["title"], "scope": identity[1] if identity else None,
+            "reason": reason, "diff": diff[:REVIEW_DIFF_LIMIT], "diff_truncated": len(diff) > REVIEW_DIFF_LIMIT,
+            "current_tags": data["tags"]}
+
+
 class ArchiveUnavailable(RuntimeError):
     """The archive destination is unavailable to the whole batch."""
+
+
+class OriginalMarkdownUnavailable(RuntimeError):
+    """A file import or legacy document has no authoritative Markdown body."""
 
 
 class ArchivePending(RuntimeError):
@@ -378,6 +483,15 @@ class ArchiveLog:
                 (self.scope, stage, key, json.dumps(value, ensure_ascii=False)),
             )
 
+    def reserve(self, stage: str, keys: list[str], owner: dict) -> bool:
+        with closing(self.connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if any(self._load(conn, stage, key) not in (None, owner) for key in keys):
+                return False
+            for key in keys:
+                self._insert(conn, stage, key, owner)
+            return True
+
 
 def archive_log(backend) -> ArchiveLog:
     if backend.name == "sqlite":
@@ -389,14 +503,14 @@ def archive_log(backend) -> ArchiveLog:
     return ArchiveLog(Path(path).expanduser(), scope)
 
 
-def _restore_conflicts(active: list[dict], title: str, current_id: str) -> dict | None:
-    candidates = [
-        {"doc_id": doc["id"], "title": doc.get("title") or ""}
-        for doc in active if doc.get("title") == title or (_is_profile(title) and _is_profile(doc.get("title") or ""))
-    ]
-    if current_id and not any(doc["doc_id"] == current_id for doc in candidates):
-        return {"error": "current_doc_id must be a matching active memory."}
-    conflicts = [doc for doc in candidates if doc["doc_id"] != current_id]
+def _restore_conflicts(active: list[dict], entry: dict, current_id: str) -> dict | None:
+    identity = _identity(entry)
+    if current_id and not any(
+        identity and doc["id"] == current_id and _same_title(doc["title"], entry["title"])
+        and _identity(doc) == identity for doc in active
+    ):
+        return {"error": "current_doc_id must match the archived memory's known type, scope and title."}
+    conflicts = _slot_conflicts(active, entry["title"], identity, {current_id})
     if conflicts:
         return {"action": "needs_review", "candidates": conflicts,
                 "message": "Confirm which active memory to replace using current_doc_id."}
@@ -410,6 +524,24 @@ def _restored(entry: dict, doc_id: str, current_id: str, replaced_archive_id: st
     }
     if current_id:
         result.update(replaced_doc_id=current_id, replaced_archive_id=replaced_archive_id, delete_status=200)
+    return result
+
+
+def _merge_source_error(key: str) -> dict:
+    return {"action": "needs_review", "preview_id": key,
+            "message": "A source memory changed or is missing. Preview the selection again."}
+
+
+def _merge_slot_error(conflicts: list[dict]) -> dict:
+    return {"action": "needs_review", "candidates": conflicts,
+            "message": "The destination title is already used in this scope. Include that record or choose another title."}
+
+
+def _merge_result(key: str, plan: dict, doc_id: str, sources: list[dict], *, action: str | None = None) -> dict:
+    result = {"action": action or plan["action"], "preview_id": key, "doc_id": doc_id, "title": plan["title"],
+              "scope": plan["scope"], "sources": sources}
+    if result["action"] == "updated":
+        result.update(replaced_doc_id=sources[0]["doc_id"], archive_id=sources[0]["archive_id"])
     return result
 
 
@@ -560,7 +692,7 @@ class WeKnoraBackend:
         metadata = doc.get("metadata")
         content = metadata.get("content") if isinstance(metadata, dict) else None
         if not isinstance(doc.get("title"), str) or not isinstance(content, str):
-            raise RuntimeError("WeKnora did not return the original Markdown for this document.")
+            raise OriginalMarkdownUnavailable("WeKnora did not return the original Markdown for this document.")
         return {"title": doc["title"], "content": content, "created_at": doc.get("created_at"),
                 "parse_status": doc.get("parse_status")}
 
@@ -705,7 +837,7 @@ class WeKnoraBackend:
         if receipt := log.get("restore_done", key):
             return receipt
         title = entry["title"]
-        target = _digest(PROFILE_PREFIX if _is_profile(title) else title)
+        target = _digest(PROFILE_PREFIX if _is_profile(title) else title, *(_identity(entry) or ()))
         owner = {"operation": key, "archive_id": entry["archive_id"]}
         claim, _ = log.remember("restore_target", target, owner)
         if claim != owner:
@@ -717,12 +849,10 @@ class WeKnoraBackend:
                 return receipt
             plan = log.get("restore_plan", key)
             if plan is None:
-                if conflict := _restore_conflicts(self.list_docs(), title, current_id):
+                if conflict := _restore_conflicts(_named_documents(self, title), entry, current_id):
                     return conflict
                 live = self._manual_doc(current_id) if current_id else None
-                if current_id and (live is None or _restore_conflicts(
-                    [{"id": current_id, "title": live["title"]}], title, current_id,
-                )):
+                if current_id and (live is None or _restore_conflicts([{**live, "id": current_id}], entry, current_id)):
                     return {"error": "The current memory changed. Check it again before restoring."}
                 plan, _ = log.remember("restore_plan", key, {
                     "archive_revision": _revision(entry), "current_revision": _revision(live) if live else None,
@@ -732,7 +862,7 @@ class WeKnoraBackend:
 
             # Continue a confirmed write by its marker without treating it as a new conflict.
             elif not log.get("restore_document_attempt", key) and not log.get("restore_document", key):
-                if conflict := _restore_conflicts(self.list_docs(), title, current_id):
+                if conflict := _restore_conflicts(_named_documents(self, title), entry, current_id):
                     return conflict
                 live = self._manual_doc(current_id) if current_id else None
                 if current_id and (live is None or _revision(live) != plan["current_revision"]):
@@ -759,6 +889,80 @@ class WeKnoraBackend:
                 not log.get("restore_document_attempt", key) and not log.get("restore_document", key)
             ):
                 log.forget("restore_target", target, owner)
+
+    def merge_active(self, archive, log: ArchiveLog, key: str, plan: dict, draft: dict, body: str) -> dict:
+        if receipt := log.get("merge_done", key):
+            return receipt
+        sources = plan["sources"]
+        ids = {item["id"] for item in sources}
+        identity = (draft["type"], draft["scope"])
+        title = draft["title"]
+        owner = {"preview_id": key}
+        slot = PROFILE_PREFIX if _is_profile(title) else title
+        locks = ["source:" + doc_id for doc_id in sorted(ids)] + ["target:" + _digest(slot, *identity)]
+        if not log.reserve("merge_lock", locks, owner):
+            return {"action": "pending", "preview_id": key,
+                    "message": "Another merge for these records is still pending. Reconcile it first."}
+        try:
+            if receipt := log.get("merge_done", key):
+                return receipt
+            started = log.get("merge_document_attempt", key) or log.get("merge_document", key)
+            if not started:
+                if any(not (doc := self.read_active(item["id"])) or _revision(doc) != item["revision"]
+                       for item in sources):
+                    receipt, _ = log.remember("merge_done", key, _merge_source_error(key))
+                    return receipt
+                conflicts = _slot_conflicts(_named_documents(self, title), title, identity, ids)
+                if conflicts:
+                    return _merge_slot_error(conflicts)
+            snapshots = {item["id"]: self._replacement_snapshot(archive, log, item["id"], item["revision"])
+                         for item in sources}
+            if not started and any(
+                not (doc := self.read_active(item["id"])) or _revision(doc) != item["revision"] for item in sources
+            ):
+                receipt, _ = log.remember("merge_done", key, _merge_source_error(key))
+                return receipt
+            new_id, saved = self._operation_document(log, "merge_document", key, title, body, status="publish")
+            if new_id in ids:
+                raise ArchivePending("WeKnora returned a source ID as the merge result. No sources were removed.")
+            dispositions = [{"doc_id": item["id"], "archive_id": snapshots[item["id"]], "status": "retained"}
+                            for item in sources]
+            for item, result in zip(sources, dispositions):
+                current = self.read_active(item["id"])
+                if current is None:
+                    result.update(status="archived")
+                elif _revision(current) != item["revision"]:
+                    result.update(status="changed")
+            if any(item["status"] == "changed" for item in dispositions):
+                outcome = {**_merge_result(key, plan, new_id, dispositions, action="needs_review"),
+                           "message": "A source changed after writing the merge. Review the remaining active memories."}
+                receipt, _ = log.remember("merge_done", key, outcome)
+                return receipt
+            search_text = (title + "\n" + draft["content"])[:512]
+            if saved["parse_status"] != "completed" or not any(
+                hit["doc_id"] == new_id for hit in self.search(search_text, 20)
+            ):
+                return {**_merge_result(key, plan, new_id, dispositions, action="pending"),
+                        "message": "The new memory is stored. Retry after it is searchable."}
+            for item, result in zip(sources, dispositions):
+                if result["status"] == "archived":
+                    continue
+                result.update(self._remove_archived(item["id"], item["revision"], snapshots[item["id"]]))
+                if result["status"] == "changed":
+                    outcome = {**_merge_result(key, plan, new_id, dispositions, action="needs_review"),
+                               "message": "A source changed during cleanup. Review the remaining active memories."}
+                    receipt, _ = log.remember("merge_done", key, outcome)
+                    return receipt
+            if all(item["status"] == "archived" for item in dispositions):
+                receipt, _ = log.remember("merge_done", key, _merge_result(key, plan, new_id, dispositions))
+                return receipt
+            return _merge_result(key, plan, new_id, dispositions, action="pending")
+        finally:
+            if log.get("merge_done", key) or not (
+                log.get("merge_document_attempt", key) or log.get("merge_document", key)
+            ):
+                for lock in locks:
+                    log.forget("merge_lock", lock, owner)
 
     def archive_doc(self, doc_id: str) -> str | None:
         archive = self._archive_backend()
@@ -1069,9 +1273,7 @@ class SQLiteBackend:
             conn.execute("BEGIN IMMEDIATE")
             if receipt := log.get("restore_done", key, conn=conn):
                 return receipt
-            where = "title=? OR (" + SQLITE_PROFILE_FILTER + ")" if _is_profile(title) else "title=?"
-            rows = conn.execute("SELECT id,title FROM docs WHERE " + where, (title,))
-            if conflict := _restore_conflicts([dict(row) for row in rows], title, current_id):
+            if conflict := _restore_conflicts(self._named_rows(conn, title), entry, current_id):
                 return conflict
             if current_id:
                 row = conn.execute("SELECT rowid,title,content FROM docs WHERE id=?", (current_id,)).fetchone()
@@ -1082,6 +1284,43 @@ class SQLiteBackend:
                 self._remove_doc(conn, row["rowid"], current_id)
             result = _restored(entry, new_id, current_id, current_id or None, "completed")
             log.remember("restore_done", key, result, conn=conn)
+            return result
+
+    def _named_rows(self, conn: sqlite3.Connection, title: str) -> list[dict]:
+        where = "title=? OR (" + SQLITE_PROFILE_FILTER + ")" if _is_profile(title) else "title=?"
+        return [dict(row) for row in conn.execute("SELECT id,title,content FROM docs WHERE " + where, (title,))]
+
+    def merge_active(self, _archive, log: ArchiveLog, key: str, plan: dict, draft: dict, body: str) -> dict:
+        sources = plan["sources"]
+        identity = (draft["type"], draft["scope"])
+        with closing(self._connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if receipt := log.get("merge_done", key, conn=conn):
+                return receipt
+            rows = []
+            for item in sources:
+                row = conn.execute("SELECT rowid,id,title,content FROM docs WHERE id=?", (item["id"],)).fetchone()
+                if not row or _revision(row) != item["revision"]:
+                    receipt, _ = log.remember("merge_done", key, _merge_source_error(key), conn=conn)
+                    return receipt
+                rows.append(row)
+            title = draft["title"]
+            conflicts = _slot_conflicts(self._named_rows(conn, title), title, identity, {row["id"] for row in rows})
+            if conflicts:
+                return _merge_slot_error(conflicts)
+            for row in rows:
+                self._archive_row(conn, row["id"], row)
+            new_id = uuid.uuid4().hex
+            self._insert_doc(conn, new_id, title, body)
+            if self.fts and not conn.execute(
+                "SELECT 1 FROM docs_fts JOIN docs ON docs_fts.rowid=docs.rowid WHERE docs.id=?", (new_id,),
+            ).fetchone():
+                raise RuntimeError("The new memory's full-text index was not verified.")
+            for row in rows:
+                self._remove_doc(conn, row["rowid"], row["id"])
+            dispositions = [{"doc_id": row["id"], "archive_id": row["id"], "status": "archived"} for row in rows]
+            result = _merge_result(key, plan, new_id, dispositions)
+            log.remember("merge_done", key, result, conn=conn)
             return result
 
     def list_archive(self) -> list[dict]:
@@ -1141,13 +1380,19 @@ class SQLiteBackend:
             {"doc_id": r["id"], "title": r["title"], "score": r["score"], "content": r["content"]} for r in rows
         ]
 
-    def find_similar(self, _title: str, content: str) -> list[dict]:
-        # The stored body includes a generated heading and metadata block.
+    def find_similar(self, title: str, content: str) -> list[dict]:
+        normalized = " ".join(content.split()).casefold()
+        terms = []
+        for token in re.findall(r"[\u3400-\u9fff]+|[A-Za-z0-9_]+|[^\W\d_]+", f"{title}\n{content[:512]}"):
+            if re.fullmatch(r"[\u3400-\u9fff]+", token):
+                terms.extend(token[i:i+4] for i in range(0, len(token), 3) if len(token[i:i+4]) >= 2)
+            elif len(token) >= 2:
+                terms.append(token)
+        query = " ".join(list(dict.fromkeys(terms))[:30]) or content[:512]
         matches = []
-        for hit in self.search(content[:512], 20):
-            parts = hit["content"].split("\n\n", 2)
-            body = parts[2] if len(parts) == 3 and parts[1].startswith("> Type:") else hit["content"]
-            if " ".join(body.split()) == " ".join(content.split()):
+        for hit in self.search(query, 20):
+            body = " ".join(_memory_data(hit)["body"].split()).casefold()
+            if body == normalized or difflib.SequenceMatcher(None, body[:512], normalized[:512]).ratio() >= 0.68:
                 matches.append(hit)
         return matches
 
@@ -1268,116 +1513,197 @@ def _write_replacement(be, title: str, body: str, old_doc_id: str | None):
     return new_id, archive_id, error
 
 
-def tool_upsert(args: dict) -> dict:
-    mtype = str(args.get("type", "playbook")).strip().lower()
-    raw_title = str(args.get("title", "")).strip()
-    content = str(args.get("content", "")).strip()
-    scope = str(args.get("scope", "global")).strip()
-    tags = args.get("tags") or []
-    source_agent = str(args.get("source_agent", "unknown")).strip()
+def _make_merge_preview(backend, sources: list[dict], draft: dict, *, action: str) -> dict:
+    date = datetime.date.today().isoformat()
+    body = _draft_body(draft, date)
+    if has_secret(draft["title"] + "\n" + body):
+        return {"error": "Refused: potential secret/credential detected."}
+    key = uuid.uuid4().hex
+    plan = {
+        "action": action, "title": draft["title"], "scope": draft["scope"], "date": date,
+        "draft_digest": _digest(json.dumps(draft, ensure_ascii=False, sort_keys=True)),
+        "sources": [{"id": doc["id"], "revision": _revision(doc)} for doc in sources],
+    }
+    archive_log(backend).remember("merge_preview", key, plan)
+    reason = "same_title_update" if action == "updated" else "selected_source"
+    return {"action": "needs_review", "preview_id": key, "draft": draft,
+            "candidates": [_candidate_view(doc, draft, reason) for doc in sources],
+            "message": "Show the selected sources, differences and draft to the user. Commit only this confirmed draft."}
 
-    if not raw_title or not content:
-        return {"error": "title and content are required"}
+
+def tool_merge_preview(args: dict) -> dict:
+    ids = args.get("doc_ids")
+    if (not isinstance(ids, list) or not 1 <= len(ids) <= MERGE_SOURCE_LIMIT
+            or any(not isinstance(doc_id, str) or not doc_id.strip() for doc_id in ids)
+            or len(set(ids)) != len(ids)):
+        return {"error": f"Provide 1 to {MERGE_SOURCE_LIMIT} distinct active memory IDs."}
     cfg = load_config()
-    lang = _normalize_lang(cfg.get("MEMORY_MCP_LANG"))
+    backend = get_backend(cfg)
+    sources = []
+    for doc_id in ids:
+        try:
+            doc = backend.read_active(doc_id)
+        except OriginalMarkdownUnavailable:
+            doc = None
+        if doc is None:
+            return {"error": "Each source must be active and have an original Markdown body.", "doc_id": doc_id}
+        sources.append({**doc, "id": doc_id})
+    identities = {_identity(doc) for doc in sources}
+    if len(identities) != 1 or None in identities:
+        return {"error": "Merge sources must have the same known type and scope.",
+                "sources": [{"doc_id": doc["id"], "title": doc["title"], "identity": _identity(doc)}
+                            for doc in sources]}
+    identity = identities.pop()
+    if "title" not in args and "content" not in args:
+        return {"action": "review_sources", "type": identity[0], "scope": identity[1],
+                "sources": [{"doc_id": doc["id"], "title": doc["title"], "content": _memory_data(doc)["body"],
+                             "tags": _memory_data(doc)["tags"]} for doc in sources]}
+    if any(field in args and args[field] != value for field, value in zip(("type", "scope"), identity)):
+        return {"error": "A merge cannot change the selected type or scope."}
+    settings = {"tags": sorted({tag for doc in sources for tag in (_memory_data(doc)["tags"] or [])}), **args}
+    try:
+        draft = _draft(settings, _normalize_lang(cfg.get("MEMORY_MCP_LANG")), identity)
+    except ValueError as error:
+        return {"error": str(error)}
+    return _make_merge_preview(backend, sources, draft, action="updated" if len(sources) == 1 else "merged")
 
-    full_title = format_title(mtype, raw_title, lang=lang)
-    today = datetime.date.today().isoformat()
-    tags_str = "[" + ", ".join(str(t).strip() for t in tags) + "]" if isinstance(tags, list) else str(tags)
 
-    body = f"""# {full_title}
+def tool_merge_commit(args: dict) -> dict:
+    key = args.get("preview_id")
+    draft = args.get("draft")
+    if args.get("confirm") is not True or not isinstance(key, str) or not re.fullmatch(r"[0-9a-f]{32}", key):
+        return {"error": "A preview_id and explicit confirm=true are required."}
+    if not isinstance(draft, dict):
+        return {"error": "Pass the exact draft from the preview."}
+    backend = get_backend(load_config())
+    log = archive_log(backend)
+    plan = log.get("merge_preview", key)
+    if not plan:
+        return {"error": "Merge preview not found for this backend. Preview the selection again."}
+    if _digest(json.dumps(draft, ensure_ascii=False, sort_keys=True)) != plan["draft_digest"]:
+        return {"error": "The draft changed. Preview and confirm the new draft."}
+    if receipt := log.get("merge_done", key):
+        return receipt
+    try:
+        archive = backend.archive_destination()
+        return backend.merge_active(archive, log, key, plan, draft, _draft_body(draft, plan["date"]))
+    except ArchivePending as error:
+        return {"action": "pending", "preview_id": key, "message": str(error)}
+    except (OSError, sqlite3.Error, RuntimeError, ValueError) as error:
+        return {"error": str(error), "preview_id": key}
 
-> Type: {mtype} | Scope: {scope} | Status: active | Updated: {today}
-> Tags: {tags_str} | Source-Agent: {source_agent}
 
-{content}
-"""
-    if has_secret(raw_title + "\n" + body):
+def _similar_candidates(backend, listed: list[dict], draft: dict) -> list[dict]:
+    prefix = TYPE_TO_PREFIX[draft["type"]] + " "
+    titles = {doc["id"]: doc["title"] for doc in listed if (doc.get("title") or "").startswith(prefix)}
+    if not titles:
+        return []
+    hits = backend.find_similar(draft["title"], draft["content"])
+    identity = (draft["type"], draft["scope"])
+    candidates = []
+    for doc_id in dict.fromkeys(hit.get("doc_id") for hit in hits if hit.get("doc_id") in titles):
+        try:
+            doc = backend.read_active(doc_id)
+        except OriginalMarkdownUnavailable:
+            doc = {"title": titles[doc_id], "content": ""}
+        if doc is None:
+            continue
+        found = _identity(doc)
+        if found is None or found == identity:
+            reason = "unknown_identity" if found is None else (
+                "vector_similarity" if backend.name == "weknora" else "text_overlap"
+            )
+            candidates.append(_candidate_view({**doc, "id": doc_id}, draft, reason))
+            if len(candidates) == REVIEW_CANDIDATE_LIMIT:
+                break
+    return candidates
+
+
+def tool_upsert(args: dict) -> dict:
+    cfg = load_config()
+    try:
+        draft = _draft(args, _normalize_lang(cfg.get("MEMORY_MCP_LANG")))
+    except ValueError as error:
+        return {"error": str(error)}
+    title = draft["title"]
+    body = _draft_body(draft, datetime.date.today().isoformat())
+    if has_secret(title + "\n" + body):
         return {"error": "Refused: potential secret/credential detected. Redact sensitive values before archiving."}
-
-    be = get_backend(cfg)
-    existing_docs = be.list_docs()
-    replaced_id = None
-    same_type = {}
-    prefix = full_title.split(" ", 1)[0] + " "
-    for d in existing_docs:
-        dtitle = d.get("title") or ""
-        if dtitle == full_title or (mtype == "profile" and dtitle.startswith("[L0-Profile]")):
-            replaced_id = d.get("id")
-            break
-        if dtitle.startswith(prefix):
-            same_type[d.get("id")] = dtitle
+    backend = get_backend(cfg)
+    listed = backend.list_docs()
+    identity = (draft["type"], draft["scope"])
+    named = [doc for doc in _named_documents(backend, title, listed) if _identity(doc) in (None, identity)]
+    if len(named) == 1 and _identity(named[0]) == identity:
+        existing = named[0]
+        data = _memory_data(existing)
+        if existing["title"] == title and data["body"] == draft["content"] and data["tags"] == draft["tags"]:
+            return {"action": "unchanged", "doc_id": existing["id"], "title": title, "replaced_doc_id": None}
+        return _make_merge_preview(backend, [existing], draft, action="updated")
+    if named:
+        return {"action": "needs_review", "title": title, "draft": draft,
+                "candidates": [_candidate_view(doc, draft, "same_title" if _identity(doc) else "unknown_identity")
+                               for doc in named[:REVIEW_CANDIDATE_LIMIT]],
+                "message": "Review the matching titles and their scopes. Choose explicit sources or another title."}
 
     warning = None
-    if not replaced_id and same_type and args.get("allow_similar") is not True:
+    if args.get("allow_similar") is not True:
         try:
-            hits = be.find_similar(raw_title, content)
+            candidates = _similar_candidates(backend, listed, draft)
         except (RuntimeError, OSError, ValueError):
-            warning = "Similarity check unavailable. Memory saved using title-based deduplication only."
+            warning = "Similarity check unavailable. Memory saved only after checking the destination title and scope."
         else:
-            candidate_ids = dict.fromkeys(hit["doc_id"] for hit in hits if hit.get("doc_id") in same_type)
-            if candidate_ids:
+            if candidates:
                 return {
-                    "action": "needs_review",
-                    "title": full_title,
-                    "candidates": [{"doc_id": doc_id, "title": same_type[doc_id]} for doc_id in candidate_ids],
-                    "message": "No memory was written. Review candidates before merging or retry with allow_similar=true to keep both.",
+                    "action": "needs_review", "title": title, "draft": draft, "candidates": candidates,
+                    "message": "Review the differences. Use memory_merge_preview to merge, or explicitly keep a separate title.",
                 }
-
-    new_id, archive_id, err = _write_replacement(be, full_title, body, replaced_id)
+    new_id, err = backend.create_doc(title, body)
     if err:
         return {"error": err}
-
-    out = {
-        "action": "updated" if replaced_id else "created",
-        "doc_id": new_id,
-        "replaced_doc_id": replaced_id,
-        "title": full_title,
-    }
+    out = {"action": "created", "doc_id": new_id, "replaced_doc_id": None, "title": title}
     if warning:
         out["warning"] = warning
-    if archive_id:
-        out["archive_id"] = archive_id
-    # Write-then-delete: old doc is removed only after the new one is safely stored.
-    if replaced_id and replaced_id != new_id:
-        del_st = be.delete_doc(replaced_id)
-        if not (200 <= del_st < 300):
-            out["warning"] = f"new doc saved but old doc delete failed ({del_st}); duplicate may remain"
     return out
 
 
 def tool_supersede(args: dict) -> dict:
     old_doc_id = str(args.get("old_doc_id", "")).strip()
-    mtype = str(args.get("type", "decision")).strip().lower()
-    raw_title = str(args.get("title", "")).strip()
-    content = str(args.get("content", "")).strip()
     reason = str(args.get("reason", "")).strip()
-    scope = str(args.get("scope", "global")).strip()
-    tags = args.get("tags") or []
-    source_agent = str(args.get("source_agent", "unknown")).strip()
-
-    if not old_doc_id or not raw_title or not content:
-        return {"error": "old_doc_id, title, and content are required"}
+    if not old_doc_id:
+        return {"error": "old_doc_id is required."}
     cfg = load_config()
     lang = _normalize_lang(cfg.get("MEMORY_MCP_LANG"))
+    try:
+        draft = _draft({"type": "decision", **args}, lang)
+    except ValueError as error:
+        return {"error": str(error)}
     if not reason:
         reason = DEFAULT_SUPERSEDE_REASONS.get(lang, DEFAULT_SUPERSEDE_REASONS["zh"])
 
-    full_title = format_title(mtype, raw_title, lang=lang)
+    full_title = draft["title"]
     today = datetime.date.today().isoformat()
-    tags_str = "[" + ", ".join(str(t).strip() for t in tags) + "]" if isinstance(tags, list) else str(tags)
+    tags_str = json.dumps(draft["tags"], ensure_ascii=False)
     body = f"""# {full_title}
 
-> Type: {mtype} | Scope: {scope} | Status: active | Supersedes: {old_doc_id} | Updated: {today}
-> Tags: {tags_str} | Source-Agent: {source_agent}
+> Type: {draft['type']} | Scope: {draft['scope']} | Status: active | Supersedes: {old_doc_id} | Updated: {today}
+> Tags: {tags_str} | Source-Agent: {draft['source_agent']}
 > 替代说明：{reason}
 
-{content}
+{draft['content']}
 """
-    if has_secret(raw_title + "\n" + body):
+    if has_secret(full_title + "\n" + body):
         return {"error": "Refused: potential secret/credential detected."}
 
     be = get_backend(cfg)
+    old = be.read_active(old_doc_id)
+    identity = (draft["type"], draft["scope"])
+    if old is None or _identity(old) != identity:
+        return {"error": "old_doc_id must be active and have the same known type and scope."}
+    if _same_title(old["title"], full_title):
+        return _make_merge_preview(be, [{**old, "id": old_doc_id}], draft, action="updated")
+    conflicts = _slot_conflicts(_named_documents(be, full_title), full_title, identity, {old_doc_id})
+    if conflicts:
+        return _merge_slot_error(conflicts)
     new_id, archive_id, err = _write_replacement(be, full_title, body, old_doc_id)
     if err:
         return {"error": f"{err}; old doc kept"}
@@ -1582,7 +1908,11 @@ TOOLS = [
     },
     {
         "name": "memory_upsert",
-        "description": "Create or update a long-term memory. Rejects detected credentials. Returns needs_review and candidate IDs without writing when a different-title memory may be a duplicate.",
+        "description": (
+            "Write a memory in its type and scope. Exact repeated writes can reuse the active ID. "
+            "Same-title changes require a confirmed preview. Show candidate differences before asking whether to merge, "
+            "keep a separate title or cancel. Do not call memory_merge_commit without the user's confirmation."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1595,14 +1925,61 @@ TOOLS = [
                 "scope": {"type": "string", "default": "global"},
                 "tags": {"type": "array", "items": {"type": "string"}},
                 "source_agent": {"type": "string", "default": "unknown"},
-                "allow_similar": {"type": "boolean", "default": False, "description": "Keep a separate entry after reviewing similar memories."},
+                "allow_similar": {"type": "boolean", "default": False, "description": "Keep a separate title after reviewing similar memories."},
             },
             "required": ["type", "title", "content"],
         },
     },
     {
+        "name": "memory_merge_preview",
+        "description": (
+            "Inspect or preview a merge of user-selected active memories in the same type and scope. "
+            "Pass only doc_ids to read source text, then provide a proposed title and content. "
+            "Show the differences and the exact proposed draft for user confirmation."
+        ),
+        "annotations": {"readOnlyHint": True},
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "doc_ids": {"type": "array", "minItems": 1, "maxItems": MERGE_SOURCE_LIMIT,
+                            "uniqueItems": True, "items": {"type": "string"}},
+                "title": {"type": "string"}, "content": {"type": "string"},
+                "tags": {"type": "array", "items": {"type": "string"}},
+                "source_agent": {"type": "string"},
+            },
+            "required": ["doc_ids"],
+        },
+    },
+    {
+        "name": "memory_merge_commit",
+        "description": (
+            "After user confirmation, pass the preview_id and exact draft to archive the sources and publish it. "
+            "Retry pending results with the same confirmed preview. Get a new preview if a source or draft changed."
+        ),
+        "annotations": {"destructiveHint": True, "idempotentHint": True},
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "preview_id": {"type": "string"}, "confirm": {"type": "boolean"},
+                "draft": {
+                    "type": "object", "additionalProperties": False,
+                    "properties": {
+                        "title": {"type": "string"}, "content": {"type": "string"}, "type": {"type": "string"},
+                        "scope": {"type": "string"}, "source_agent": {"type": "string"},
+                        "tags": {"type": "array", "items": {"type": "string"}},
+                    },
+                    "required": ["title", "content", "type", "scope", "source_agent", "tags"],
+                },
+            },
+            "required": ["preview_id", "confirm", "draft"],
+        },
+    },
+    {
         "name": "memory_supersede",
-        "description": "Store a new active memory, then delete the outdated memory by doc_id after the new ID is confirmed.",
+        "description": (
+            "Supersede an explicitly selected memory in the same known type and scope. "
+            "Same-title changes return a preview requiring user confirmation."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1705,6 +2082,8 @@ TOOL_HANDLERS = {
     "memory_read_core_profile": tool_read_core_profile,
     "memory_search": tool_search,
     "memory_upsert": tool_upsert,
+    "memory_merge_preview": tool_merge_preview,
+    "memory_merge_commit": tool_merge_commit,
     "memory_supersede": tool_supersede,
     "memory_list": tool_list,
     "memory_stats": tool_stats,

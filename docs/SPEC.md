@@ -51,10 +51,10 @@ flowchart TB
 | `type` 枚举值 | 自动前缀 | 命名规则 | 覆盖/演进策略 |
 | :--- | :--- | :--- | :--- |
 | `profile` | `[L0-Profile]` | 固定单文档 `[L0-Profile] 个人核心画像` | 写入时先建新文档，成功后删除旧 `[L0-Profile]`（先写后删） |
-| `preference` / `habit` | `[L1-Pref]` | `[L1-Pref] <领域主题>` | 同名精确匹配覆盖 |
+| `preference` / `habit` | `[L1-Pref]` | `[L1-Pref] <领域主题>` | 同类型同范围的同名变更需要确认 |
 | `decision` | `[L2-ADR]` | `[L2-ADR] YYYY-MM-DD <决策主题>` | 推翻时调用 `memory_supersede` |
 | `project` | `[L3-Project]` | `[L3-Project] <项目名>` | 按项目聚合持续更新 |
-| `playbook` | `[L4-SOP]` | `[L4-SOP] <排障/方法论主题>` | 同名精确匹配迭代升级 |
+| `playbook` | `[L4-SOP]` | `[L4-SOP] <排障/方法论主题>` | 同范围的同名变更需要确认 |
 
 ### 2.2 文档正文格式
 ```markdown
@@ -76,7 +76,7 @@ flowchart TB
 | :--- | :--- | :--- | :--- |
 | **Gate 1：写前安全门控** | `has_secret()` 正则扫描标题与正文（`sk-*`/`ghp_*`/`AIza*`/`AKIA*`/私钥/明文密码） | 进入 Gate 2 | 立即阻断，返回 `Refused` 错误 |
 | **Gate 2：长期价值与信噪比判断** | 评估是否具备跨会话复用价值且粒度精炼（排除整份大文档与一次性流水账） | 进入 Gate 3 | 分流至 GitHub / 项目文档库；仅按需提炼 `[L3-Project]` 摘要 |
-| **Gate 3：分层前缀与冲突路由** | 规范化 `L0–L4` 前缀并检测同名或语义冲突 | 同名/新增走 `memory_upsert` 写入存储后端 | 推翻旧结论时先 `memory_list` 定位旧 `doc_id`，再走 `memory_supersede` 先写新、后删旧 |
+| **Gate 3：分层前缀与冲突路由** | 规范化 `L0–L4` 前缀并按类型和范围查重 | 同名变更或疑似重复返回差异供确认 | 明确替换同范围内不同标题的旧结论时调用 `memory_supersede` |
 
 ---
 
@@ -110,13 +110,13 @@ flowchart TB
    - Output: `{query, type_filter, results: [{doc_id, title, score, content}]}`
 
 3. **`memory_upsert`**
-   - Input: `{type: enum (required), title: string (required), content: string (required), scope?: string, tags?: string[], source_agent?: string}`
-   - Behavior: 敏感凭据正则校验 → 标题规范化 → 定位同名旧文档 → **`create_doc` 写入新文档** → 成功后才 `delete_doc` 旧文档（先写后删）。写入失败直接返回 `error` 且不删旧文档；写入成功但删旧失败时返回 `warning`。
-   - Output: `{action: "created"|"updated", doc_id, replaced_doc_id, title, warning?}`
+   - 输入 `{type, title, content, scope?, tags?, source_agent?, allow_similar?}`。同名记录作用域和类型一致、正文和标签也一致时，可返回 `unchanged` 和已有 ID。
+   - 同名变更返回 `needs_review` 和待确认的差异。不同标题的相似记录返回候选。仅在用户明确保留不同标题时使用 `allow_similar`。
+   - 候选范围以原始 Markdown 中的类型与范围为准。无法核对归属的旧记录需要单独检查。
 
 4. **`memory_supersede`**
    - Input: `{old_doc_id: string (required), type: enum (required), title: string (required), content: string (required), reason?: string, scope?: string, tags?: string[], source_agent?: string}`
-   - Behavior: 凭据校验 → **先 `create_doc` 写入**带 `Supersedes: <old_doc_id>` 说明的新文档 → 成功后再 `delete_doc(old_doc_id)`。写入失败返回 `error`（附 `old doc kept`），旧文档保留。
+   - 旧记录必须属于相同的已知类型和范围。不同标题的替换先写入带 `Supersedes` 的新版，再移出旧记录。同名变更进入确认流程。
    - Output: `{action: "superseded", deleted_old_doc_id, delete_status, new_doc_id, title}`
 
 5. **`memory_list`**
@@ -138,7 +138,12 @@ flowchart TB
 
 9. **`memory_archive_list` 与 `memory_restore`**
    - 按 `archive_id` 读取原文。恢复输入 `{archive_id: string, current_doc_id?: string, request_id?: string}`，成功返回原记录 ID、归档 ID 和恢复后的活跃 ID。
-   - 恢复时，同名活跃记录或同类核心画像触发 `needs_review`。明确选中匹配的 `current_doc_id` 后，可将其归档并替换。保留归档原文，复用原请求参数可读取或重试此前的恢复操作。
+   - 恢复时，同类型、同范围内的同名活跃记录或核心画像会触发 `needs_review`。缺少归属信息的同名记录也需要核对。明确选择匹配的 `current_doc_id` 后可归档并替换。
+
+10. **`memory_merge_preview` 与 `memory_merge_commit`**
+   - 预览接受 1–10 个具有相同已知类型和范围的 `doc_ids`。只传 ID 时返回原文。提供 `title`、`content` 时返回差异、`preview_id` 和拟定 `draft`。未指定标签时保留可读取的源标签。
+   - 确认输入 `{preview_id, draft, confirm: true}`。已确认的草稿、源 ID 和全文版本绑定在一起。变更原文或草稿时需要重新预览。
+   - SQLite 在同一个事务内归档、写新稿并清理旧索引。WeKnora 使用已配置的独立归档库；写回并检索到新稿后才逐条移出旧记录。返回 `pending` 时按相同参数重试，成功后返回新 ID 和每条源的 `archive_id`。
 
 ---
 
@@ -191,7 +196,7 @@ flowchart TB
 | `BACKUP_DIR` | 否 | `./backups` | 只读灾备导出目录 |
 
 ### 5.3 可靠性规格
-- **先写后删**：`memory_upsert` / `memory_supersede` 先写入新文档，成功后才删除旧文档；写入失败不删旧文档，避免网络抖动、超时或上游 5xx 造成记忆丢失。
+- **提交确认后才移出旧记录**。合并流程先保护原文，新稿写入并验证可用后再处理旧条目。写入失败时旧文档保留。
 - **优雅退出**：HTTP 模式 `SIGTERM` 处理函数在独立线程调用 `srv.shutdown()`（直接在主线程调用会与 `serve_forever()` 死锁），并设置 `daemon_threads`，`systemctl restart` 约 0.2 秒完成。
 
 ---

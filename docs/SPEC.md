@@ -30,7 +30,7 @@ flowchart TB
 
 | 接口方法 | 语义 | `WeKnoraBackend` | `SQLiteBackend` |
 | :--- | :--- | :--- | :--- |
-| `list_docs()` | 列出全部文档 `[{id,title,parse_status,updated_at}]` | 按 `total` 动态翻页拉取 `knowledge`（上限 1000 页 / 10 万条） | `SELECT ... FROM docs ORDER BY updated_at DESC` |
+| `list_docs()` | 列出全部文档 `[{id,title,parse_status,updated_at}]` | 按 `total` 或空页结束；接口失败或分页无进展时报错 | `SELECT ... FROM docs ORDER BY updated_at DESC` |
 | `read_doc(id)` | 读取正文 | `GET /api/v1/chunks/{id}` 去重拼接 | `SELECT content FROM docs` |
 | `create_doc(title, body)` | 写入，返回 `(new_id, error)` | `POST .../knowledge/manual` | `INSERT`（并同步 FTS 索引） |
 | `delete_doc(id)` | 删除，返回 HTTP 风格状态码 | `DELETE /api/v1/knowledge/{id}` | `DELETE`（不存在返回 `404`） |

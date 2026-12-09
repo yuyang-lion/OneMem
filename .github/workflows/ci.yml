@@ -30,5 +30,53 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Build Docker image
-        run: docker build -f deploy/Dockerfile -t personal-memory-mcp:ci .
+      - name: Install SQLite backend with Docker Compose
+        run: |
+          printf '\nn\n' | bash install.sh --backend sqlite --mode docker > "$RUNNER_TEMP/onemem-install.log"
+          docker compose up -d --wait --wait-timeout 90
+          docker compose exec -T personal-memory-mcp python3 /app/server.py --check
+      - name: Verify authenticated memory persistence across container recreation
+        run: |
+          set -a
+          source .env
+          set +a
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          import urllib.request
+
+          def call(tool, arguments):
+              body = json.dumps({
+                  "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                  "params": {"name": tool, "arguments": arguments},
+              }).encode()
+              url = f"http://127.0.0.1:{os.environ['MEMORY_MCP_PORT']}/mcp"
+              request = urllib.request.Request(url, body, headers={
+                  "Authorization": "Bearer " + os.environ["MEMORY_MCP_TOKEN"],
+                  "Content-Type": "application/json",
+              })
+              with urllib.request.urlopen(request, timeout=10) as response:
+                  result = json.load(response)["result"]
+              return json.loads(result["content"][0]["text"])
+
+          saved = call("memory_upsert", {
+              "type": "preference", "title": "Docker smoke test", "content": "Persistent SQLite memory."
+          })
+          assert saved["action"] == "created", saved
+          subprocess.run(["docker", "compose", "up", "-d", "--force-recreate", "--wait", "--wait-timeout", "90"], check=True)
+          results = call("memory_search", {"query": "Persistent SQLite"})["results"]
+          assert any(item["doc_id"] == saved["doc_id"] for item in results), results
+          review = call("memory_upsert", {
+              "type": "preference", "title": "Alternative title", "content": "Persistent SQLite memory."
+          })
+          assert review["action"] == "needs_review", review
+          assert [item["doc_id"] for item in review["candidates"]] == [saved["doc_id"]], review
+          assert call("memory_list", {})["total"] == 1
+          PY
+      - name: Report container logs on failure
+        if: failure()
+        run: docker compose logs --no-color
+      - name: Remove test containers and volumes
+        if: always()
+        run: docker compose down -v

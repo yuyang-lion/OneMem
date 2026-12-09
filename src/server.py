@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import hmac
+import ipaddress
 import json
 import os
 import re
@@ -52,10 +53,16 @@ SECRET_PATTERNS = [
     re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
     re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b"),
     re.compile(r"\bmmcp_[A-Za-z0-9_\-]{20,}\b"),
+    re.compile(r"\bcfut_[A-Za-z0-9_-]{16,}(?![A-Za-z0-9_-])"),
+    re.compile(r"\bvc[piark]_[A-Za-z0-9_-]{16,}(?![A-Za-z0-9_-])"),
     re.compile(r"\beyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\b"),
     re.compile(r"(?i)\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|amqp)://[^:\s/]+:[^@\s/]+@[^\s]+"),
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
-    re.compile(r"(?i)\b(password|passwd|secret_key|access_token|api_key|apikey|auth_token|client_secret)\s*[:=]\s*['\"]?[^\s'\"]{8,}"),
+    re.compile(
+        r"(?i)\b(?:[a-z0-9]+[-_])*(?:password|passwd|secret_key|access_token|auth_token|api[-_]?key|client_secret)"
+        r"['\"]?\s*[:=]\s*['\"]?[^\s'\"<>{},;`]{8,}"
+    ),
+    re.compile(r"(?i)\b(?:[a-z0-9]+[-_])*token['\"]?\s*[:=]\s*['\"]?[a-z0-9_.~+/=-]{16,}"),
 ]
 
 TYPE_TO_PREFIX = {
@@ -201,24 +208,41 @@ def api_request(cfg: dict, method: str, path: str, payload=None):
 def list_all_docs(cfg: dict) -> list[dict]:
     kb_id = cfg["WEKNORA_KB_ID"]
     docs = []
+    seen_ids = set()
+    expected_count = None
     page = 1
-    while page <= 1000:
+    while True:
         st, res = api_request(
             cfg,
             "GET",
             f"/api/v1/knowledge-bases/{kb_id}/knowledge?page={page}&page_size=100",
         )
-        if st != 200 or not isinstance(res, dict):
-            break
-        batch = res.get("data") or []
+        if st != 200 or not isinstance(res, dict) or res.get("success") is False:
+            raise RuntimeError(f"Unable to list WeKnora memories (page {page}, HTTP {st}).")
+        batch = res.get("data")
+        if batch is None and "data" in res:
+            batch = []
+        if not isinstance(batch, list):
+            raise RuntimeError(f"Invalid WeKnora memory list on page {page}.")
+        if res.get("total") is not None:
+            expected_count = int(res["total"])
         if not batch:
-            break
-        docs.extend(batch)
-        total = int(res.get("total", len(docs)))
-        if len(docs) >= total:
-            break
+            if expected_count is not None and len(docs) < expected_count:
+                raise RuntimeError(f"WeKnora returned an incomplete memory list on page {page}.")
+            return docs
+        previous_count = len(docs)
+        for doc in batch:
+            doc_id = doc.get("id") if isinstance(doc, dict) else None
+            if not isinstance(doc_id, str) or not doc_id:
+                raise RuntimeError(f"Missing WeKnora memory ID on page {page}.")
+            if doc_id not in seen_ids:
+                seen_ids.add(doc_id)
+                docs.append(doc)
+        if len(docs) == previous_count:
+            raise RuntimeError(f"WeKnora pagination made no progress on page {page}.")
+        if expected_count is not None and len(docs) >= expected_count:
+            return docs
         page += 1
-    return docs
 
 
 def read_doc_content(cfg: dict, doc_id: str) -> str:
@@ -268,9 +292,13 @@ class WeKnoraBackend:
             f"/api/v1/knowledge-bases/{kb_id}/knowledge/manual",
             {"title": title, "content": body, "status": "publish"},
         )
-        if not (200 <= st < 300) or not isinstance(res, dict):
-            return None, f"WeKnora upload failed ({st}): {str(res)[:300]}"
-        return (res.get("data") or {}).get("id"), None
+        if not (200 <= st < 300) or not isinstance(res, dict) or res.get("success") is False:
+            return None, f"WeKnora upload failed (HTTP {st})."
+        data = res.get("data")
+        doc_id = data.get("id") if isinstance(data, dict) else None
+        if not isinstance(doc_id, str) or not doc_id.strip():
+            return None, "WeKnora did not confirm the new memory ID."
+        return doc_id, None
 
     def delete_doc(self, doc_id: str) -> int:
         st, _ = api_request(self.cfg, "DELETE", f"/api/v1/knowledge/{doc_id}")
@@ -278,14 +306,38 @@ class WeKnoraBackend:
 
     def search(self, query: str, top_k: int) -> list[dict]:
         kb_id = self.cfg["WEKNORA_KB_ID"]
-        qs = urllib.parse.urlencode({"query_text": query, "match_count": max(top_k * 2, 10)})
-        st, res = api_request(self.cfg, "GET", f"/api/v1/knowledge-bases/{kb_id}/hybrid-search?{qs}")
-        items: list = []
-        if st == 200 and isinstance(res, dict):
-            data = res.get("data") or []
-            if isinstance(data, dict):
-                data = data.get("results") or data.get("chunks") or []
-            items = data
+        path = f"/api/v1/knowledge-bases/{kb_id}/hybrid-search"
+        params = {"query_text": query, "match_count": max(top_k * 2, 10)}
+        st, res = api_request(self.cfg, "POST", path, params)
+        if st in (404, 405, 501):
+            # Older WeKnora deployments may only expose the GET endpoint.
+            st, res = api_request(self.cfg, "GET", f"{path}?{urllib.parse.urlencode(params)}")
+        if st != 200 or not isinstance(res, dict) or res.get("success") is False:
+            return []
+        return self._search_results(res)
+
+    def find_similar(self, title: str, content: str) -> list[dict]:
+        kb_id = self.cfg["WEKNORA_KB_ID"]
+        # The search response score is a rank, not cosine similarity.
+        st, res = api_request(
+            self.cfg, "POST", f"/api/v1/knowledge-bases/{kb_id}/hybrid-search",
+            {
+                "query_text": f"{title}\n{content}"[:512],
+                "vector_threshold": 0.85,
+                "disable_keywords_match": True,
+                "skip_context_enrichment": True,
+                "match_count": 20,
+            },
+        )
+        if st != 200 or not isinstance(res, dict) or res.get("success") is False:
+            raise RuntimeError("WeKnora similarity check failed.")
+        return self._search_results(res)
+
+    @staticmethod
+    def _search_results(res: dict) -> list[dict]:
+        items = res.get("data") or []
+        if isinstance(items, dict):
+            items = items.get("results") or items.get("chunks") or []
         return [
             {
                 "doc_id": it.get("knowledge_id") or it.get("doc_id"),
@@ -294,6 +346,7 @@ class WeKnoraBackend:
                 "content": it.get("content", ""),
             }
             for it in items
+            if isinstance(it, dict)
         ]
 
 
@@ -429,6 +482,16 @@ class SQLiteBackend:
             {"doc_id": r["id"], "title": r["title"], "score": r["score"], "content": r["content"]} for r in rows
         ]
 
+    def find_similar(self, _title: str, content: str) -> list[dict]:
+        # The stored body includes a generated heading and metadata block.
+        matches = []
+        for hit in self.search(content[:512], 20):
+            parts = hit["content"].split("\n\n", 2)
+            body = parts[2] if len(parts) == 3 and parts[1].startswith("> Type:") else hit["content"]
+            if " ".join(body.split()) == " ".join(content.split()):
+                matches.append(hit)
+        return matches
+
 
 def get_backend(cfg: dict):
     name = (cfg.get("MEMORY_BACKEND") or "weknora").strip().lower()
@@ -517,26 +580,12 @@ def tool_upsert(args: dict) -> dict:
 
     if not raw_title or not content:
         return {"error": "title and content are required"}
-    if has_secret(raw_title + "\n" + content):
-        return {
-            "error": "Refused: potential secret/credential detected. Redact sensitive values before archiving."
-        }
-
     cfg = load_config()
-    be = get_backend(cfg)
     lang = _normalize_lang(cfg.get("MEMORY_MCP_LANG"))
 
     full_title = format_title(mtype, raw_title, lang=lang)
     today = datetime.date.today().isoformat()
     tags_str = "[" + ", ".join(str(t).strip() for t in tags) + "]" if isinstance(tags, list) else str(tags)
-
-    existing_docs = be.list_docs()
-    replaced_id = None
-    for d in existing_docs:
-        dtitle = d.get("title") or ""
-        if dtitle == full_title or (mtype == "profile" and dtitle.startswith("[L0-Profile]")):
-            replaced_id = d.get("id")
-            break
 
     body = f"""# {full_title}
 
@@ -545,6 +594,38 @@ def tool_upsert(args: dict) -> dict:
 
 {content}
 """
+    if has_secret(raw_title + "\n" + body):
+        return {"error": "Refused: potential secret/credential detected. Redact sensitive values before archiving."}
+
+    be = get_backend(cfg)
+    existing_docs = be.list_docs()
+    replaced_id = None
+    same_type = {}
+    prefix = full_title.split(" ", 1)[0] + " "
+    for d in existing_docs:
+        dtitle = d.get("title") or ""
+        if dtitle == full_title or (mtype == "profile" and dtitle.startswith("[L0-Profile]")):
+            replaced_id = d.get("id")
+            break
+        if dtitle.startswith(prefix):
+            same_type[d.get("id")] = dtitle
+
+    warning = None
+    if not replaced_id and same_type and args.get("allow_similar") is not True:
+        try:
+            hits = be.find_similar(raw_title, content)
+        except (RuntimeError, OSError, ValueError):
+            warning = "Similarity check unavailable. Memory saved using title-based deduplication only."
+        else:
+            candidate_ids = dict.fromkeys(hit["doc_id"] for hit in hits if hit.get("doc_id") in same_type)
+            if candidate_ids:
+                return {
+                    "action": "needs_review",
+                    "title": full_title,
+                    "candidates": [{"doc_id": doc_id, "title": same_type[doc_id]} for doc_id in candidate_ids],
+                    "message": "No memory was written. Review candidates before merging or retry with allow_similar=true to keep both.",
+                }
+
     new_id, err = be.create_doc(full_title, body)
     if err:
         return {"error": err}
@@ -555,6 +636,8 @@ def tool_upsert(args: dict) -> dict:
         "replaced_doc_id": replaced_id,
         "title": full_title,
     }
+    if warning:
+        out["warning"] = warning
     # Write-then-delete: old doc is removed only after the new one is safely stored.
     if replaced_id and replaced_id != new_id:
         del_st = be.delete_doc(replaced_id)
@@ -575,11 +658,7 @@ def tool_supersede(args: dict) -> dict:
 
     if not old_doc_id or not raw_title or not content:
         return {"error": "old_doc_id, title, and content are required"}
-    if has_secret(raw_title + "\n" + content):
-        return {"error": "Refused: potential secret/credential detected."}
-
     cfg = load_config()
-    be = get_backend(cfg)
     lang = _normalize_lang(cfg.get("MEMORY_MCP_LANG"))
     if not reason:
         reason = DEFAULT_SUPERSEDE_REASONS.get(lang, DEFAULT_SUPERSEDE_REASONS["zh"])
@@ -595,9 +674,15 @@ def tool_supersede(args: dict) -> dict:
 
 {content}
 """
+    if has_secret(raw_title + "\n" + body):
+        return {"error": "Refused: potential secret/credential detected."}
+
+    be = get_backend(cfg)
     new_id, err = be.create_doc(full_title, body)
     if err:
         return {"error": f"{err}; old doc kept"}
+    if new_id == old_doc_id:
+        return {"error": "Backend returned the old ID as the replacement. No deletion was attempted."}
 
     # Write-then-delete: remove old doc only after the new one is stored.
     del_st = be.delete_doc(old_doc_id)
@@ -655,7 +740,7 @@ TOOLS = [
     },
     {
         "name": "memory_upsert",
-        "description": "Create or update a durable long-term memory directly in WeKnora (with automatic secret sanitization and title-based deduplication).",
+        "description": "Create or update a long-term memory. Rejects detected credentials. Returns needs_review and candidate IDs without writing when a different-title memory may be a duplicate.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -668,13 +753,14 @@ TOOLS = [
                 "scope": {"type": "string", "default": "global"},
                 "tags": {"type": "array", "items": {"type": "string"}},
                 "source_agent": {"type": "string", "default": "unknown"},
+                "allow_similar": {"type": "boolean", "default": False, "description": "Keep a separate entry after reviewing similar memories."},
             },
             "required": ["type", "title", "content"],
         },
     },
     {
         "name": "memory_supersede",
-        "description": "Delete an outdated preference or decision by doc_id from WeKnora and store the new active replacement.",
+        "description": "Store a new active memory, then delete the outdated memory by doc_id after the new ID is confirmed.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -896,6 +982,12 @@ def run_check() -> int:
         print("       Copy .env.example to .env and fill in your WeKnora credentials.", file=sys.stderr)
         return 1
     print(f"[OK] Config loaded (WEKNORA_BASE_URL={cfg['WEKNORA_BASE_URL']}, KB={cfg['WEKNORA_KB_ID']})")
+    try:
+        address = ipaddress.ip_address(urllib.parse.urlsplit(cfg["WEKNORA_BASE_URL"]).hostname)
+    except ValueError:
+        address = None
+    if address is not None and address.is_global:
+        print("[WARN] WeKnora is configured through a public IP. Prefer an HTTPS hostname or a private connection.")
     try:
         st, res = api_request(
             cfg,

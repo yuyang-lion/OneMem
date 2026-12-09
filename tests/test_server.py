@@ -51,6 +51,11 @@ class TestFormattingAndSecurity(unittest.TestCase):
         self.assertTrue(server.has_secret("sk_live_1234567890abcdefghij"))
         self.assertTrue(server.has_secret("api_key=my_secret_value_123"))
         self.assertTrue(server.has_secret("mmcp_1234567890abcdefghijklmno"))
+        self.assertTrue(server.has_secret("cfut_abcdefghijklmnop12345"))
+        self.assertTrue(server.has_secret("vcp_abcdefghijklmnop12345"))
+        self.assertTrue(server.has_secret('{"VERCEL_TOKEN": "abcdefghijklmnop12345"}'))
+        self.assertTrue(server.has_secret("CLOUDFLARE_API_KEY=abcdefgh1234567890"))
+        self.assertFalse(server.has_secret("Token: required for authentication."))
         self.assertFalse(server.has_secret("Normal architecture note about WeKnora MCP."))
 
 
@@ -112,6 +117,17 @@ class TestRPCAndTools(unittest.TestCase):
         self.assertIn("error", res)
         self.assertIn("Refused", res["error"])
 
+    @mock.patch("server.get_backend")
+    def test_credentials_in_metadata_are_rejected_before_backend_access(self, get_backend):
+        args = {"type": "decision", "title": "Upgrade", "content": "Safe note"}
+        upsert = server.tool_upsert({**args, "tags": ["vca_abcdefghijklmnop12345"]})
+        supersede = server.tool_supersede({
+            **args, "old_doc_id": "old", "reason": "CLOUDFLARE_TOKEN=abcdefghijklmnop12345",
+        })
+        self.assertIn("Refused", upsert["error"])
+        self.assertIn("Refused", supersede["error"])
+        get_backend.assert_not_called()
+
     @mock.patch("server.api_request")
     @mock.patch("server.load_config")
     def test_upsert_replaces_existing_same_title(self, mock_cfg, mock_api):
@@ -157,6 +173,48 @@ class TestRPCAndTools(unittest.TestCase):
         self.assertNotIn("DELETE", [c.args[1] for c in mock_api.call_args_list])
 
     @mock.patch("server.api_request")
+    @mock.patch("server.load_config", return_value={"WEKNORA_KB_ID": "kb-1"})
+    def test_supersede_does_not_delete_without_a_new_id(self, _mock_cfg, mock_api):
+        for data in ({}, {"id": "old-1"}):
+            with self.subTest(data=data):
+                mock_api.reset_mock()
+                mock_api.return_value = (200, {"data": data})
+                res = server.tool_supersede({"old_doc_id": "old-1", "title": "Keep it", "content": "New"})
+                self.assertIn("error", res)
+                self.assertEqual([c.args[1] for c in mock_api.call_args_list], ["POST"])
+
+    @mock.patch("server.api_request")
+    @mock.patch("server.load_config", return_value={"WEKNORA_KB_ID": "kb-1"})
+    def test_weknora_similarity_returns_candidates_without_mutating(self, _mock_cfg, mock_api):
+        old = {"id": "old-1", "title": "[L1-Pref] Python tooling"}
+        mock_api.side_effect = [
+            (200, {"data": [old], "total": 1}),
+            (200, {"data": [{"knowledge_id": old["id"], "score": 0.02}] * 2}),
+        ]
+        res = server.tool_upsert({"type": "preference", "title": "Package manager", "content": "Use uv with Python"})
+        self.assertEqual(res["action"], "needs_review")
+        self.assertEqual(res["candidates"], [{"doc_id": "old-1", "title": old["title"]}])
+        self.assertEqual(mock_api.call_count, 2)
+        self.assertTrue(mock_api.call_args.args[2].endswith("/hybrid-search"))
+        self.assertEqual(mock_api.call_args.args[3]["vector_threshold"], 0.85)
+
+    @mock.patch("server.api_request")
+    def test_weknora_search_sends_json_and_supports_legacy_get(self, mock_api):
+        backend = server.WeKnoraBackend({"WEKNORA_KB_ID": "kb-1"})
+        response = (200, {"data": [{"knowledge_id": "one", "content": "项目背景"}]})
+        mock_api.return_value = response
+        self.assertEqual(backend.search("项目", 3)[0]["doc_id"], "one")
+        self.assertEqual(mock_api.call_args.args[1:], (
+            "POST", "/api/v1/knowledge-bases/kb-1/hybrid-search", {"query_text": "项目", "match_count": 10}
+        ))
+
+        mock_api.reset_mock()
+        mock_api.side_effect = [(405, {}), response]
+        self.assertEqual(backend.search("项目", 3)[0]["doc_id"], "one")
+        self.assertEqual([call.args[1] for call in mock_api.call_args_list], ["POST", "GET"])
+        self.assertIn("query_text=%E9%A1%B9%E7%9B%AE", mock_api.call_args.args[2])
+
+    @mock.patch("server.api_request")
     def test_list_all_docs_beyond_10_pages(self, mock_api):
         cfg = {"WEKNORA_BASE_URL": "http://127.0.0.1:8080", "WEKNORA_API_KEY": "t", "WEKNORA_KB_ID": "kb-1"}
         pages = [
@@ -169,6 +227,22 @@ class TestRPCAndTools(unittest.TestCase):
         docs = server.list_all_docs(cfg)
         self.assertEqual(len(docs), 1150)
         self.assertEqual(mock_api.call_count, 12)
+
+    @mock.patch("server.api_request")
+    def test_list_without_total_continues_until_empty_page(self, mock_api):
+        mock_api.side_effect = [(200, {"data": [{"id": str(i)}]}) for i in range(1001)] + [(200, {"data": []})]
+        docs = server.list_all_docs({"WEKNORA_KB_ID": "kb-1"})
+        self.assertEqual(len(docs), 1001)
+        self.assertEqual(mock_api.call_count, 1002)
+
+    @mock.patch("server.api_request")
+    def test_list_does_not_return_partial_data_on_failure_or_repeated_page(self, mock_api):
+        page = (200, {"data": [{"id": "first"}], "total": 2})
+        for second in ((503, {}), page, (200, {"data": []})):
+            with self.subTest(second=second):
+                mock_api.side_effect = [page, second]
+                with self.assertRaisesRegex(RuntimeError, "page 2"):
+                    server.list_all_docs({"WEKNORA_KB_ID": "kb-1"})
 
 
 class TestBackendSelection(unittest.TestCase):
@@ -215,6 +289,15 @@ class TestSQLiteTools(unittest.TestCase):
         self.assertEqual(server.tool_list({})["total"], 1)
         self.assertIn("neovim", server.tool_search({"query": "neovim"})["results"][0]["content"])
         self.assertEqual(server.tool_search({"query": "vim"})["results"][0]["doc_id"], b["doc_id"])
+
+    def test_same_sqlite_body_under_a_different_title_requires_review(self):
+        original = server.tool_upsert({"type": "preference", "title": "习惯", "content": "使用 uv 管理 Python。"})
+        duplicate = {"type": "preference", "title": "包管理", "content": "使用 uv 管理 Python。"}
+        review = server.tool_upsert(duplicate)
+        self.assertEqual(review["action"], "needs_review")
+        self.assertEqual(review["candidates"][0]["doc_id"], original["doc_id"])
+        self.assertEqual(server.tool_list({})["total"], 1)
+        self.assertEqual(server.tool_upsert({**duplicate, "allow_similar": True})["action"], "created")
 
     def test_chinese_search(self):
         server.tool_upsert({"type": "decision", "title": "数据库选型", "content": "决定使用 SQLite 做本地存储方案"})

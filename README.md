@@ -166,7 +166,7 @@ personal-memory-mcp --check
   "mcpServers": {
     "personal-memory": {
       "command": "python3",
-      "args": ["/path/to/personal-memory-mcp/src/server.py"]
+      "args": ["/path/to/OneMem/src/server.py"]
     }
   }
 }
@@ -185,8 +185,8 @@ personal-memory-mcp --check
 | :--- | :--- |
 | `memory_get_core_profile` | 一键拉取 `[L0-Profile] 个人核心画像` 全文与活跃记忆目录 |
 | `memory_search` | 调用 WeKnora Vector + BM25 混合语义检索（支持按层级过滤） |
-| `memory_upsert` | 写前敏感凭据拦截 + 标准化前缀 + 同名查重删旧建新写入 WeKnora |
-| `memory_supersede` | 删除过时的旧记忆 `doc_id` 并写入带演进说明的新版 |
+| `memory_upsert` | 拦截敏感凭据并标准化标题，同名更新先写后删。新标题命中相似记忆时返回 `needs_review` 和候选 ID |
+| `memory_supersede` | 写入带演进说明的新版，确认新 ID 后按 `doc_id` 删除过时记忆 |
 | `memory_list` | 列出知识库中全部活跃记忆（支持前缀筛选） |
 
 ---
@@ -218,7 +218,7 @@ make backup     # 单向只读导出全部记忆为本地 Markdown
 ## 目录结构
 
 ```text
-personal-memory-mcp/
+OneMem/
 ├── install.sh                         # 一键部署脚本（Docker / systemd / local）
 ├── docker-compose.yml                 # 根目录一键 Docker Compose（含可选 Caddy HTTPS）
 ├── render.yaml                        # Render Blueprint 一键部署清单

@@ -23,7 +23,7 @@
 set -euo pipefail
 
 REPO_URL="${PERSONAL_MEMORY_REPO_URL:-https://github.com/yuyang-lion/OneMem.git}"
-INSTALL_DIR="${PERSONAL_MEMORY_DIR:-$HOME/.local/share/personal-memory-mcp}"
+INSTALL_DIR="${PERSONAL_MEMORY_DIR:-}"
 MODE=""
 BACKEND=""
 ENABLE_CADDY="false"
@@ -77,6 +77,13 @@ if [[ -f "./src/server.py" ]]; then
   WORK_DIR="$(pwd)"
   info "Detected local repository at: $WORK_DIR"
 else
+  if [[ -z "$INSTALL_DIR" ]]; then
+    INSTALL_DIR="$HOME/.local/share/OneMem"
+    LEGACY_INSTALL_DIR="$HOME/.local/share/personal-memory-mcp"
+    if [[ ! -e "$INSTALL_DIR" && -d "$LEGACY_INSTALL_DIR/.git" ]]; then
+      INSTALL_DIR="$LEGACY_INSTALL_DIR"
+    fi
+  fi
   info "Cloning repository into: $INSTALL_DIR"
   command -v git >/dev/null 2>&1 || { err "git is required for remote installation."; exit 1; }
   if [[ -d "$INSTALL_DIR/.git" ]]; then

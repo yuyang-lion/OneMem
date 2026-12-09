@@ -10,7 +10,9 @@ import tempfile
 import threading
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
+from contextlib import closing
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
@@ -99,10 +101,12 @@ class TestRPCAndTools(unittest.TestCase):
             tool_names,
             [
                 "memory_get_core_profile",
+                "memory_read_core_profile",
                 "memory_search",
                 "memory_upsert",
                 "memory_supersede",
                 "memory_list",
+                "memory_stats",
                 "memory_archive_list",
                 "memory_restore",
             ],
@@ -387,6 +391,143 @@ class TestSQLiteTools(unittest.TestCase):
 
     def test_check_reports_sqlite(self):
         self.assertEqual(server.run_check(), 0)
+
+
+class TestReadBudget(unittest.TestCase):
+    def test_sqlite_budget_stable_pages_and_exact_profile_reassembly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            backend = server.SQLiteBackend({"MEMORY_DB_PATH": str(Path(tmp) / "demo.db")})
+            content = "原文开头\n\n" + "规则🙂\n" * 800 + "结尾\n"
+            with closing(backend._connect()) as conn, conn:
+                conn.execute(
+                    "INSERT INTO docs VALUES (?, ?, ?, ?, ?)",
+                    ("profile", "旧版个人核心画像", content, "2020-01-01", "2020-01-01"),
+                )
+                conn.executemany("INSERT INTO docs VALUES (?, ?, ?, ?, ?)", [
+                    (f"{i:04}", "[L3-Project] " + "例" * 200, "Fixture note", "2026-01-01", "2026-01-01")
+                    for i in range(65)
+                ])
+                conn.execute("INSERT INTO memory_archive VALUES (?, ?, ?, ?)",
+                             ("archived", "[L3-Project] Old", "Historical note", "2026-01-01"))
+
+            with mock.patch("server.get_backend", return_value=backend), mock.patch.object(
+                backend, "list_docs", side_effect=AssertionError("must not enumerate all documents")
+            ):
+                result = server.tool_get_core_profile({})
+                self.assertEqual(result["total_memories"], 66)
+                self.assertEqual(result["core_profile_doc_id"], "profile")
+                self.assertEqual(result["core_profile"], content[:1500])
+                self.assertTrue(result["profile_has_more"])
+                self.assertTrue(result["profile_lookup_complete"])
+                self.assertEqual(len(result["memory_catalog"]), 30)
+                self.assertTrue(result["memory_catalog"][0]["title_truncated"])
+                self.assertNotIn("profile", [row["doc_id"] for row in result["memory_catalog"]])
+                self.assertEqual(result["catalog_next_cursor"], 30)
+
+                combined = result["core_profile"]
+                while result["profile_has_more"]:
+                    result = server.tool_read_core_profile({
+                        "doc_id": "profile", "offset": result["profile_next_offset"],
+                        "revision": result["profile_revision"],
+                    })
+                    combined += result["core_profile"]
+                self.assertEqual(combined, content)
+                self.assertIn("error", server.tool_read_core_profile({"doc_id": "0000"}))
+                self.assertIn("changed", server.tool_read_core_profile({"doc_id": "profile", "revision": "old"})["error"])
+
+                ids = []
+                cursor = 0
+                while cursor is not None:
+                    page = server.tool_list({"prefix": "[L3-Project]", "limit": 20, "cursor": cursor})
+                    self.assertEqual(page["total"], 65)
+                    ids.extend(doc["doc_id"] for doc in page["memories"])
+                    cursor = page["next_cursor"]
+                    self.assertEqual(page["has_more"], cursor is not None)
+                self.assertEqual(ids, [f"{i:04}" for i in reversed(range(65))])
+                stats = server.tool_stats({})
+                self.assertEqual(stats["total_memories"], 66)
+                self.assertEqual(stats["counts_by_level"]["[L0-Profile]"], 1)
+                self.assertEqual(stats["counts_by_level"]["[L3-Project]"], 65)
+
+    @mock.patch("server.api_request")
+    @mock.patch("server.load_config", return_value={"WEKNORA_KB_ID": "test"})
+    def test_weknora_startup_uses_bounded_sorted_pages_and_original_markdown(self, _config, api):
+        content = "# Profile\n\n" + "画像 " * 700 + "\n"
+        api.side_effect = [
+            (200, {"data": [{"id": str(i), "title": "[L1-Pref] Recent"} for i in range(30)], "total": 1000}),
+            (200, {"data": [], "total": 0}),
+            (200, {"data": [{"id": "profile", "title": "个人核心画像"}], "total": 1}),
+            (200, {"data": {"id": "profile", "knowledge_base_id": "test",
+                            "title": "个人核心画像", "metadata": {"content": content}}}),
+        ]
+        result = server.tool_get_core_profile({})
+        self.assertEqual(api.call_count, 4)
+        calls = [urllib.parse.parse_qs(urllib.parse.urlsplit(c.args[2]).query) for c in api.call_args_list[:3]]
+        self.assertEqual([call["page"] for call in calls], [["1"]] * 3)
+        self.assertEqual([call["page_size"] for call in calls], [["30"]] * 3)
+        self.assertEqual(calls[0]["sort_by"], ["updated_at"])
+        self.assertEqual(calls[1]["keyword"], ["[L0-Profile]"])
+        self.assertEqual(calls[2]["keyword"], ["个人核心画像"])
+        self.assertEqual(result["total_memories"], 1000)
+        self.assertEqual(result["core_profile"], content[:1500])
+        self.assertEqual(result["profile_next_offset"], 1500)
+        self.assertEqual(result["profile_source"], "markdown")
+
+    @mock.patch("server.api_request")
+    def test_weknora_sparse_prefix_pages_resume_without_skipping_matches(self, api):
+        prefix = "[L3-Project]"
+        docs = [
+            {"id": str(i), "title": f"{prefix if i in (1, 8, 9, 11) else 'Other ' + prefix} Demo"}
+            for i in range(12)
+        ]
+
+        def request(_cfg, _method, path):
+            kwargs = urllib.parse.parse_qs(urllib.parse.urlsplit(path).query)
+            self.assertEqual(kwargs["keyword"], [prefix])
+            size, page = int(kwargs["page_size"][0]), int(kwargs["page"][0])
+            return 200, {"data": docs[(page - 1) * size:page * size], "total": len(docs)}
+
+        api.side_effect = request
+        backend = server.WeKnoraBackend({"WEKNORA_KB_ID": "test"})
+        first, total, cursor = backend.catalog_page(2, 0, prefix)
+        self.assertEqual([d["id"] for d in first], ["1"])
+        self.assertIsNone(total)
+        self.assertEqual(cursor, 8)  # Sparse prefix scan stops after four upstream pages.
+        second, _, cursor = backend.catalog_page(2, cursor, prefix)
+        third, _, cursor = backend.catalog_page(2, cursor, prefix)
+        self.assertEqual([d["id"] for d in second + third], ["8", "9", "11"])
+        self.assertIsNone(cursor)
+
+    @mock.patch("server.api_request")
+    def test_weknora_unknown_total_and_bounded_incomplete_profile_lookup(self, api):
+        docs = [{"id": str(i), "title": "Substring [L0-Profile] only"} for i in range(30)]
+        api.return_value = 200, {"data": docs}
+        backend = server.WeKnoraBackend({"WEKNORA_KB_ID": "test"})
+        self.assertEqual(backend.catalog_page(30, 0, ""), (docs, None, 30))
+        self.assertEqual(backend.find_core_profile(), (None, False))
+        self.assertEqual(api.call_count, 2)
+
+    @mock.patch("server.api_request")
+    def test_weknora_legacy_profile_exposes_indexed_chunks_and_reads_later_pages(self, api):
+        api.side_effect = [
+            (200, {"data": {"id": "profile", "knowledge_base_id": "test",
+                            "title": "个人核心画像", "metadata": {}}}),
+            (200, {"data": [{"content": f"First page {i}"} for i in range(50)]}),
+            (200, {"data": [{"content": "A later page"}]}),
+        ]
+        backend = server.WeKnoraBackend({"WEKNORA_KB_ID": "test"})
+        content, source = backend.read_core_profile("profile")
+        self.assertTrue(content.endswith("A later page"))
+        self.assertEqual(source, "indexed_chunks")
+        self.assertIn("page=2&", api.call_args.args[2])
+
+    @mock.patch("server.get_backend")
+    def test_rejects_invalid_bounds_before_querying_backend(self, backend):
+        for args in ({"limit": 0}, {"limit": 101}, {"limit": True}, {"cursor": -1}, {"cursor": "30"}):
+            self.assertIn("error", server.tool_list(args))
+        for args in ({}, {"doc_id": "id", "offset": -8}, {"doc_id": "id", "revision": 2}):
+            self.assertIn("error", server.tool_read_core_profile(args))
+        backend.assert_not_called()
 
 
 class TestHTTPTransport(unittest.TestCase):

@@ -179,17 +179,23 @@ personal-memory-mcp --check
 
 ---
 
-## 五大 MCP 工具一览
+## MCP 工具一览
 
 | 工具名 | 用途 |
 | :--- | :--- |
-| `memory_get_core_profile` | 一键拉取 `[L0-Profile] 个人核心画像` 全文与活跃记忆目录 |
+| `memory_get_core_profile` | 读取核心画像前 1,500 字、活跃记忆总数和最近更新的最多 30 条目录 |
+| `memory_read_core_profile` | 按 `doc_id`、`offset`、`revision` 继续读取超长核心画像 |
 | `memory_search` | 调用 WeKnora Vector + BM25 混合语义检索（支持按层级过滤） |
 | `memory_upsert` | 拦截敏感凭据并标准化标题，同名更新先写后删。新标题命中相似记忆时返回 `needs_review` 和候选 ID |
 | `memory_supersede` | 写入带演进说明的新版，确认新 ID 后按 `doc_id` 删除过时记忆 |
-| `memory_list` | 列出知识库中全部活跃记忆（支持前缀筛选） |
+| `memory_list` | 按标题前缀查看活跃目录，传入 `limit` 开启分页 |
+| `memory_stats` | 按需统计活跃记忆总数及各层条数 |
 | `memory_archive_list` | 列出历史版本，传入 `archive_id` 可读取原始 Markdown |
 | `memory_restore` | 恢复历史版本。若存在当前版本，确认后传入 `current_doc_id` 替换，并归档当前版本 |
+
+新会话调用 `memory_get_core_profile({})`。若 `profile_has_more` 为真，用 `core_profile_doc_id`、`profile_next_offset` 和 `profile_revision` 调用 `memory_read_core_profile`。继续读取期间若原文已变更，从启动调用重新开始。SQLite 和 OneMem 创建的 WeKnora Markdown 记忆均可分段读回原文。WeKnora 导入文档若只提供索引分块，`profile_source` 标为 `indexed_chunks`。
+
+用 `memory_list({"prefix":"[L3-Project]","limit":30})` 浏览项目目录，并将返回的 `next_cursor` 传入同一个筛选条件下的下一次调用，直到 `has_more` 为假。浏览的是实时目录，翻页期间若有写入，重新从第一页可以刷新顺序。按前缀浏览时，WeKnora 的单页响应中 `total` 为 `null`，需要精确层级统计时调用 `memory_stats({})`。`limit` 和 `cursor` 都省略时，`memory_list` 仍返回原有的完整列表。
 
 SQLite 自动保存被替换的历史版本。WeKnora 使用独立知识库，各端将 `WEKNORA_ARCHIVE_KB_ID` 指向同一个归档库即可。历史记录以草稿保存，并排除在活跃记忆检索之外。归档校验失败时，当前记忆会保留。
 

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import hashlib
 import hmac
 import ipaddress
 import json
@@ -35,6 +36,11 @@ from pathlib import Path
 
 VERSION = "2.0.0-weknora"
 ARCHIVE_PREFIX = "[OneMem-Archive]"
+CATALOG_LIMIT = 30
+CATALOG_TITLE_CHAR_LIMIT = 160
+MAX_PAGE_SIZE = 100
+PROFILE_CHAR_LIMIT = 1500
+MAX_CURSOR = 2**31 - 1
 
 DEFAULT_ENV_PATHS = [
     Path.cwd() / ".env",
@@ -74,6 +80,14 @@ TYPE_TO_PREFIX = {
     "project": "[L3-Project]",
     "playbook": "[L4-SOP]",
 }
+MEMORY_PREFIXES = tuple(dict.fromkeys(TYPE_TO_PREFIX.values()))
+PROFILE_PREFIX = TYPE_TO_PREFIX["profile"]
+LEGACY_PROFILE_TITLE = "个人核心画像"
+SQLITE_CANONICAL_PROFILE = "title GLOB '[[]L0-Profile]*'"
+SQLITE_PROFILE_FILTER = (
+    SQLITE_CANONICAL_PROFILE + " OR (instr(title, '个人核心画像') > 0 AND " +
+    " AND ".join(f"title NOT GLOB '[[]{prefix[1:]}*'" for prefix in MEMORY_PREFIXES[1:]) + ")"
+)
 
 ENV_KEYS = (
     "WEKNORA_BASE_URL",
@@ -247,19 +261,39 @@ def list_all_docs(cfg: dict) -> list[dict]:
         page += 1
 
 
-def read_doc_content(cfg: dict, doc_id: str) -> str:
-    st, res = api_request(cfg, "GET", f"/api/v1/chunks/{doc_id}?page=1&page_size=50")
-    if st != 200 or not isinstance(res, dict):
-        return ""
-    chunks = res.get("data") or []
+def read_doc_content(cfg: dict, doc_id: str, *, all_pages: bool = False) -> str:
     seen = set()
     parts = []
-    for ch in chunks:
-        txt = (ch.get("content") or "").strip()
-        if txt and txt not in seen:
-            seen.add(txt)
-            parts.append(txt)
-    return "\n\n".join(parts)
+    path = f"/api/v1/chunks/{urllib.parse.quote(doc_id, safe='')}"
+    page = 1
+    while True:
+        st, res = api_request(cfg, "GET", f"{path}?page={page}&page_size=50")
+        valid = isinstance(res, dict) and res.get("success") is not False and "data" in res
+        chunks = (res.get("data") or []) if valid else None
+        if st != 200 or not isinstance(chunks, list):
+            if all_pages:
+                raise RuntimeError(f"Unable to read WeKnora profile chunks (page {page}, HTTP {st}).")
+            return ""
+        previous_count = len(parts)
+        for ch in chunks or []:
+            txt = (ch.get("content") or "").strip()
+            if txt and txt not in seen:
+                seen.add(txt)
+                parts.append(txt)
+        if not all_pages or not chunks or len(chunks) < 50:
+            return "\n\n".join(parts)
+        if len(parts) == previous_count:
+            raise RuntimeError("WeKnora profile chunk pagination made no progress.")
+        page += 1
+
+
+def _is_profile(title: str) -> bool:
+    return _memory_level(title) == PROFILE_PREFIX
+
+
+def _memory_level(title: str) -> str:
+    fallback = PROFILE_PREFIX if LEGACY_PROFILE_TITLE in title else "other"
+    return next((prefix for prefix in MEMORY_PREFIXES if title.startswith(prefix)), fallback)
 
 
 # ---------------------------------------------------------------------------
@@ -282,6 +316,84 @@ class WeKnoraBackend:
 
     def list_docs(self) -> list[dict]:
         return list_all_docs(self.cfg)
+
+    def _knowledge_page(self, page: int, size: int, keyword: str = "") -> tuple[list[dict], int | None]:
+        params = {"page": page, "page_size": size, "sort_by": "updated_at", "sort_order": "desc"}
+        if keyword:
+            params["keyword"] = keyword
+        kb_id = urllib.parse.quote(self.cfg["WEKNORA_KB_ID"], safe="")
+        path = f"/api/v1/knowledge-bases/{kb_id}/knowledge?{urllib.parse.urlencode(params)}"
+        st, res = api_request(self.cfg, "GET", path)
+        if st != 200 or not isinstance(res, dict) or res.get("success") is False:
+            raise RuntimeError(f"Unable to page WeKnora memories (page {page}, HTTP {st}).")
+        docs = res.get("data")
+        if docs is None and "data" in res:
+            docs = []
+        if not isinstance(docs, list) or len(docs) > size or any(
+            not isinstance(doc, dict) or not isinstance(doc.get("id"), str) or not doc["id"] for doc in docs
+        ):
+            raise RuntimeError(f"Invalid WeKnora memory page {page}.")
+        total = res.get("total")
+        if total is not None and (type(total) is not int or total < 0):
+            raise RuntimeError("Invalid WeKnora memory total.")
+        if total is not None and len(docs) < size and (page - 1) * size + len(docs) < total:
+            raise RuntimeError(f"WeKnora returned an incomplete memory page {page}.")
+        return docs, total
+
+    def catalog_page(self, limit: int, cursor: int, prefix: str) -> tuple[list[dict], int | None, int | None]:
+        result = []
+        remaining = True
+        total = None
+        # A keyword can match in the middle of a title. Resume over upstream
+        # rows so sparse exact-prefix matches have a bounded cost per call.
+        for _ in range(4 if prefix else 2):
+            page, offset = divmod(cursor, limit)
+            docs, total = self._knowledge_page(page + 1, limit, prefix)
+            available = docs[offset:]
+            for doc in available:
+                cursor += 1
+                if (doc.get("title") or "").startswith(prefix):
+                    result.append(doc)
+                    if len(result) == limit:
+                        break
+            page_end = page * limit + len(docs)
+            remaining = cursor < page_end or (
+                bool(available) and (page_end < total if total is not None else len(docs) == limit)
+            )
+            if len(result) == limit or not remaining:
+                break
+        # The upstream count for a keyword includes substring matches.
+        return result, None if prefix else total, cursor if remaining else None
+
+    def find_core_profile(self) -> tuple[str | None, bool]:
+        for keyword in (PROFILE_PREFIX, LEGACY_PROFILE_TITLE):
+            docs, total = self._knowledge_page(1, CATALOG_LIMIT, keyword)
+            for doc in docs:
+                title = doc.get("title") or ""
+                if title.startswith(PROFILE_PREFIX) or (
+                    keyword == LEGACY_PROFILE_TITLE and _is_profile(title)
+                ):
+                    return doc["id"], True
+            has_more = len(docs) == CATALOG_LIMIT if total is None else total > len(docs)
+            if has_more:
+                return None, False
+        return None, True
+
+    def read_core_profile(self, doc_id: str) -> tuple[str, str] | None:
+        doc = self._knowledge_document(doc_id)
+        if doc is None or not _is_profile(doc.get("title") or ""):
+            return None
+        metadata = doc.get("metadata")
+        content = metadata.get("content") if isinstance(metadata, dict) else None
+        if isinstance(content, str):
+            return content, "markdown"
+        return read_doc_content(self.cfg, doc_id, all_pages=True), "indexed_chunks"
+
+    def level_counts(self) -> dict[str, int]:
+        counts = dict.fromkeys((*MEMORY_PREFIXES, "other"), 0)
+        for doc in self.list_docs():
+            counts[_memory_level(doc.get("title") or "")] += 1
+        return counts
 
     def read_doc(self, doc_id: str) -> str:
         return read_doc_content(self.cfg, doc_id)
@@ -314,16 +426,23 @@ class WeKnoraBackend:
             raise RuntimeError("The WeKnora archive must be a separate knowledge base.")
         return WeKnoraBackend({**self.cfg, "WEKNORA_KB_ID": kb_id})
 
-    def _manual_doc(self, doc_id: str) -> dict | None:
+    def _knowledge_document(self, doc_id: str) -> dict | None:
         st, res = api_request(self.cfg, "GET", f"/api/v1/knowledge/{urllib.parse.quote(doc_id, safe='')}")
         if st == 404:
             return None
         doc = res.get("data") if isinstance(res, dict) and res.get("success") is not False else None
-        if st != 200 or not isinstance(doc, dict) or doc.get("knowledge_base_id") != self.cfg["WEKNORA_KB_ID"]:
+        if (st != 200 or not isinstance(doc, dict) or doc.get("id") != doc_id
+                or doc.get("knowledge_base_id") != self.cfg["WEKNORA_KB_ID"]):
             raise RuntimeError("Unable to verify the document belongs to the configured knowledge base.")
+        return doc
+
+    def _manual_doc(self, doc_id: str) -> dict | None:
+        doc = self._knowledge_document(doc_id)
+        if doc is None:
+            return None
         metadata = doc.get("metadata")
         content = metadata.get("content") if isinstance(metadata, dict) else None
-        if doc.get("id") != doc_id or not isinstance(doc.get("title"), str) or not isinstance(content, str):
+        if not isinstance(doc.get("title"), str) or not isinstance(content, str):
             raise RuntimeError("WeKnora did not return the original Markdown for this document.")
         return {"title": doc["title"], "content": content, "created_at": doc.get("created_at")}
 
@@ -451,6 +570,11 @@ class SQLiteBackend:
                 "id TEXT PRIMARY KEY, title TEXT NOT NULL, content TEXT NOT NULL, "
                 "created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"
             )
+            conn.execute("CREATE INDEX IF NOT EXISTS docs_recent ON docs(updated_at DESC, id DESC)")
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS docs_profile_recent ON docs(updated_at DESC, id DESC) "
+                "WHERE " + SQLITE_PROFILE_FILTER
+            )
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS memory_archive ("
                 "original_doc_id TEXT PRIMARY KEY, title TEXT NOT NULL, "
@@ -477,6 +601,53 @@ class SQLiteBackend:
             {"id": r["id"], "title": r["title"], "parse_status": "completed", "updated_at": r["updated_at"]}
             for r in rows
         ]
+
+    def catalog_page(self, limit: int, cursor: int, prefix: str) -> tuple[list[dict], int, int | None]:
+        where = " WHERE substr(title, 1, length(?)) = ?" if prefix else ""
+        params = (prefix, prefix) if prefix else ()
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN")
+            total = conn.execute("SELECT count(*) FROM docs" + where, params).fetchone()[0]
+            rows = conn.execute(
+                "SELECT id, title, updated_at FROM docs" + where +
+                " ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?", (*params, limit, cursor)
+            ).fetchall()
+        finally:
+            conn.close()
+        docs = [{**dict(row), "parse_status": "completed"} for row in rows]
+        next_cursor = cursor + len(docs)
+        return docs, total, next_cursor if next_cursor < total else None
+
+    def find_core_profile(self) -> tuple[str | None, bool]:
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT id FROM docs WHERE " + SQLITE_PROFILE_FILTER +
+                " ORDER BY (" + SQLITE_CANONICAL_PROFILE + ") DESC, updated_at DESC, id DESC LIMIT 1"
+            ).fetchone()
+        finally:
+            conn.close()
+        return (row["id"] if row else None), True
+
+    def read_core_profile(self, doc_id: str) -> tuple[str, str] | None:
+        conn = self._connect()
+        try:
+            row = conn.execute("SELECT title, content FROM docs WHERE id = ?", (doc_id,)).fetchone()
+        finally:
+            conn.close()
+        return (row["content"], "markdown") if row and _is_profile(row["title"]) else None
+
+    def level_counts(self) -> dict[str, int]:
+        counts = dict.fromkeys((*MEMORY_PREFIXES, "other"), 0)
+        conn = self._connect()
+        try:
+            conn.create_function("memory_level", 1, _memory_level, deterministic=True)
+            rows = conn.execute("SELECT memory_level(title), count(*) FROM docs GROUP BY 1")
+            counts.update(rows)
+        finally:
+            conn.close()
+        return counts
 
     def read_doc(self, doc_id: str) -> str:
         conn = self._connect()
@@ -627,31 +798,64 @@ def format_title(mtype: str, raw_title: str, lang: str = "zh") -> str:
     return f"{prefix} {t}"
 
 
-def tool_get_core_profile(_args: dict) -> dict:
-    cfg = load_config()
-    be = get_backend(cfg)
-    docs = be.list_docs()
-    core_doc = None
-    catalog = []
-    for d in docs:
-        title = d.get("title") or ""
-        catalog.append(
-            {
-                "doc_id": d.get("id"),
-                "title": title,
-                "parse_status": d.get("parse_status"),
-                "updated_at": d.get("updated_at"),
-            }
-        )
-        if title.startswith("[L0-Profile]") or "个人核心画像" in title:
-            core_doc = d
-    core_text = be.read_doc(core_doc["id"]) if core_doc else ""
-    return {
-        "core_profile_doc_id": core_doc["id"] if core_doc else None,
-        "core_profile": core_text,
-        "total_memories": len(catalog),
-        "memory_catalog": catalog,
+def _catalog_entry(doc: dict, *, preview: bool = False) -> dict:
+    title = doc.get("title") or ""
+    entry = {
+        "doc_id": doc.get("id"), "title": title,
+        "parse_status": doc.get("parse_status"), "updated_at": doc.get("updated_at"),
     }
+    if preview and len(title) > CATALOG_TITLE_CHAR_LIMIT:
+        entry.update(title=title[:CATALOG_TITLE_CHAR_LIMIT], title_truncated=True)
+    return entry
+
+
+def _profile_page(doc_id: str, content: str, source: str, offset: int, revision: str | None = None) -> dict:
+    actual_revision = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    if revision is not None and revision != actual_revision:
+        return {"error": "The core profile changed. Call memory_get_core_profile again."}
+    if offset > len(content):
+        return {"error": "offset exceeds the core profile length."}
+    end = offset + PROFILE_CHAR_LIMIT
+    more = end < len(content)
+    return {
+        "core_profile_doc_id": doc_id, "core_profile": content[offset:end],
+        "profile_offset": offset, "profile_next_offset": end if more else None,
+        "profile_has_more": more, "profile_revision": actual_revision, "profile_source": source,
+    }
+
+
+def tool_get_core_profile(_args: dict) -> dict:
+    backend = get_backend(load_config())
+    docs, total, next_cursor = backend.catalog_page(CATALOG_LIMIT, 0, "")
+    doc_id, lookup_complete = backend.find_core_profile()
+    profile = backend.read_core_profile(doc_id) if doc_id else None
+    result = {
+        "core_profile_doc_id": None, "core_profile": "",
+        "profile_next_offset": None, "profile_has_more": False,
+        "profile_lookup_complete": lookup_complete and (doc_id is None or profile is not None),
+        "total_memories": total,
+        "memory_catalog": [_catalog_entry(doc, preview=True) for doc in docs],
+        "catalog_has_more": next_cursor is not None, "catalog_next_cursor": next_cursor,
+    }
+    if profile is not None:
+        result.update(_profile_page(doc_id, *profile, 0))
+    return result
+
+
+def tool_read_core_profile(args: dict) -> dict:
+    doc_id = args.get("doc_id")
+    offset = args.get("offset", 0)
+    revision = args.get("revision")
+    if not isinstance(doc_id, str) or not doc_id.strip():
+        return {"error": "doc_id is required."}
+    if type(offset) is not int or not 0 <= offset <= MAX_CURSOR:
+        return {"error": "offset must be a nonnegative integer."}
+    if revision is not None and not isinstance(revision, str):
+        return {"error": "revision must be a string."}
+    profile = get_backend(load_config()).read_core_profile(doc_id)
+    if profile is None:
+        return {"error": "Core profile not found. Call memory_get_core_profile again."}
+    return _profile_page(doc_id, *profile, offset, revision)
 
 
 def tool_search(args: dict) -> dict:
@@ -870,30 +1074,55 @@ def tool_restore(args: dict) -> dict:
 
 
 def tool_list(args: dict) -> dict:
-    cfg = load_config()
     prefix = str(args.get("prefix", "")).strip()
-    docs = get_backend(cfg).list_docs()
-    result = []
-    for d in docs:
-        title = d.get("title") or ""
-        if prefix and not title.startswith(prefix):
-            continue
-        result.append(
-            {
-                "doc_id": d.get("id"),
-                "title": title,
-                "parse_status": d.get("parse_status"),
-                "updated_at": d.get("updated_at"),
-            }
-        )
+    if "limit" in args or "cursor" in args:
+        limit = args.get("limit", CATALOG_LIMIT)
+        cursor = args.get("cursor", 0)
+        if type(limit) is not int or not 1 <= limit <= MAX_PAGE_SIZE:
+            return {"error": f"limit must be an integer between 1 and {MAX_PAGE_SIZE}."}
+        if type(cursor) is not int or not 0 <= cursor <= MAX_CURSOR:
+            return {"error": "cursor must be a nonnegative integer."}
+        docs, total, next_cursor = get_backend(load_config()).catalog_page(limit, cursor, prefix)
+        return {
+            "total": total, "memories": [_catalog_entry(doc) for doc in docs],
+            "has_more": next_cursor is not None, "next_cursor": next_cursor,
+        }
+    docs = get_backend(load_config()).list_docs()
+    result = [_catalog_entry(doc) for doc in docs if (doc.get("title") or "").startswith(prefix)]
     return {"total": len(result), "memories": result}
+
+
+def tool_stats(_args: dict) -> dict:
+    counts = get_backend(load_config()).level_counts()
+    return {"total_memories": sum(counts.values()), "counts_by_level": counts}
 
 
 TOOLS = [
     {
         "name": "memory_get_core_profile",
-        "description": "Load the user's [L0-Profile] Core Profile and catalog of all active long-term memories directly from WeKnora.",
+        "description": (
+            "Load the first 1,500 characters of the active core profile, the active memory count, "
+            "and up to 30 recently updated catalog entries. If profile_has_more is true, call "
+            "memory_read_core_profile with core_profile_doc_id, profile_next_offset, and profile_revision "
+            "when the task depends on rules outside the preview. Use memory_list with limit=30 and "
+            "catalog_next_cursor to continue the catalog."
+        ),
+        "annotations": {"readOnlyHint": True},
         "inputSchema": {"type": "object", "properties": {}, "required": []},
+    },
+    {
+        "name": "memory_read_core_profile",
+        "description": "Read the next 1,500 characters of the active core profile. Follow profile_next_offset to finish reading it.",
+        "annotations": {"readOnlyHint": True},
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "doc_id": {"type": "string", "description": "core_profile_doc_id from memory_get_core_profile."},
+                "offset": {"type": "integer", "minimum": 0, "maximum": MAX_CURSOR, "default": 0},
+                "revision": {"type": "string", "description": "Pass profile_revision to detect a changed profile."},
+            },
+            "required": ["doc_id"],
+        },
     },
     {
         "name": "memory_search",
@@ -955,14 +1184,27 @@ TOOLS = [
     },
     {
         "name": "memory_list",
-        "description": "List all stored long-term memories in WeKnora (optionally filtered by prefix such as [L1-Pref], [L2-ADR], [L3-Project], [L4-SOP]).",
+        "description": (
+            "Browse active memory metadata. For bounded results pass limit (for example 30), "
+            "and follow next_cursor with the same prefix until has_more is false. "
+            "Omitting both limit and cursor returns the complete legacy list."
+        ),
+        "annotations": {"readOnlyHint": True},
         "inputSchema": {
             "type": "object",
             "properties": {
-                "prefix": {"type": "string", "description": "Optional title prefix filter"},
+                "prefix": {"type": "string", "description": "Exact title prefix, for example [L3-Project]."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": MAX_PAGE_SIZE},
+                "cursor": {"type": "integer", "minimum": 0, "maximum": MAX_CURSOR, "description": "next_cursor from the previous page."},
             },
             "required": [],
         },
+    },
+    {
+        "name": "memory_stats",
+        "description": "Count active memories by level on demand. Use for inventory, not at session startup.",
+        "annotations": {"readOnlyHint": True},
+        "inputSchema": {"type": "object", "properties": {}, "required": []},
     },
     {
         "name": "memory_archive_list",
@@ -986,10 +1228,12 @@ TOOLS = [
 
 TOOL_HANDLERS = {
     "memory_get_core_profile": tool_get_core_profile,
+    "memory_read_core_profile": tool_read_core_profile,
     "memory_search": tool_search,
     "memory_upsert": tool_upsert,
     "memory_supersede": tool_supersede,
     "memory_list": tool_list,
+    "memory_stats": tool_stats,
     "memory_archive_list": tool_archive_list,
     "memory_restore": tool_restore,
 }

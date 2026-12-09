@@ -86,6 +86,12 @@ jobs:
           history = call("memory_archive_list", {"archive_id": result["archive_id"]})
           assert "Persistent SQLite memory." in history["memory"]["content"]
           assert call("memory_list", {})["total"] == 1
+
+          report = call("memory_review", {"scope": "global"})
+          assert report["complete"] and report["scan"]["examined_total"] == 1, report
+          assert [row["doc_id"] for row in report["records"]] == [result["doc_id"]], report
+          assert call("memory_archive_list", {"archive_id": result["archive_id"]}) == history
+          assert call("memory_merge_commit", confirmation) == result
           PY
       - name: Verify Caddy HTTPS and the configured upstream port
         run: |

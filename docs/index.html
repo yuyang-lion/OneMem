@@ -199,6 +199,7 @@
         <p id="h-sub"></p>
         <div class="cta-row">
           <a class="btn btn-primary" id="cta-wiz" href="./install-wizard.html"></a>
+          <a class="btn" id="cta-guide" href="https://github.com/yuyang-lion/OneMem/blob/main/docs/USER_MANUAL.md"></a>
           <a class="btn" id="cta-gh" href="https://github.com/yuyang-lion/OneMem" target="_blank" rel="noopener"></a>
         </div>
         <div class="cmd-box">
@@ -303,26 +304,28 @@
       zh: {
         nav: ["核心特性", "存储后端", "动态架构", "支持客户端"],
         pill: "开源免费 · 零外部依赖 · Python 3.9+ 标准库",
-        title: "OneMem（一忆）— 一套记忆，全端共享",
+        title: "OneMem（一忆）全端共享长期记忆",
         sub: "让 Claude、Cursor、Gemini、ChatGPT 等所有 AI 客户端无缝共享同一份长期记忆。支持 1 分钟零部署 SQLite 与 WeKnora 语义检索。",
-        ctaWiz: "🚀 1 分钟安装向导", ctaGh: "查看 GitHub 源码", copy: "复制", copied: "已复制",
-        fTitle: "为“真正长期可用”而设计", fSub: "不只是简单的文件读写，内置安全门控、原子写入与五层记忆模型",
+        ctaGuide: "产品使用手册", ctaWiz: "🚀 1 分钟安装向导", ctaGh: "查看 GitHub 源码", copy: "复制", copied: "已复制",
+        fTitle: "为“真正长期可用”而设计", fSub: "分段读取画像、按页浏览目录，并在对话中整理和恢复记忆。",
         feats: [
           ["🔌 可插拔双后端", "新用户选 SQLite 零配置 1 分钟起步；进阶用户直连 WeKnora 开启 Vector + BM25 混合语义检索。"],
-          ["🛡️ 12 类凭据硬拦截", "写入前强制正则拦截 API Key、JWT、带凭据 DB URI、Slack/Stripe Token 与私钥，绝不泄露。"],
-          ["🔒 先写后删防丢数据", "更新或淘汰记忆时先确认新文档写入成功，再删除旧文档，网络抖动绝不丢失历史。"],
+          ["🛡️ 12 类凭据硬拦截", "写入前强制正则拦截 API Key、JWT、带凭据 DB URI、Slack/Stripe Token 与私钥的常见格式。"],
+          ["写入查重与确认式合并", "同类型、同范围的变更先展示差异。确认后发布新稿，保留旧版本。"],
+          ["项目记忆整理", "指定项目生成只读报告。90 天及以上未更新的记忆单列待核对。"],
+          ["归档与恢复", "核对所选记忆后批量归档，按需查看原文并恢复指定历史版本。"],
           ["🧱 L0–L4 五层记忆模型", "自动规范化画像、偏好、决策（ADR）、项目总结与排障 SOP，消除记忆碎片。"],
           ["🌐 本地 stdio + 7×24 HTTP", "电脑端走 stdio 零延迟，手机 ChatGPT Web/iOS 通过 HTTPS + 恒定时间 Bearer Token 直连。"],
           ["📦 一键部署 & 数据主权", "支持 Docker + Caddy 自动 HTTPS、systemd、Render/Railway，随时一键导出 Markdown。"]
         ],
-        bTitle: "两种存储后端，按需选择", bSub: "一套统一 MCP 协议，从个人体验平滑演进到跨设备云端共享",
+        bTitle: "两种存储后端，按需选择", bSub: "SQLite 和 WeKnora 均提供 14 个 MCP 工具。",
         tabSq: "SQLite 零部署（推荐新用户）", tabWk: "WeKnora 语义检索（进阶）",
         sqH: "零外部依赖 · 单文件即开即用", sqP: "无需部署任何服务端或填写 API Key，安装脚本回车即建 memory.db（WAL 并发 + FTS5 trigram 中文检索 + LIKE 自动回退）。",
-        wkH: "Vector + BM25 混合语义检索 · 全端实时共享", wkP: "以 WeKnora 作为云端单一真相源，动态翻页支持 10 万条记忆容量，笔记本、终端与手机端秒级同步。",
+        wkH: "Vector + BM25 混合语义检索 · 全端实时共享", wkP: "以 WeKnora 作为云端单一真相源，动态翻页支持 10 万条记忆容量，笔记本、终端与手机端秒级共享。",
         aTitle: "动态架构与在线交互演示", aSub: "无需克隆仓库，直接点开下方交互图体验数据流转与安装配置",
         demos: [
           ["🧭 在线安装向导", "点选 SQLite 或 WeKnora 与部署方式，一键生成安装命令与 .env 预览。", "./install-wizard.html?lang=zh", "打开向导 →"],
-          ["🔄 跨端记忆流转 4 场景", "逐步演示自动读取、先写后删查重、冲突淘汰与 Mac 关机手机访问。", "./memory-flow-interactive.html?lang=zh", "观看演示 →"],
+          ["🔄 跨端记忆流转 4 场景", "逐步体验有界读取、写入查重、决策替换与移动端访问。", "./memory-flow-interactive.html?lang=zh", "观看演示 →"],
           ["🚦 记忆判定与三道门控", "直观了解什么该存、什么不存，如何防污染与硬拦截敏感凭据。", "./memory-decision-flow.html?lang=zh", "查看路由 →"]
         ],
         cTitle: "无缝接入你的全部 AI 工具", cSub: "一次部署，全端通用"
@@ -332,24 +335,26 @@
         pill: "OPEN SOURCE · ZERO DEPENDENCIES · PYTHON 3.9+",
         title: "OneMem — One Shared Memory Across All Your AI Clients",
         sub: "Share one durable long-term memory across Claude, Cursor, Gemini, ChatGPT & more. Start in 1 minute with zero-setup SQLite or scale to WeKnora semantic search.",
-        ctaWiz: "🚀 1-Min Install Wizard", ctaGh: "View on GitHub", copy: "Copy", copied: "Copied",
-        fTitle: "Built to Stay Clean Over Years", fSub: "Pre-write secret scanning, atomic updates, and a 5-tier memory taxonomy out of the box",
+        ctaGuide: "User manual (Chinese)", ctaWiz: "🚀 1-Min Install Wizard", ctaGh: "View on GitHub", copy: "Copy", copied: "Copied",
+        fTitle: "Built to Stay Clean Over Years", fSub: "Load the profile in sections, browse the catalog by page, and manage memory from a chat.",
         feats: [
           ["🔌 Pluggable Dual Backends", "Start in 1 minute with local SQLite (zero setup) or connect WeKnora for hybrid Vector + BM25 semantic search."],
           ["🛡️ 12-Pattern Secret Gate", "Blocks API keys, JWTs, DB URIs with passwords, Slack/Stripe tokens, and private keys before anything is stored."],
-          ["🔒 Write-Then-Delete Safety", "Writes the new revision first and deletes the old doc only after confirmation — zero lost memories on network glitches."],
+          ["Review changes before merging", "OneMem shows changes within the same type and scope. Confirm the draft to publish it and archive the sources."],
+          ["Project memory review", "Generate a read-only report for a project. Memories untouched for 90 days or more are flagged for review."],
+          ["Archive and restore", "Preview a batch before archiving, inspect the original text, and restore a selected version."],
           ["🧱 5-Tier L0–L4 Taxonomy", "Auto-normalizes Core Profile, Preferences, ADRs, Project Cards, and SOPs to prevent fragmentation."],
           ["🌐 Local stdio + 24/7 HTTP", "Zero-overhead local stdio for IDEs plus constant-time Bearer-authenticated Streamable HTTP for mobile/web."],
           ["📦 1-Click Deploy & Export", "Ships with Docker (+ Caddy auto-HTTPS), systemd, Render/Railway manifests, and one-way Markdown backup."]
         ],
-        bTitle: "Pick the Backend That Fits", bSub: "Same 5 MCP tools and safety gates on both backends",
+        bTitle: "Pick the Backend That Fits", bSub: "Both SQLite and WeKnora expose 14 MCP tools.",
         tabSq: "SQLite (Zero Setup)", tabWk: "WeKnora (Semantic Search)",
         sqH: "Zero External Services · Single File", sqP: "No server or API keys required. Runs on Python stdlib sqlite3 with WAL concurrency, FTS5 trigram, and automatic LIKE fallback.",
         wkH: "Hybrid Vector + BM25 · Cross-Device Sync", wkP: "Use WeKnora as your single source of truth with dynamic pagination up to 100k docs, synced across desktop and mobile.",
         aTitle: "Architecture & Interactive Demos", aSub: "Explore the live data flows and generate your setup command in the browser",
         demos: [
           ["🧭 Web Install Wizard", "Choose SQLite or WeKnora and get a copy-paste install command & .env preview.", "./install-wizard.html?lang=en", "Open Wizard →"],
-          ["🔄 4 Core Memory Flows", "Step through auto-read, write-then-delete dedup, supersede, and 24/7 mobile access.", "./memory-flow-interactive.html?lang=en", "Launch Demo →"],
+          ["🔄 4 Core Memory Flows", "Explore bounded reads, duplicate checks, superseding decisions, and remote mobile access.", "./memory-flow-interactive.html?lang=en", "Launch Demo →"],
           ["🚦 3-Gate Decision Pipeline", "See how secrets are blocked and full PRDs are kept out of your active memory store.", "./memory-decision-flow.html?lang=en", "Explore Gates →"]
         ],
         cTitle: "Works With Every AI Client You Use", cSub: "Deploy once, remember everywhere"
@@ -359,24 +364,26 @@
         pill: "오픈 소스 · 외부 의존성 제로 · PYTHON 3.9+",
         title: "OneMem — 모든 AI 클라이언트가 공유하는 하나의 장기 기억",
         sub: "Claude, Cursor, Gemini, ChatGPT 전체에서 하나의 지속적인 기억을 공유하세요. 무설정 SQLite 또는 WeKnora 시맨틱 검색을 지원합니다.",
-        ctaWiz: "🚀 1분 설치 마법사", ctaGh: "GitHub 저장소", copy: "복사", copied: "복사됨",
-        fTitle: "오래 써도 깔끔하게 유지되는 기억", fSub: "민감 정보 차단, 원자적 업데이트, 5계층 메모리 모델 내장",
+        ctaGuide: "사용자 안내서 (중국어)", ctaWiz: "🚀 1분 설치 마법사", ctaGh: "GitHub 저장소", copy: "복사", copied: "복사됨",
+        fTitle: "오래 써도 깔끔하게 유지되는 기억", fSub: "프로필을 나누어 읽고 목록을 페이지별로 확인하며 대화에서 기억을 관리하세요.",
         feats: [
           ["🔌 이중 백엔드 선택", "로컬 SQLite로 1분 만에 시작하거나 WeKnora로 Vector + BM25 하이브리드 검색을 사용하세요."],
           ["🛡️ 12종 민감 정보 게이트", "API 키, JWT, DB 접속 문자열, Slack/Stripe 토큰, 개인키 저장을 사전에 차단합니다."],
-          ["🔒 먼저 쓰고 나중에 삭제", "새 문서를 안전하게 저장한 뒤 이전 문서를 삭제해 네트워크 오류 시에도 기억이 유실되지 않습니다."],
+          ["변경 검토 및 병합", "같은 유형과 범위의 변경 내용을 확인한 뒤 병합합니다. 새 버전을 게시하고 이전 원문은 보관합니다."],
+          ["프로젝트 기억 검토", "프로젝트별 읽기 전용 보고서를 생성합니다. 90일 이상 갱신되지 않은 기록은 검토 대상으로 표시합니다."],
+          ["보관 및 복원", "선택한 기록을 미리 본 뒤 일괄 보관하고, 원문을 확인해 원하는 버전을 복원합니다."],
           ["🧱 L0–L4 5계층 모델", "프로필, 선호, 의사결정(ADR), 프로젝트, SOP 접두사를 자동 정규화합니다."],
           ["🌐 로컬 stdio + 24시간 HTTP", "로컬 IDE용 stdio와 모바일/웹용 Bearer 인증 Streamable HTTP를 동시에 지원합니다."],
           ["📦 원클릭 배포 & 백업", "Docker(+Caddy HTTPS), systemd, 클라우드 매니페스트 및 Markdown 내보내기를 제공합니다."]
         ],
-        bTitle: "원하는 저장소 백엔드 선택", bSub: "두 백엔드 모두 동일한 5개 MCP 도구와 보안 게이트를 제공합니다",
+        bTitle: "원하는 저장소 백엔드 선택", bSub: "SQLite와 WeKnora 모두 14개의 MCP 도구를 제공합니다.",
         tabSq: "SQLite (무설정 시작)", tabWk: "WeKnora (시맨틱 검색)",
         sqH: "외부 서버 불필요 · 단일 파일", sqP: "설치 스크립트 실행만으로 memory.db가 생성되며 WAL 동시성, FTS5 trigram 및 LIKE 폴백을 지원합니다.",
         wkH: "Vector + BM25 하이브리드 · 다기기 공유", wkP: "WeKnora를 단일 진실 공급원으로 사용해 데스크톱과 모바일 간 실시간으로 기억을 공유합니다.",
         aTitle: "동적 아키텍처 & 인터랙티브 데모", aSub: "브라우저에서 직접 데이터 흐름과 설치 명령 생성을 체험하세요",
         demos: [
           ["🧭 웹 설치 마법사", "SQLite 또는 WeKnora를 선택해 설치 명령과 .env 미리보기를 생성합니다.", "./install-wizard.html?lang=ko", "마법사 열기 →"],
-          ["🔄 메모리 흐름 4대 시나리오", "자동 읽기, 선저장 후삭제, 충돌 폐기, 모바일 원격 접속을 단계별로 확인하세요.", "./memory-flow-interactive.html?lang=ko", "데모 보기 →"],
+          ["🔄 메모리 흐름 4대 시나리오", "프로필 일부 읽기, 중복 검토, 결정 교체, 모바일 원격 접속을 단계별로 살펴보세요.", "./memory-flow-interactive.html?lang=ko", "데모 보기 →"],
           ["🚦 AI 기억 판별·3단계 게이트", "민감 정보 차단과 대용량 문서 분리 라우팅 과정을 시각화했습니다.", "./memory-decision-flow.html?lang=ko", "게이트 보기 →"]
         ],
         cTitle: "사용 중인 모든 AI 도구와 호환", cSub: "한 번의 설정으로 모든 곳에서 기억"
@@ -386,24 +393,26 @@
         pill: "OPEN SOURCE · ZERO DEPENDENCIES · PYTHON 3.9+",
         title: "OneMem — единая долговременная память для всех AI-клиентов",
         sub: "Объедините память Claude, Cursor, Gemini и ChatGPT. Старт за 1 минуту на локальном SQLite или семантический поиск WeKnora.",
-        ctaWiz: "🚀 Мастер установки", ctaGh: "Открыть на GitHub", copy: "Копировать", copied: "Скопировано",
-        fTitle: "Создано для долгосрочной чистоты памяти", fSub: "Фильтр секретов, атомарная запись и 5-уровневая структура из коробки",
+        ctaGuide: "Руководство (на китайском)", ctaWiz: "🚀 Мастер установки", ctaGh: "Открыть на GitHub", copy: "Копировать", copied: "Скопировано",
+        fTitle: "Создано для долгосрочной чистоты памяти", fSub: "Читайте профиль частями, просматривайте каталог по страницам и управляйте памятью из чата.",
         feats: [
           ["🔌 Два бэкенда хранения", "Локальный SQLite без настройки или WeKnora с гибридным поиском Vector + BM25."],
           ["🛡️ Фильтр из 12 паттернов", "Блокирует API-ключи, JWT, DB URI с паролями, токены Slack/Stripe и приватные ключи."],
-          ["🔒 Сначала запись, потом удаление", "Старый документ удаляется только после успешного сохранения нового — без потери данных."],
+          ["Проверка и объединение", "Проверьте изменения в записях одного типа и области. После подтверждения публикуется новая версия, а исходные записи архивируются."],
+          ["Обзор памяти проекта", "Создайте отчёт без изменения данных. Записи, не обновлявшиеся не менее 90 дней, отмечаются для проверки."],
+          ["Архив и восстановление", "Проверьте выбранные записи перед архивацией, откройте исходный текст и восстановите нужную версию."],
           ["🧱 5 уровней L0–L4", "Автопрефиксы для профиля, предпочтений, ADR, проектов и SOP."],
           ["🌐 Локальный stdio + HTTP 24/7", "Мгновенный stdio для IDE и Streamable HTTP с Bearer-защитой для мобильных клиентов."],
           ["📦 Деплой в 1 клик и бэкап", "Docker (+ Caddy HTTPS), systemd, Render/Railway и экспорт в Markdown."]
         ],
-        bTitle: "Выберите подходящее хранилище", bSub: "Одинаковые 5 MCP-инструментов и защитные шлюзы для обоих вариантов",
+        bTitle: "Выберите подходящее хранилище", bSub: "SQLite и WeKnora предоставляют 14 инструментов MCP.",
         tabSq: "SQLite (без настройки)", tabWk: "WeKnora (семантический поиск)",
         sqH: "Один локальный файл · Без серверов", sqP: "Никаких API-ключей и внешних сервисов: WAL-режим, FTS5 trigram и автоматический откат на LIKE.",
         wkH: "Гибридный поиск Vector + BM25 · Общий доступ", wkP: "WeKnora как единый источник истины с пагинацией до 100 тыс. записей для всех устройств.",
         aTitle: "Архитектура и интерактивные демо", aSub: "Изучите потоки данных и соберите команду установки прямо в браузере",
         demos: [
           ["🧭 Мастер установки", "Выберите SQLite или WeKnora и получите готовую команду и .env.", "./install-wizard.html?lang=ru", "Открыть мастер →"],
-          ["🔄 4 сценария работы памяти", "Пошаговая анимация чтения, дедупликации, вытеснения и мобильного доступа.", "./memory-flow-interactive.html?lang=ru", "Открыть демо →"],
+          ["🔄 4 сценария работы памяти", "Посмотрите, как работают частичное чтение, проверка дублей, замена решений и мобильный доступ.", "./memory-flow-interactive.html?lang=ru", "Открыть демо →"],
           ["🚦 3 шлюза фильтрации", "Как блокируются секреты и отсеиваются крупные документы.", "./memory-decision-flow.html?lang=ru", "Открыть схему →"]
         ],
         cTitle: "Совместимо со всеми популярными AI-клиентами", cSub: "Настройте один раз — пользуйтесь везде"
@@ -413,24 +422,26 @@
         pill: "OPEN SOURCE · 外部依存ゼロ · PYTHON 3.9+",
         title: "OneMem — すべての AI クライアントで共有できる長期記憶",
         sub: "Claude、Cursor、Gemini、ChatGPT 間で1つの長期記憶を共有。設定不要の SQLite で1分開始、または WeKnora 意味検索へ拡張できます。",
-        ctaWiz: "🚀 1分インストールウィザード", ctaGh: "GitHub で見る", copy: "コピー", copied: "コピー済み",
-        fTitle: "長く使っても破綻しない設計", fSub: "機密遮断・原子的更新・5階層モデルを標準搭載",
+        ctaGuide: "ユーザーマニュアル（中国語）", ctaWiz: "🚀 1分インストールウィザード", ctaGh: "GitHub で見る", copy: "コピー", copied: "コピー済み",
+        fTitle: "長く使っても破綻しない設計", fSub: "プロフィールを分割して読み、一覧をページごとに閲覧し、会話から記憶を整理できます。",
         feats: [
           ["🔌 選べる2つのバックエンド", "SQLite（設定不要・1分開始）と WeKnora（Vector + BM25 ハイブリッド意味検索）を環境変数で切替。"],
           ["🛡️ 12種の機密情報ゲート", "APIキー、JWT、パスワード付き DB URI、Slack/Stripe トークン、秘密鍵の保存を事前ブロック。"],
-          ["🔒 先書き後削除でデータ保護", "新版を保存してから旧版を削除するため、通信障害時でも過去の記憶が消えません。"],
+          ["差分の確認と統合", "同じ種類とスコープの記憶の差分を表示します。確認後に新しい版を公開し、元の記憶をアーカイブします。"],
+          ["プロジェクト記憶のレビュー", "プロジェクトを指定して読み取り専用レポートを作成します。90日以上未更新の記憶は確認候補になります。"],
+          ["アーカイブと復元", "選んだ記憶を確認して一括アーカイブし、原文の表示や指定した版の復元ができます。"],
           ["🧱 L0–L4 の5階層モデル", "プロフィール、好み、意思決定（ADR）、プロジェクト、SOP を自動分類し重複を防止。"],
           ["🌐 ローカル stdio + 24時間 HTTP", "IDE 向け stdio とモバイル/Web 向け Bearer 認証付き Streamable HTTP を両立。"],
           ["📦 ワンクリック配置 & バックアップ", "Docker（Caddy 自動 HTTPS）、systemd、Render/Railway、Markdown 出力に対応。"]
         ],
-        bTitle: "用途に合わせてバックエンドを選択", bSub: "どちらを選んでも5つの MCP ツールと安全ゲートは同一動作",
+        bTitle: "用途に合わせてバックエンドを選択", bSub: "SQLite と WeKnora はどちらも14個の MCP ツールを提供します。",
         tabSq: "SQLite（設定不要）", tabWk: "WeKnora（意味検索）",
         sqH: "外部サーバー不要 · 単一ファイル", sqP: "サーバーや API キー不要。Python 標準の sqlite3 で WAL 並行アクセスと FTS5 trigram / LIKE 検索を実現。",
         wkH: "Vector + BM25 検索 · マルチ端末共有", wkP: "WeKnora を単一信頼源として最大10万件まで動的ページングし、PC とスマホでリアルタイム共有。",
         aTitle: "動的アーキテクチャ & デモ", aSub: "ブラウザ上でデータフローとインストールコマンド生成を体験できます",
         demos: [
           ["🧭 Web インストールウィザード", "SQLite か WeKnora を選び、実行コマンドと .env プレビューを生成。", "./install-wizard.html?lang=ja", "ウィザードを開く →"],
-          ["🔄 記憶フロー4シナリオ", "自動読込、先書き後削除、旧決定の置換、モバイル接続をステップ再生。", "./memory-flow-interactive.html?lang=ja", "デモを見る →"],
+          ["🔄 記憶フロー4シナリオ", "プロフィールの分割読み込み、重複確認、意思決定の置換、モバイル接続の流れを確認できます。", "./memory-flow-interactive.html?lang=ja", "デモを見る →"],
           ["🚦 記憶判定3段階ゲート", "機密遮断と長文除外のルーティングを視覚的に確認できます。", "./memory-decision-flow.html?lang=ja", "ルートを見る →"]
         ],
         cTitle: "あらゆる AI クライアントに対応", cSub: "一度のセットアップでどこからでも参照"
@@ -456,6 +467,7 @@
       $("cta-wiz").textContent = t.ctaWiz;
       $("cta-wiz").href = "./install-wizard.html?lang=" + lang;
       $("cta-gh").textContent = t.ctaGh;
+      $("cta-guide").textContent = t.ctaGuide;
       $("copy-cmd").textContent = t.copy;
 
       $("f-title").textContent = t.fTitle;

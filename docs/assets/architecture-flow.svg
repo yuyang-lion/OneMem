@@ -58,9 +58,9 @@
   <text x="590" y="144" fill="#f8fafc" font-size="15.5" font-weight="700" class="t">Memory MCP v2.0</text>
   <text x="590" y="167" fill="#94a3b8" font-size="12" class="m">Docker / systemd :3789 / stdio</text>
   <text x="590" y="202" fill="#e2e8f0" font-size="12.5" class="t">• 写前敏感凭据拦截</text>
-  <text x="590" y="227" fill="#e2e8f0" font-size="12.5" class="t">• 标题前缀自动查重</text>
-  <text x="590" y="252" fill="#e2e8f0" font-size="12.5" class="t">• 冲突淘汰旧文档</text>
-  <text x="590" y="277" fill="#e2e8f0" font-size="12.5" class="t">• 5 个精简 MCP 工具</text>
+  <text x="590" y="227" fill="#e2e8f0" font-size="12.5" class="t">• 按类型和范围查重</text>
+  <text x="590" y="252" fill="#e2e8f0" font-size="12.5" class="t">• 确认式合并与归档</text>
+  <text x="590" y="277" fill="#e2e8f0" font-size="12.5" class="t">• 14 个 MCP 工具</text>
   <text x="590" y="328" fill="#60a5fa" font-size="12.5" font-weight="600" class="m">127.0.0.1:8080 内网直连</text>
 
   <!-- WeKnora (mem) -->

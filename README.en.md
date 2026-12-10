@@ -37,9 +37,9 @@ A **zero-dependency** (pure Python 3.9+ standard library) cross-client AI long-t
 
 | Scenario | Trigger | Core Flow & Safeguards | Key Call |
 | :--- | :--- | :--- | :--- |
-| **1. Auto Read** | New session involving preferences or past projects | Local clients (`stdio` / API) → Memory MCP v2.0 → WeKnora `<2ms` loopback fetch `[L0-Profile]` + hybrid search | `memory_get_core_profile()` / `memory_search()` |
-| **2. Auto Write & Dedup** | New preference, ADR, SOP, or "remember this" | Pre-write regex secret blocking (`sk-*`, `ghp_*`, keys, passwords) → auto prefix `[L1-Pref]`/`[L4-SOP]` → replace-on-write dedup | `memory_upsert(type, title, content)` |
-| **3. Conflict Supersede** | Preference change or outdated tech decision | Locate old `doc_id` via `memory_list` → `DELETE` obsolete doc & vectors → publish replacement with `Supersedes` note | `memory_supersede(old_doc_id, ...)` |
+| **1. Auto Read** | New session involving preferences or past projects | Browse or extend the profile on demand. Sessions load up to 1,500 profile characters and 30 recent catalog entries. | `memory_get_core_profile()` / `memory_search()` |
+| **2. Auto Write & Dedup** | New preference, ADR, SOP, or "remember this" | Review changes and similar records in the same type and scope before merging. | `memory_upsert(type, title, content)` |
+| **3. Conflict Supersede** | Preference change or outdated tech decision | Save the new decision with its Supersedes note, then remove the selected old active record. | `memory_supersede(old_doc_id, ...)` |
 | **4. Mobile 24/7 Access** | Mac powered off; using iPhone / ChatGPT Web | Remote client `HTTPS + Bearer Token` → Tailscale Funnel / Caddy (Let's Encrypt 443) → Cloud `:3789` → Local WeKnora `127.0.0.1:8080` | `POST /memory-mcp` (constant-time auth) |
 
 ### AI Memory Decision & Routing Flow (What Gets Stored vs. Filtered)
@@ -53,10 +53,10 @@ A **zero-dependency** (pure Python 3.9+ standard library) cross-client AI long-t
 ## Key Features
 
 - **Single Source of Truth (SSOT)**: one storage backend handles both persistence and retrieval — **WeKnora** (Vector + BM25 hybrid semantic search, advanced) or local **SQLite** (FTS5 keyword / CJK substring search, zero setup) — zero sync drift.
-- **Two storage backends (`MEMORY_BACKEND`)**: `sqlite` (zero setup) / `weknora` (default when unset, so existing deployments are unchanged); all 5 MCP tools and safety gates behave identically on both.
-- **Write-then-delete, no lost memories**: `memory_upsert` / `memory_supersede` store the new doc first and only then delete the old one; if the write fails the old memory is kept.
+- **Two storage backends (`MEMORY_BACKEND`)**: `sqlite` (zero setup) / `weknora` (default when unset, so existing deployments are unchanged). Both backends expose 14 MCP tools.
+- Review changes and similar records in the same type and scope before merging.
 - **5-Tier Memory Taxonomy**: Automatic prefixes (`[L0-Profile]`, `[L1-Pref]`, `[L2-ADR]`, `[L3-Project]`, `[L4-SOP]`) inside a single KB.
-- **Anti-Rot & Pre-Write Secret Gate**: Blocks plaintext secrets (`sk-*`, `sk_live_*`, `ghp_*`, `AIza*`, `AKIA*`, `xox*-`, `mmcp_`, JWT, DB URIs with credentials, private keys, passwords/`api_key=`), deduplicates by title with write-then-delete, lifts the 1000-doc pagination cap, and cleanly supersedes conflicting memories.
+- **Pre-write secret scanning** detects common API keys, tokens, private keys and passwords before saving.
 - **Dual Transport**: Local `stdio` + always-on 24/7 `Streamable HTTP` with constant-time Bearer Token auth and `/health` endpoint.
 - **Multilingual (`zh` / `en` / `ko` / `ru` / `ja`)**: Configure `MEMORY_MCP_LANG=en` in `.env` for localized profile titles and supersede notes.
 - **One-Click Deployment**: Interactive `install.sh`, Docker Compose (+ optional Caddy auto-HTTPS), Linux `systemd`, Render / Railway manifests, and `pip` install.
@@ -155,15 +155,19 @@ See [client-configs/mcp-snippets.json](./client-configs/mcp-snippets.json).
 
 ---
 
-## 5 MCP Tools
+## 14 MCP tools
 
-| Tool | Purpose |
+| Tools | Purpose |
 | :--- | :--- |
-| `memory_get_core_profile` | Load `[L0-Profile]` core profile and active memory catalog |
-| `memory_search` | Hybrid Vector + BM25 semantic search (optional tier filter) |
-| `memory_upsert` | Secret scan + prefix normalization + title dedup upsert |
-| `memory_supersede` | Delete obsolete `doc_id` and write updated replacement with reason |
-| `memory_list` | List all active memories (optional prefix filter) |
+| `memory_get_core_profile`, `memory_read_core_profile`, `memory_list` | Read profile and catalog pages |
+| `memory_search`, `memory_stats`, `memory_upsert` | Search, count and save memories |
+| `memory_merge_preview`, `memory_merge_commit`, `memory_supersede` | Preview and confirm merges |
+| `memory_review` | Generate a read-only project report |
+| `memory_archive_preview`, `memory_archive_commit`, `memory_archive_list`, `memory_restore` | Preview, confirm, inspect and restore archived versions |
+
+Generate a report with `memory_review({"scope":"project-A"})`. Items unchanged for 90 days or more are flagged for review. Merge candidates are compared within a page. Select records and review the preview before confirming an archive or merge.
+
+Refresh the MCP connection after upgrading and check that `tools/list` returns 14 tools. WeKnora uses a separate archive knowledge base for confirmed merges, archiving and restoration.
 
 ---
 

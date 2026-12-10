@@ -25,8 +25,8 @@
   <!-- Top Title Bar -->
   <rect x="20" y="16" width="940" height="38" rx="8" fill="#121722" stroke="#222c3e"/>
   <circle cx="38" cy="35" r="5" fill="#3b82f6"/>
-  <text x="52" y="40" fill="#f8fafc" font-size="13.5" font-weight="700" class="t">OneMem v2.1 架构全景（可插拔双后端 · 先写后删 · 12 类凭据拦截）</text>
-  <text x="944" y="39" text-anchor="end" fill="#64748b" font-size="12" class="m">v2.1 · Zero Dependencies</text>
+  <text x="52" y="40" fill="#f8fafc" font-size="13.5" font-weight="700" class="t">OneMem 架构全景（可插拔双后端 · 确认式合并 · 归档与恢复）</text>
+  <text x="944" y="39" text-anchor="end" fill="#64748b" font-size="12" class="m">Python · Zero Dependencies</text>
 
   <!-- Column 1: Clients -->
   <rect x="20" y="72" width="188" height="106" rx="12" fill="#141b28" stroke="#3b82f6" stroke-width="2"/>
@@ -48,14 +48,14 @@
   <text x="262" y="172" fill="#94a3b8" font-size="12" class="t">• hmac 恒定时间鉴权</text>
   <text x="262" y="194" fill="#94a3b8" font-size="12" class="t">• SIGTERM 线程安全退出</text>
   <text x="262" y="216" fill="#94a3b8" font-size="12" class="t">• 5 种语言标签 (zh/en/ko/ru/ja)</text>
-  <text x="262" y="244" fill="#60a5fa" font-size="11.5" font-weight="600" class="m">5 Tools (JSON-RPC 2.0)</text>
+  <text x="262" y="244" fill="#60a5fa" font-size="11.5" font-weight="600" class="m">14 Tools (JSON-RPC 2.0)</text>
 
   <!-- Column 3: Security Gate & Engine -->
   <rect x="472" y="72" width="218" height="122" rx="12" fill="#141b28" stroke="#22c55e" stroke-width="2"/>
   <text x="486" y="98" fill="#f8fafc" font-size="13.5" font-weight="700" class="t">🛡️ 三道门控 &amp; 原子引擎</text>
   <text x="486" y="122" fill="#94a3b8" font-size="12" class="t">① SECRET_PATTERNS (12 类)</text>
   <text x="486" y="142" fill="#94a3b8" font-size="12" class="t">② L0–L4 分层前缀路由</text>
-  <text x="486" y="162" fill="#4ade80" font-size="12" font-weight="600" class="t">③ 先写后删（写成功才删旧）</text>
+  <text x="486" y="162" fill="#4ade80" font-size="12" font-weight="600" class="t">③ 核对差异后确认合并</text>
   <text x="486" y="182" fill="#94a3b8" font-size="12" class="t">动态翻页突破千条上限</text>
 
   <rect x="472" y="228" width="218" height="80" rx="12" fill="#1f1215" stroke="#ef4444" stroke-width="1.8"/>
@@ -68,7 +68,7 @@
   <text x="748" y="98" fill="#60a5fa" font-size="13.5" font-weight="700" class="t">☁️ WeKnoraBackend</text>
   <text x="748" y="120" fill="#f8fafc" font-size="12" font-weight="600" class="t">缺省后端（多端共享首选）</text>
   <text x="748" y="142" fill="#94a3b8" font-size="12" class="t">Vector + BM25 混合语义检索</text>
-  <text x="748" y="162" fill="#94a3b8" font-size="12" class="t">单一真相源 KB: mem (&lt;2ms)</text>
+  <text x="748" y="162" fill="#94a3b8" font-size="12" class="t">单一真相源 KB: mem</text>
 
   <rect x="734" y="204" width="226" height="112" rx="12" fill="#141b28" stroke="#22c55e" stroke-width="2"/>
   <text x="748" y="230" fill="#4ade80" font-size="13.5" font-weight="700" class="t">💾 SQLiteBackend</text>

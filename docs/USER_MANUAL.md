@@ -1,4 +1,4 @@
-# OneMem（一忆 · 跨端 AI 长期记忆中枢） — 产品使用手册（User Manual v2.1）
+# OneMem（一忆 · 跨端 AI 长期记忆中枢） — 产品使用手册（User Manual v2.2）
 
 > 适用项目：**OneMem (Cross-Client AI Long-Term Memory MCP)**（`personal-memory-mcp` v2.0.0-weknora）
 > 开源仓库：`https://github.com/yuyang-lion/OneMem`
@@ -38,8 +38,8 @@
 | 步骤 | 阶段名称 | 详细流转说明 | 核心调用 / 返回 |
 | :--- | :--- | :--- | :--- |
 | **步骤 1/3** | 新会话触发自动读取 | 在 Antigravity / OpenCode / WorkBuddy / Cursor 提问涉及个人偏好或历史项目时，全局规则自动触发记忆读取，无需手动输入 `/` 命令。 | `memory_get_core_profile()` |
-| **步骤 2/3** | 内网低延迟检索 WeKnora | Memory MCP v2.0 通过 `127.0.0.1:8080` 内网回环（`<2ms`）拉取 `[L0-Profile]` 核心画像全文，并按需发起 Vector + BM25 混合语义检索。 | `memory_search(query, type?, top_k=5)` |
-| **步骤 3/3** | 上下文注入完成 | WeKnora 返回去重拼接后的核心画像与高相关度历史切片，AI 立即掌握你的技术栈、沟通习惯与历史决策。 | `{ core_profile, total_memories, results[] }` |
+| **步骤 2/3** | 内网低延迟检索 WeKnora | Memory MCP v2.0 通过 `127.0.0.1:8080` 内网回环读取核心画像前 1,500 字和最多 30 条近期目录，并按需发起 Vector + BM25 混合语义检索。 | `memory_search(query, type?, top_k=5)` |
+| **步骤 3/3** | 上下文注入完成 | WeKnora 按需继续返回画像片段与相关历史记录，AI 立即掌握你的技术栈、沟通习惯与历史决策。 | `{ core_profile, total_memories, results[] }` |
 
 #### 场景 2：自动写入查重（防写烂与凭据拦截）
 
@@ -54,8 +54,8 @@
 | 步骤 | 阶段名称 | 详细流转说明 | 核心调用 / 返回 |
 | :--- | :--- | :--- | :--- |
 | **步骤 1/3** | 定位过时的旧文档 `doc_id` | 当你决定切换技术栈或推翻旧方案时，AI 先调用 `memory_list` 或 `memory_search` 精准找到需要淘汰的旧文档 ID。 | `memory_list(prefix="[L2-ADR]")` |
-| **步骤 2/3** | 先写入新版再删除旧文档 | 调用 `memory_supersede` 传入 `old_doc_id`，服务端通过凭据校验后**先写入新版**（附 `Supersedes: <old_doc_id>`），成功后再 `DELETE` 移除旧文档。 | `memory_supersede(old_doc_id, title, content, reason)` |
-| **步骤 3/3** | 写入带演进说明的新版 | 新文档自动记录 `Supersedes: <old_doc_id>` 与替代原因，彻底杜绝新旧矛盾偏好在未来对话中被同时召回。 | `{ action: "superseded", deleted_old_doc_id, new_doc_id }` |
+| **步骤 2/3** | 写入新版后移出旧记录 | 在相同已知类型和范围内，明确替换不同标题时写入带 `Supersedes` 的新记录，再移出旧记录。同名变更需要先预览与确认。 | `memory_supersede(old_doc_id, title, content, reason)` |
+| **步骤 3/3** | 写入带演进说明的新版 | 新文档自动记录 `Supersedes: <old_doc_id>` 与替代原因。使用返回的 `delete_status` 核对旧记录是否已移出。 | `{ action: "superseded", deleted_old_doc_id, new_doc_id }` |
 
 #### 场景 4：Mac 关机手机用（7×24 云端远程直连）
 
@@ -63,7 +63,7 @@
 | :--- | :--- | :--- | :--- |
 | **步骤 1/3** | 手机 / ChatGPT 发起请求 | 外出或 Mac 彻底关机时，在 iPhone / ChatGPT Web / 任意支持 Remote MCP 的客户端携带 `Authorization: Bearer <token>` 请求公网端点。 | `POST https://<your-host>/memory-mcp` |
 | **步骤 2/3** | HTTPS 证书终结 + Token 鉴权 | Tailscale Funnel（443）或 Caddy 自动签发 Let's Encrypt 正式证书并反代至本机 `:3789`；MCP 网关执行 `hmac.compare_digest` 恒定时间校验，非法请求直接返回 `HTTP 401`。 | `TLS 443 -> 127.0.0.1:3789 (401 on invalid)` |
-| **步骤 3/3** | 云端同机内网读写 WeKnora | Docker / systemd 常驻的 Memory MCP 直接通过 `127.0.0.1:8080` 内网读写同机 WeKnora（`<2ms`），手机端写入的记忆回到电脑端立即生效。 | `127.0.0.1:8080 -> 200 OK JSON-RPC 2.0` |
+| **步骤 3/3** | 云端同机内网读写 WeKnora | Docker / systemd 常驻的 Memory MCP 直接通过 `127.0.0.1:8080` 内网读写同机 WeKnora。手机端写入的记忆在索引可用后能从电脑端检索。 | `127.0.0.1:8080 -> 200 OK JSON-RPC 2.0` |
 
 ### 2.3 AI 记忆文档判定与路由动态架构图（什么存、什么不存）
 
@@ -71,7 +71,7 @@
 
 > **交互式动态判定演示**：在浏览器打开 [docs/memory-decision-flow.html](./memory-decision-flow.html)（支持中/英/韩/俄/日五语言切换），可点击「长期偏好」「整份 PRD/手册」「推翻旧决策」「含敏感凭据」4 个真实场景逐步演示 AI 的三道判定门控：
 
-1. **① 敏感凭据门控（硬拦截）**：命中 `sk-*`、`sk_live_*`、`ghp_*`、`AIza*`、`AKIA*`、`xox*-`、`mmcp_`、JWT、带凭据 DB URI、私钥或明文密码/API Key 时，服务端直接返回 `Refused`，零风险泄露至存储后端。
+1. **① 敏感凭据门控（硬拦截）**：命中 `sk-*`、`sk_live_*`、`ghp_*`、`AIza*`、`AKIA*`、`xox*-`、`mmcp_`、JWT、带凭据 DB URI、私钥或明文密码/API Key 时，服务端直接返回 `Refused`，命中的内容不会写入存储后端。
 2. **② 长期价值与信噪比判断（防记忆污染）**：整份 PRD / SPEC / 使用手册 / 源码 / 一次性流水账不整篇写入 `mem`（留在 GitHub 仓库或独立项目库），仅在需要跨端记忆时提炼 200 字左右 `[L3-Project]` 浓缩卡片。
 3. **③ L0–L4 分层与冲突路由**。新增使用 `memory_upsert`，收到待审阅差异时等用户确认。明确推翻不同标题的历史决策时，先用 `memory_list` 找到同范围的旧记录，再用 `memory_supersede`。
 
@@ -83,7 +83,7 @@
 
 | 层级前缀 | 对应 `type` | 适用内容 | 更新策略 |
 | :--- | :--- | :--- | :--- |
-| `[L0-Profile]` | `profile` | 个人核心画像（身份、常用技术栈、本机环境、长期原则） | 固定单文档 `[L0-Profile] 个人核心画像`，写入自动覆盖 |
+| `[L0-Profile]` | `profile` | 个人核心画像（身份、常用技术栈、本机环境、长期原则） | 固定单文档 `[L0-Profile] 个人核心画像`，同名变更须确认 |
 | `[L1-Pref]` | `preference` / `habit` | 沟通偏好、代码风格、工作习惯、AI 协作规范 | 同类型同范围的同名变更需要确认 |
 | `[L2-ADR]` | `decision` | 关键架构决策记录（自动附加 `YYYY-MM-DD` 日期） | 推翻旧决策时调用 `memory_supersede` 淘汰旧版 |
 | `[L3-Project]` | `project` | 跨会话项目上下文、关键架构总结、里程碑复盘 | 按项目名聚合，持续迭代更新 |
@@ -189,7 +189,19 @@ python3 src/server.py --check   # 验证配置与 WeKnora 连通性
 - **Server URL**：`https://<your-domain-or-tailscale-host>/memory-mcp`（或 `/mcp`）
 - **Authentication**：Bearer Token → 填入 `.env` 中的 `MEMORY_MCP_TOKEN`
 
-### 6.4 推荐配置的全局 AI 规则（实现全自动无感读写）
+### 6.4 Codex、WorkBuddy 与 Paseo
+
+Codex 可将以下 TOML 加到 `~/.codex/config.toml`。安装脚本部署的用户应使用安装后的 `server.py` 绝对路径。
+
+```toml
+[mcp_servers.personal-memory]
+command = "python3"
+args = ["/path/to/OneMem/src/server.py"]
+```
+
+WorkBuddy 的本地 MCP 配置可使用 6.1 的 `mcpServers` 示例。Paseo 通过它启动的实际客户端接入 OneMem，例如 Codex 或 OpenCode。请检查该客户端读取的 MCP 配置和项目工作目录。
+
+### 6.5 推荐配置的全局 AI 规则
 
 将以下提示词添加到你的 AI 客户端全局规则（System Rules / Custom Instructions）中：
 
@@ -197,12 +209,39 @@ python3 src/server.py --check   # 验证配置与 WeKnora 连通性
 # 长期记忆规则
 1. 读取时机：当任务涉及我的个人偏好、本机环境、历史技术决策或跨项目背景时，自动调用 `memory_get_core_profile` 读取核心画像，或调用 `memory_search` 检索历史记忆。
 2. 当我表达长期偏好、做出架构决策、解决可复用的问题，或说「记住这个」时，调用 `memory_upsert`。收到 `needs_review` 时展示差异，等我确认后再调用 `memory_merge_commit`。完成后告诉我已保存的标题。
-3. 安全红线：严禁写入任何 API Key、密码、Cookie、Token、私钥等敏感凭据。
+3. 用户明确请求整理时，用 `memory_review` 生成指定项目的只读报告。由用户选定记录后，先预览，再等用户确认归档或合并。
+4. 安全红线：严禁写入任何 API Key、密码、Cookie、Token、私钥等敏感凭据。
 ```
 
 ---
 
-## 7. 日常运维与数据灾备
+## 7. 在 AI 对话中管理记忆
+
+### 7.1 继续读画像或浏览目录
+
+新会话读取核心画像前 1,500 字和最近最多 30 条记忆目录。需要完整画像时，告诉 AI「继续读我的核心画像」。需要浏览更多项目时，可以说「按项目记忆列出 30 条，然后继续下一页」。AI 用返回的偏移或游标续读，分层计数由 `memory_stats` 按需获取。
+
+### 7.2 整理一个项目的记忆
+
+1. 告诉 AI「帮我整理项目 `project-A` 的记忆，先给我报告」。项目名要与保存记忆时的 `scope` 一致。
+2. 查看归档候选、同页合并候选和待核对项。90 天及以上未更新的记录只列为待核对。跨页的相似记录可以用搜索找到后手动选中。
+3. 需要更多结果时请 AI 继续查看。工具把 `next_cursor` 作为下一次请求的 `cursor`，保留相同的 `scope` 和页大小。报告只读取数据，显示扫描进度和跳过原因。
+
+### 7.3 核对变更、合并与归档
+
+- **同名更新**。AI 返回 `needs_review` 时，先核对差异，再决定合并、另存或取消。AI 在你确认后才提交原样草稿。
+- **合并历史记录**。从报告或搜索结果中选 1–10 条同类型、同范围的记忆，查看原文和合并稿。确认后发布新稿并保留所选旧版。
+- **主动归档**。对 AI 说「归档第 1、3 条，先让我核对」。每批最多 30 条。确认后逐条执行，预览后改过的记录需要重新核对。结果为 `pending` 时，用同一预览重试。
+
+### 7.4 查看和恢复归档
+
+对 AI 说「列出归档记忆」或「查看归档编号对应的原文」。确定要恢复哪一版后，用该 `archive_id` 恢复。若当前已有同名版本，先比较原文并确认要替换哪条。重试使用相同参数。WeKnora 恢复后的记录可能需要等待索引。
+
+SQLite 把原文和操作记录保存在同一个数据库。WeKnora 需配置独立的 `WEKNORA_ARCHIVE_KB_ID`，并持久化 `MEMORY_ARCHIVE_STATE_PATH`。将客户端连到同一个 OneMem 服务，再跨端确认或重试同一项操作。
+
+---
+
+## 8. 日常运维与数据灾备
 
 | 操作目标 | 命令 | 说明 |
 | :--- | :--- | :--- |
@@ -214,7 +253,13 @@ python3 src/server.py --check   # 验证配置与 WeKnora 连通性
 
 ---
 
-## 8. 常见问题排查（FAQ）
+### 更新后的连接验证
+
+1. 更新客户端实际启动的 `server.py`。本地 stdio 客户端重新连接 MCP 或启动新会话，HTTP 部署重启 OneMem 服务。
+2. 查看工具列表，应包含 `memory_review`、`memory_merge_preview`、`memory_merge_commit` 等，共 14 个工具。版本字符串和 `/health` 用于辨识服务与检查在线状态。
+3. 让客户端执行一次 `memory_review({"scope":"project-A","scan_limit":3})`。远程客户端使用已配置的 HTTPS 地址及 Bearer Token。
+
+## 9. 常见问题排查（FAQ）
 
 1. **`--check` 报错 `Missing or placeholder configuration`**
    - 仅 `weknora` 后端需要填写 `WEKNORA_BASE_URL`、`WEKNORA_API_KEY`、`WEKNORA_KB_ID`；若想零配置本地体验，请在 `.env` 中设置 `MEMORY_BACKEND=sqlite`。

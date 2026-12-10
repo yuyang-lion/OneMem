@@ -37,9 +37,9 @@
 
 | 시나리오 | 트리거 조건 | 핵심 흐름 및 보안 장치 | 주요 호출 |
 | :--- | :--- | :--- | :--- |
-| **1. 자동 읽기** | 새 세션에서 선호나 과거 프로젝트 질문 | 로컬 클라이언트(`stdio` / API) → Memory MCP v2.0 → WeKnora `<2ms` 내부 통신으로 `[L0-Profile]` + 하이브리드 검색 | `memory_get_core_profile()` / `memory_search()` |
-| **2. 자동 쓰기·중복 제거** | 새 선호, ADR, SOP 또는 "기억해줘" 요청 | 쓰기 전 정규식 민감 정보 차단(API 키/JWT/DB URI/개인키/비밀번호) → 접두사 자동 부여 → **먼저 쓰고 나중에 삭제** | `memory_upsert(type, title, content)` |
-| **3. 충돌 폐기** | 선호 변경 또는 기존 기술 결정 철회 | `memory_list`로 구 `doc_id` 조회 → `DELETE`로 구 문서·벡터 삭제 → `Supersedes` 사유 포함 신버전 저장 | `memory_supersede(old_doc_id, ...)` |
+| **1. 자동 읽기** | 새 세션에서 선호나 과거 프로젝트 질문 | 새 대화에서 프로필 앞부분 최대 1,500자와 최근 목록 30개를 읽고 필요하면 다음 부분을 조회합니다. | `memory_get_core_profile()` / `memory_search()` |
+| **2. 자동 쓰기·중복 제거** | 새 선호, ADR, SOP 또는 "기억해줘" 요청 | 같은 유형과 범위의 변경 및 유사 기록을 검토한 뒤 병합합니다. | `memory_upsert(type, title, content)` |
+| **3. 충돌 폐기** | 선호 변경 또는 기존 기술 결정 철회 | Supersedes 설명을 포함한 새 결정을 먼저 저장하고 기존 기록을 활성 목록에서 제거합니다. | `memory_supersede(old_doc_id, ...)` |
 | **4. Mac 꺼져도 모바일 사용** | Mac 전원 꺼짐 / 외출 중 iOS·ChatGPT 사용 | 원격 `HTTPS + Bearer Token` → Tailscale Funnel / Caddy(Let's Encrypt 443) → 클라우드 `:3789` → WeKnora `127.0.0.1:8080` | `POST /memory-mcp` (상수 시간 인증) |
 
 ### AI 기억 문서 판별 및 라우팅 동적 아키텍처
@@ -53,10 +53,10 @@
 ## 주요 기능
 
 - **단일 진실 공급원(SSOT)**: 하나의 저장소 백엔드가 저장과 검색을 모두 처리합니다 — **WeKnora**(Vector + BM25 하이브리드 시맨틱 검색, 고급) 또는 로컬 **SQLite**(FTS5 키워드/CJK 부분 문자열 검색, 무설정).
-- **이중 저장소 백엔드(`MEMORY_BACKEND`)**: `sqlite`(무설정) / `weknora`(미설정 시 기본값, 기존 배포 영향 없음). 5개 MCP 도구와 보안 게이트는 두 백엔드에서 동일하게 동작합니다.
-- **먼저 쓰고 나중에 삭제**: `memory_upsert` / `memory_supersede`는 새 문서를 먼저 저장한 뒤 이전 문서를 삭제하므로, 쓰기 실패 시 기존 기억이 보존됩니다.
+- **이중 저장소 백엔드(`MEMORY_BACKEND`)**: `sqlite`(무설정) / `weknora`(미설정 시 기본값, 기존 배포 영향 없음). 두 백엔드 모두 14개의 MCP 도구를 제공합니다.
+- 같은 유형과 범위의 변경 및 유사 기록을 검토한 뒤 병합을 확인합니다.
 - **5계층 메모리 모델**: `[L0-Profile]`, `[L1-Pref]`, `[L2-ADR]`, `[L3-Project]`, `[L4-SOP]` 접두사로 단일 지식 베이스를 깔끔하게 계층화합니다.
-- **민감 정보 차단 및 중복 방지**: API 키/JWT/DB URI/Slack·Stripe 토큰/비밀번호 자동 차단, 먼저 쓰고 나중에 삭제하는 제목 기반 중복 제거, 1,000건 초과 동적 페이지네이션, 충돌 문서 폐기(`memory_supersede`)를 내장했습니다.
+- **민감 정보 차단**. 저장 전에 API 키, 토큰, 개인키와 비밀번호 형식을 검사합니다.
 - **이중 전송 프로토콜**: 로컬 `stdio` + 24시간 클라우드 `Streamable HTTP`(Bearer Token 인증 + `/health`).
 - **5개 언어 지원(`zh` / `en` / `ko` / `ru` / `ja`)**: `.env`에 `MEMORY_MCP_LANG=ko` 설정 시 프로필 제목과 대체 사유가 한국어로 생성됩니다.
 
@@ -130,15 +130,19 @@ python3 src/server.py
 
 ---
 
-## 5대 MCP 도구
+## MCP 도구 14개
 
-| 도구명 | 설명 |
+| 도구 | 용도 |
 | :--- | :--- |
-| `memory_get_core_profile` | `[L0-Profile]` 핵심 프로필과 전체 활성 메모리 목록 로드 |
-| `memory_search` | WeKnora Vector + BM25 하이브리드 시맨틱 검색 |
-| `memory_upsert` | 민감 정보 차단 + 접두사 정규화 + 중복 제거 저장 |
-| `memory_supersede` | 구 `doc_id` 삭제 후 변경 사유가 포함된 신버전 저장 |
-| `memory_list` | 저장된 전체 활성 메모리 목록 조회(접두사 필터 지원) |
+| `memory_get_core_profile`, `memory_read_core_profile`, `memory_list` | 프로필과 기록 목록을 페이지별로 읽기 |
+| `memory_search`, `memory_stats`, `memory_upsert` | 기억 검색, 집계 및 저장 |
+| `memory_merge_preview`, `memory_merge_commit`, `memory_supersede` | 병합 미리보기 및 확인 |
+| `memory_review` | 읽기 전용 프로젝트 보고서 생성 |
+| `memory_archive_preview`, `memory_archive_commit`, `memory_archive_list`, `memory_restore` | 보관 미리보기, 확인, 조회 및 복원 |
+
+`memory_review({"scope":"project-A"})`로 보고서를 만듭니다. 90일 이상 갱신되지 않은 항목은 검토 대상으로 표시하고 병합 후보는 같은 페이지에서 비교합니다. 항목을 선택한 다음 미리보기를 확인해야 보관하거나 병합합니다.
+
+업데이트 후 MCP 연결을 새로 열고 `tools/list`에 도구 14개가 있는지 확인하세요. WeKnora의 확인된 병합, 보관 및 복원에는 별도 보관 지식 베이스가 필요합니다.
 
 ---
 

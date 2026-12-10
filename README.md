@@ -37,9 +37,9 @@
 
 | 场景 | 触发条件 | 核心链路与安全机制 | 关键调用 |
 | :--- | :--- | :--- | :--- |
-| **1. 自动读取** | 新会话涉及偏好/历史项目 | 本地 7 端（`stdio` / API）→ Memory MCP v2.0 → WeKnora `<2ms` 内网拉取 `[L0-Profile]` + 混合检索 | `memory_get_core_profile()` / `memory_search()` |
+| **1. 自动读取** | 新会话涉及偏好/历史项目 | 读取核心画像前 1,500 字及最近最多 30 条目录，按需续读、分页和搜索 | `memory_get_core_profile()` / `memory_search()` |
 | **2. 自动写入查重** | 产生新偏好、ADR、SOP 或口头“记住这个” | 写前检查凭据与相似记忆。相同范围的同名变更先展示差异，等待确认 | `memory_upsert(type, title, content)` / `memory_merge_commit` |
-| **3. 冲突淘汰** | 偏好变更或旧技术选型被推翻 | `memory_list` 定位旧 `doc_id` → **先写入**带 `Supersedes` 演进说明的新版 → 成功后再 `DELETE` 旧文档 | `memory_supersede(old_doc_id, ...)` |
+| **3. 冲突淘汰** | 偏好变更或旧技术选型被推翻 | `memory_list` 定位旧 `doc_id` → **先写入**带 `Supersedes` 演进说明的新版 → 成功后再移出旧记录 | `memory_supersede(old_doc_id, ...)` |
 | **4. Mac 关机手机用** | Mac 关机或外出使用 iOS / ChatGPT Web | 手机端 `HTTPS + Bearer Token` → Tailscale Funnel / Caddy（Let's Encrypt 443）→ 云端 `:3789` → 同机 WeKnora `127.0.0.1:8080` | `POST /memory-mcp`（恒定时间鉴权） |
 
 ### AI 记忆文档判定与路由动态架构图（什么存、什么不存）
@@ -56,7 +56,7 @@
 ## 核心特性
 
 - **单一真相源（SSOT）**：单一存储后端同时承担持久化与检索——**WeKnora**（Vector + BM25 混合语义检索，进阶）或本地 **SQLite**（FTS5 关键词 / 中文子串检索，零部署），彻底消除多端同步漂移。
-- **双存储后端（`MEMORY_BACKEND`）**：`sqlite`（零部署）/ `weknora`（缺省，既有部署零改动）；五个 MCP 工具与安全门控在两个后端上行为一致。
+- **双存储后端（`MEMORY_BACKEND`）**：`sqlite`（零部署）/ `weknora`（缺省，既有部署零改动）；两个后端均提供 14 个 MCP 工具，支持项目整理、确认式合并、批量归档和恢复。
 - **归档后再合并**。确认后先保存原文并验证新记录，再移出旧记录。新记录仍在索引中时，可以重试同一个预览。
 - **5 层结构化记忆模型**：自动规范化前缀（`[L0-Profile]` / `[L1-Pref]` / `[L2-ADR]` / `[L3-Project]` / `[L4-SOP]`），单知识库清晰分层。
 - **写前安全门控**。内置敏感凭据扫描、按类型和范围查重，以及支持超过 1000 条记忆的动态分页。
@@ -229,11 +229,15 @@ SQLite 把主动归档和恢复的操作记录保存在记忆数据库内。WeKn
 
 对 AI 说「帮我整理项目 `project-A` 的记忆，先给我报告」。报告列出有明确结项、废弃或替换证据的归档候选，以及同一页内有共同主题或内容的合并候选。90 天及以上未更新的条目会单独列为待核对，并显示最后更新时间。更新时间只用于提醒。
 
-客户端调用 `memory_review({"scope":"project-A"})`，每页默认扫描 30 条活跃记录，最多 50 条。续读时保留同一个 `scope` 并传入 `next_cursor`，直到 `complete` 为真。报告显示扫描进度、跳过原因和证据。目录或原文临时读失败时，可用返回的游标继续。目录位置变动时，从第一页重新生成报告。
+客户端调用 `memory_review({"scope":"project-A"})`，每页默认扫描 30 条活跃记录，最多 50 条。续读时保留同一个 `scope` 和页大小，并把响应的 `next_cursor` 传入请求的 `cursor`，直到 `complete` 为真。报告显示扫描进度、跳过原因和证据。目录或原文临时读失败时，可用返回的游标继续。目录位置变动时，从第一页重新生成报告。
 
 报告仅供查看。用户从报告中选出记录后，AI 再通过已有的归档或合并预览核对当前原文，并由用户确认操作。生成报告与翻页都可以在 SQLite 和 WeKnora 上使用。
 
 ---
+
+## 升级与检查
+
+部署新版后，刷新客户端 MCP 连接。用 `tools/list` 确认 14 个工具，再调用 `memory_review({"scope":"project-A","scan_limit":3})` 验证只读报告。使用 WeKnora 归档时，请配置独立的归档知识库，并持久化操作记录。有界读取、完整使用步骤和接口约定见 [产品使用手册](./docs/USER_MANUAL.md)、[技术规格](./docs/SPEC.md)。
 
 ## 常用运维命令（Makefile）
 

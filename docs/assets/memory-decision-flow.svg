@@ -53,7 +53,7 @@
 
   <rect x="608" y="206" width="290" height="82" rx="10" fill="#121a28" stroke="#3b82f6" stroke-width="1.8"/>
   <text x="620" y="232" fill="#60a5fa" font-size="13" font-weight="700" class="t">🔄 冲突淘汰（memory_supersede）</text>
-  <text x="620" y="253" fill="#94a3b8" font-size="12" class="t">先 memory_list 定位旧 doc_id → DELETE</text>
+  <text x="620" y="253" fill="#94a3b8" font-size="12" class="t">定位旧 doc_id → 保存新版 → 移出旧版</text>
   <text x="620" y="272" fill="#94a3b8" font-size="12" class="t">写入带 Supersedes 演进说明的新版</text>
 
   <!-- Arrows -->

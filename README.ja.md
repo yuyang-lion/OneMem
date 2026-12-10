@@ -37,9 +37,9 @@
 
 | シナリオ | トリガー | 処理フローと安全対策 | 主な呼び出し |
 | :--- | :--- | :--- | :--- |
-| **1. 自動読み込み** | 好みや過去プロジェクトに関する新規セッション | ローカル端末（`stdio` / API）→ Memory MCP v2.0 → WeKnora `<2ms` 内部直結で `[L0-Profile]` ＋ハイブリッド検索 | `memory_get_core_profile()` / `memory_search()` |
-| **2. 自動書き込み・重複排除** | 新しい好み、ADR、SOP、「これを覚えて」 | 書き込み前に正規表現で秘密情報（`sk-*`, `ghp_*`, 秘密鍵, パスワード）を遮断 → 接頭辞付与 → 同名旧版を削除し保存 | `memory_upsert(type, title, content)` |
-| **3. 競合の淘汰** | 好みの変更や過去方針の撤回 | `memory_list` で旧 `doc_id` を特定 → `DELETE` で旧版とベクトルを削除 → `Supersedes` 理由付きで新版を保存 | `memory_supersede(old_doc_id, ...)` |
+| **1. 自動読み込み** | 好みや過去プロジェクトに関する新規セッション | 新しい会話ではプロフィールの先頭最大1,500文字と最近の一覧30件を読み、必要に応じて続きを取得します。 | `memory_get_core_profile()` / `memory_search()` |
+| **2. 自動書き込み・重複排除** | 新しい好み、ADR、SOP、「これを覚えて」 | 同じ種類とスコープの変更や類似記憶を確認してから統合します。 | `memory_upsert(type, title, content)` |
+| **3. 競合の淘汰** | 好みの変更や過去方針の撤回 | Supersedes 情報を付けて新版を保存したあと、選択した旧版をアクティブ一覧から外します。 | `memory_supersede(old_doc_id, ...)` |
 | **4. Mac 停止時もスマホ利用** | Mac 電源オフ時に iPhone / ChatGPT Web から利用 | `HTTPS + Bearer Token` → Tailscale Funnel / Caddy（Let's Encrypt 443）→ クラウド `:3789` → WeKnora `127.0.0.1:8080` | `POST /memory-mcp`（定数時間認証） |
 
 ### AI 記憶ドキュメント判定・ルーティング構成図
@@ -53,10 +53,10 @@
 ## 主な特徴
 
 - **単一信頼源（SSOT）**: 1 つのストレージバックエンドが永続化と検索を一元化 —— **WeKnora**（Vector + BM25 ハイブリッド意味検索・上級者向け）またはローカル **SQLite**（FTS5 キーワード/CJK 部分文字列検索・設定不要）。
-- **2 つのストレージバックエンド（`MEMORY_BACKEND`）**: `sqlite`（設定不要）/ `weknora`（未設定時の既定。既存環境は変更なし）。5 つの MCP ツールと安全ゲートは両バックエンドで同一に動作します。
-- **先に書き込み、後で削除**: `memory_upsert` / `memory_supersede` は新しい文書を先に保存し、成功後に旧文書を削除します。書き込み失敗時も既存の記憶は保持されます。
+- **2 つのストレージバックエンド（`MEMORY_BACKEND`）**: `sqlite`（設定不要）/ `weknora`（未設定時の既定。既存環境は変更なし）。どちらのバックエンドでも14個の MCP ツールを利用できます。
+- 同じ種類とスコープの変更や類似記憶を確認してから統合します。
 - **5階層メモリモデル**: `[L0-Profile]`, `[L1-Pref]`, `[L2-ADR]`, `[L3-Project]`, `[L4-SOP]` プレフィックスで単一ナレッジベースを整理。
-- **シークレット遮断と重複排除**: API キー・JWT・DB URI・Slack/Stripe トークン・パスワードの誤保存を防ぎ、先書き後削除による重複排除、1,000件上限を解除した動的ページング、旧決定の完全置換に対応。
+- **機密情報の検査**。保存前に一般的な API キー、トークン、秘密鍵、パスワードを検出します。
 - **デュアルトランスポート**: ローカル `stdio` と 24時間稼働 `Streamable HTTP`（Bearer 認証・`/health` 対応）。
 - **5言語対応（`zh` / `en` / `ko` / `ru` / `ja`）**: `.env` に `MEMORY_MCP_LANG=ja` を設定可能。
 
@@ -130,15 +130,19 @@ python3 src/server.py
 
 ---
 
-## 5つの MCP ツール
+## 14 個の MCP ツール
 
-| ツール名 | 用途 |
+| ツール | 用途 |
 | :--- | :--- |
-| `memory_get_core_profile` | `[L0-Profile]` コアプロフィールとアクティブ記憶一覧を取得 |
-| `memory_search` | WeKnora Vector + BM25 ハイブリッド検索（階層フィルタ対応） |
-| `memory_upsert` | 秘密情報遮断＋プレフィックス正規化＋重複排除して保存 |
-| `memory_supersede` | 古い `doc_id` を削除し、変更理由付きの最新版を保存 |
-| `memory_list` | 保存済みアクティブ記憶の一覧表示（接頭辞フィルタ対応） |
+| `memory_get_core_profile`, `memory_read_core_profile`, `memory_list` | プロフィールの続きと一覧のページを読む |
+| `memory_search`, `memory_stats`, `memory_upsert` | 記憶の検索・集計・保存 |
+| `memory_merge_preview`, `memory_merge_commit`, `memory_supersede` | 統合のプレビューと確認 |
+| `memory_review` | 読み取り専用のプロジェクトレポート |
+| `memory_archive_preview`, `memory_archive_commit`, `memory_archive_list`, `memory_restore` | アーカイブのプレビュー・確定・閲覧・復元 |
+
+`memory_review({"scope":"project-A"})` でレポートを生成します。90 日以上未更新の記憶は確認候補となり、統合候補はページ内で比較します。記憶を選び、プレビューを確認してからアーカイブや統合を確定します。
+
+更新後に MCP を再接続し、`tools/list` に14個のツールが表示されることを確認してください。WeKnora の統合確定、アーカイブ、復元には専用のアーカイブ知識ベースが必要です。
 
 ---
 

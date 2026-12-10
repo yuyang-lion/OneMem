@@ -289,25 +289,25 @@
           cloud: "云服务器 (Linux · Docker / systemd) · 7×24 小时在线",
           localTitle: "本地 7 端 (macOS / Linux)",
           mobileTitle: "手机 / ChatGPT 端", mobileSub: "iOS / Web / 任意远程设备",
-          mcp1: "• 写前敏感凭据拦截", mcp2: "• 标题前缀自动查重", mcp3: "• 冲突淘汰旧文档", mcp4: "• 5 个精简 MCP 工具",
+          mcp1: "• 写前敏感凭据拦截", mcp2: "• 标题前缀自动查重", mcp3: "• 冲突淘汰旧文档", mcp4: "14 MCP tools",
           mcpNet: "127.0.0.1:8080 内网直连", wkSub: "Vector + BM25 混合检索",
           l0: "[L0-Profile] 核心画像", l1: "[L1-Pref] 偏好习惯", l2: "[L2-ADR] 关键决策", l3: "[L3-Project] 项目复盘", l4: "[L4-SOP] 排障手册"
         },
         scenarios: [
           { label: "1. 自动读取", steps: [
             { title: "新会话触发自动读取", desc: "在本地客户端提问涉及个人偏好或历史项目时，全局规则自动触发记忆读取，无需手动输入 / 命令。", code: "memory_get_core_profile()", nodes: ["node-local","node-mcp"], edges: ["edge-local-mcp"], theme: "blue" },
-            { title: "内网低延迟检索 WeKnora", desc: "Memory MCP v2.0 通过 127.0.0.1:8080 内网回环（<2ms）拉取 [L0-Profile] 核心画像并按需发起混合语义检索。", code: "memory_search(query, type?, top_k=5)", nodes: ["node-mcp","node-weknora"], edges: ["edge-mcp-wk"], theme: "blue" },
-            { title: "上下文注入完成", desc: "WeKnora 返回核心画像与高相关度历史切片，AI 立即掌握你的技术栈、偏好与历史决策。", code: "{ core_profile, total_memories, results[] }", nodes: ["node-weknora","node-mcp","node-local"], edges: ["edge-wk-mcp","edge-local-mcp"], theme: "green" }
+            { title: "按需读取背景", desc: "先读取画像前 1,500 字及最近最多 30 条目录。需要更多时继续读取画像或搜索相关记忆。", code: "{ core_profile, total_memories, memory_catalog }", nodes: ["node-mcp","node-weknora"], edges: ["edge-mcp-wk"], theme: "blue" },
+            { title: "继续读画像或搜索", desc: "按需续读画像。用搜索查找相关记忆，用目录游标浏览更多条目。", code: "memory_read_core_profile() / memory_search()", nodes: ["node-weknora","node-mcp","node-local"], edges: ["edge-wk-mcp","edge-local-mcp"], theme: "green" }
           ]},
           { label: "2. 自动写入查重", steps: [
             { title: "识别高价值信息触发沉淀", desc: "对话中出现新的长期偏好、架构决策（ADR）、排障 SOP 或口头说「记住这个」时，自动调用写入工具。", code: 'memory_upsert(type="playbook", title, content)', nodes: ["node-local","node-mcp"], edges: ["edge-local-mcp"], theme: "blue" },
             { title: "写前安全门控 + 前缀查重", desc: "强制拦截 sk-* / ghp_* / AIza* / 私钥 / 明文密码，自动补齐层级前缀并检索同名旧文档。", code: "has_secret() -> format_title() -> dedup", nodes: ["node-mcp"], edges: [], theme: "amber" },
-            { title: "删旧建新写入 WeKnora", desc: "同名旧文档先 DELETE 再 POST 发布新版 Markdown，全端秒级同步且零重复碎片。", code: 'POST /knowledge/manual -> { action: "updated" }', nodes: ["node-mcp","node-weknora"], edges: ["edge-mcp-wk"], theme: "green" }
+            { title: "核对差异并确认", desc: "同名变更或相似记录需要审阅。选择合并时，核对草稿并确认后再提交。", code: "memory_merge_preview() → memory_merge_commit(confirm: true)", nodes: ["node-mcp","node-weknora"], edges: ["edge-mcp-wk"], theme: "green" }
           ]},
           { label: "3. 冲突淘汰", steps: [
             { title: "定位过时的旧文档 doc_id", desc: "偏好变更或推翻旧技术选型时，先通过 memory_list / memory_search 精准定位旧文档 ID。", code: 'memory_list(prefix="[L2-ADR]")', nodes: ["node-local","node-mcp","node-weknora"], edges: ["edge-local-mcp","edge-mcp-wk"], theme: "blue" },
-            { title: "彻底删除过时旧文档", desc: "调用 memory_supersede 传入 old_doc_id，安全校验后 DELETE 移除旧文档与旧向量。", code: "memory_supersede(old_doc_id, title, content, reason)", nodes: ["node-mcp","node-weknora"], edges: ["edge-mcp-wk"], theme: "amber" },
-            { title: "写入带演进说明的新版", desc: "新文档记录 Supersedes 演进说明，彻底杜绝新旧矛盾记忆被同时召回。", code: '{ action: "superseded", deleted_old_doc_id, new_doc_id }', nodes: ["node-weknora","node-mcp"], edges: ["edge-wk-mcp"], theme: "green" }
+            { title: "保存带替代说明的新版", desc: "明确替换不同标题时，在同类型和范围内调用 memory_supersede，新版保存后移出旧记录。", code: "memory_supersede(old_doc_id, type, title, content)", nodes: ["node-mcp","node-weknora"], edges: ["edge-mcp-wk"], theme: "amber" },
+            { title: "核对替换结果", desc: "返回新记录 ID 与旧记录移出状态。相同标题的更新需先确认合并。", code: "{ action: \"superseded\", delete_status, new_doc_id }", nodes: ["node-weknora","node-mcp"], edges: ["edge-wk-mcp"], theme: "green" }
           ]},
           { label: "4. Mac关机手机用", steps: [
             { title: "Mac 关机，手机 / ChatGPT 远程请求", desc: "外出或电脑关机时，手机端携带 Authorization: Bearer Token 直连云端公网 HTTPS 端点。", code: "POST https://<your-host>/memory-mcp (Bearer)", nodes: ["node-mobile","node-gateway"], edges: ["edge-mobile-gw"], theme: "blue" },
@@ -323,25 +323,25 @@
           cloud: "Cloud Server (Linux · Docker / systemd) · 24/7 Online",
           localTitle: "Local Clients (macOS / Linux)",
           mobileTitle: "Mobile / ChatGPT Clients", mobileSub: "iOS / Web / Any Remote Device",
-          mcp1: "• Pre-write secret blocking", mcp2: "• Auto-prefix deduplication", mcp3: "• Conflict supersede", mcp4: "• 5 streamlined MCP tools",
+          mcp1: "• Pre-write secret blocking", mcp2: "• Auto-prefix deduplication", mcp3: "• Conflict supersede", mcp4: "14 MCP tools",
           mcpNet: "127.0.0.1:8080 Local Loopback", wkSub: "Vector + BM25 Hybrid Search",
           l0: "[L0-Profile] Core Profile", l1: "[L1-Pref] Preferences", l2: "[L2-ADR] Key Decisions", l3: "[L3-Project] Projects", l4: "[L4-SOP] Playbooks"
         },
         scenarios: [
           { label: "1. Auto Read", steps: [
             { title: "New Session Triggers Auto Read", desc: "When you ask about preferences or past projects in any local client, global rules automatically load your long-term memory—no slash commands needed.", code: "memory_get_core_profile()", nodes: ["node-local","node-mcp"], edges: ["edge-local-mcp"], theme: "blue" },
-            { title: "Low-Latency WeKnora Lookup", desc: "Memory MCP v2.0 fetches [L0-Profile] over local loopback (<2ms) and runs hybrid Vector + BM25 search on demand.", code: "memory_search(query, type?, top_k=5)", nodes: ["node-mcp","node-weknora"], edges: ["edge-mcp-wk"], theme: "blue" },
-            { title: "Context Injected Seamlessly", desc: "WeKnora returns your core profile and top matching snippets so the AI immediately knows your stack, habits, and decisions.", code: "{ core_profile, total_memories, results[] }", nodes: ["node-weknora","node-mcp","node-local"], edges: ["edge-wk-mcp","edge-local-mcp"], theme: "green" }
+            { title: "Load context on demand", desc: "Start with up to 1,500 profile characters and 30 recent catalog entries. Continue the profile or search when needed.", code: "{ core_profile, total_memories, memory_catalog }", nodes: ["node-mcp","node-weknora"], edges: ["edge-mcp-wk"], theme: "blue" },
+            { title: "Continue reading or search", desc: "Continue the profile on demand, search for relevant memories, or follow the catalog cursor.", code: "memory_read_core_profile() / memory_search()", nodes: ["node-weknora","node-mcp","node-local"], edges: ["edge-wk-mcp","edge-local-mcp"], theme: "green" }
           ]},
           { label: "2. Auto Write & Dedup", steps: [
             { title: "High-Value Knowledge Captured", desc: "New preferences, architecture decisions (ADRs), reusable SOPs, or explicit 'remember this' requests trigger automatic archiving.", code: 'memory_upsert(type="playbook", title, content)', nodes: ["node-local","node-mcp"], edges: ["edge-local-mcp"], theme: "blue" },
             { title: "Secret Gate + Title Dedup", desc: "Regex scanner blocks sk-* / ghp_* / AIza* / private keys / plaintext passwords, normalizes prefixes, and locates duplicates.", code: "has_secret() -> format_title() -> dedup", nodes: ["node-mcp"], edges: [], theme: "amber" },
-            { title: "Replace-on-Write to WeKnora", desc: "Existing same-title docs are deleted before publishing the fresh Markdown note—zero duplicate bloat across all clients.", code: 'POST /knowledge/manual -> { action: "updated" }', nodes: ["node-mcp","node-weknora"], edges: ["edge-mcp-wk"], theme: "green" }
+            { title: "Review and confirm changes", desc: "Same-title changes and similar memories are flagged for review. Inspect the proposed draft before confirming a merge.", code: "memory_merge_preview() → memory_merge_commit(confirm: true)", nodes: ["node-mcp","node-weknora"], edges: ["edge-mcp-wk"], theme: "green" }
           ]},
           { label: "3. Conflict Supersede", steps: [
             { title: "Locate Outdated Memory doc_id", desc: "When a preference or technical decision changes, the AI finds the obsolete doc_id via memory_list or memory_search.", code: 'memory_list(prefix="[L2-ADR]")', nodes: ["node-local","node-mcp","node-weknora"], edges: ["edge-local-mcp","edge-mcp-wk"], theme: "blue" },
-            { title: "Delete Obsolete Document", desc: "memory_supersede validates the new content and deletes the outdated document and its vectors from WeKnora.", code: "memory_supersede(old_doc_id, title, content, reason)", nodes: ["node-mcp","node-weknora"], edges: ["edge-mcp-wk"], theme: "amber" },
-            { title: "Publish Updated Replacement", desc: "The new document records Supersedes metadata and reason, preventing conflicting memories from ever being recalled together.", code: '{ action: "superseded", deleted_old_doc_id, new_doc_id }', nodes: ["node-weknora","node-mcp"], edges: ["edge-wk-mcp"], theme: "green" }
+            { title: "Save the replacement first", desc: "For a different title, use memory_supersede within the same type and scope. The old item is removed after the new one is saved.", code: "memory_supersede(old_doc_id, type, title, content)", nodes: ["node-mcp","node-weknora"], edges: ["edge-mcp-wk"], theme: "amber" },
+            { title: "Check the replacement result", desc: "The response includes the new ID and the old item's removal status. Same-title changes require merge confirmation.", code: "{ action: \"superseded\", delete_status, new_doc_id }", nodes: ["node-weknora","node-mcp"], edges: ["edge-wk-mcp"], theme: "green" }
           ]},
           { label: "4. Mobile 24/7 Access", steps: [
             { title: "Mac Powered Off — Remote Access", desc: "From iPhone or ChatGPT Web, remote clients send JSON-RPC requests over HTTPS with Authorization: Bearer Token.", code: "POST https://<your-host>/memory-mcp (Bearer)", nodes: ["node-mobile","node-gateway"], edges: ["edge-mobile-gw"], theme: "blue" },
@@ -357,25 +357,25 @@
           cloud: "클라우드 서버 (Linux · Docker / systemd) · 24/7 온라인",
           localTitle: "로컬 클라이언트 (macOS / Linux)",
           mobileTitle: "모바일 / ChatGPT 클라이언트", mobileSub: "iOS / Web / 모든 원격 기기",
-          mcp1: "• 쓰기 전 민감 정보 차단", mcp2: "• 제목 접두사 자동 중복 제거", mcp3: "• 충돌 시 구 문서 폐기", mcp4: "• 5개 핵심 MCP 도구",
+          mcp1: "• 쓰기 전 민감 정보 차단", mcp2: "• 제목 접두사 자동 중복 제거", mcp3: "• 충돌 시 구 문서 폐기", mcp4: "14 MCP tools",
           mcpNet: "127.0.0.1:8080 내부 통신", wkSub: "Vector + BM25 하이브리드 검색",
           l0: "[L0-Profile] 핵심 프로필", l1: "[L1-Pref] 선호/습관", l2: "[L2-ADR] 핵심 결정", l3: "[L3-Project] 프로젝트", l4: "[L4-SOP] 트러블슈팅"
         },
         scenarios: [
           { label: "1. 자동 읽기", steps: [
             { title: "새 세션에서 자동 기억 로드", desc: "로컬 클라이언트에서 개인 선호나 과거 프로젝트에 대해 질문하면 전역 규칙이 자동으로 기억을 불러옵니다.", code: "memory_get_core_profile()", nodes: ["node-local","node-mcp"], edges: ["edge-local-mcp"], theme: "blue" },
-            { title: "초저지연 WeKnora 검색", desc: "Memory MCP v2.0이 내부 루프백(<2ms)으로 [L0-Profile]과 Vector + BM25 하이브리드 검색 결과를 조회합니다.", code: "memory_search(query, type?, top_k=5)", nodes: ["node-mcp","node-weknora"], edges: ["edge-mcp-wk"], theme: "blue" },
-            { title: "컨텍스트 자동 주입 완료", desc: "WeKnora가 핵심 프로필과 관련 문서를 반환하여 AI가 즉시 기술 스택과 결정 이력을 파악합니다.", code: "{ core_profile, total_memories, results[] }", nodes: ["node-weknora","node-mcp","node-local"], edges: ["edge-wk-mcp","edge-local-mcp"], theme: "green" }
+            { title: "필요한 만큼 기억 읽기", desc: "프로필 앞부분 최대 1,500자와 최근 기록 최대 30개를 읽고, 필요하면 이어 읽거나 검색합니다.", code: "{ core_profile, total_memories, memory_catalog }", nodes: ["node-mcp","node-weknora"], edges: ["edge-mcp-wk"], theme: "blue" },
+            { title: "이어 읽기 또는 검색", desc: "필요하면 프로필을 이어 읽고 관련 기억을 검색하거나 목록의 다음 페이지를 확인합니다.", code: "memory_read_core_profile() / memory_search()", nodes: ["node-weknora","node-mcp","node-local"], edges: ["edge-wk-mcp","edge-local-mcp"], theme: "green" }
           ]},
           { label: "2. 자동 쓰기·중복 제거", steps: [
             { title: "핵심 지식 자동 아카이빙", desc: "새로운 선호, 아키텍처 결정(ADR), 재사용 가능한 SOP 또는 '기억해줘' 요청 시 자동으로 저장을 실행합니다.", code: 'memory_upsert(type="playbook", title, content)', nodes: ["node-local","node-mcp"], edges: ["edge-local-mcp"], theme: "blue" },
             { title: "보안 게이트 + 접두사 중복 검사", desc: "sk-* / ghp_* / 개인키 / 평문 비밀번호를 정규식으로 차단하고 계층 접두사를 정규화해 중복 문서를 찾습니다.", code: "has_secret() -> format_title() -> dedup", nodes: ["node-mcp"], edges: [], theme: "amber" },
-            { title: "기존 문서 삭제 후 최신본 저장", desc: "동일 제목의 구 문서를 삭제한 뒤 최신 Markdown을 저장하여 중복 조각 없이 모든 클라이언트에 즉시 동기화합니다.", code: 'POST /knowledge/manual -> { action: "updated" }', nodes: ["node-mcp","node-weknora"], edges: ["edge-mcp-wk"], theme: "green" }
+            { title: "차이를 검토하고 확인", desc: "같은 제목의 변경이나 유사 기록이 있으면 차이를 확인합니다. 병합 초안을 검토하고 확인한 뒤 제출합니다.", code: "memory_merge_preview() → memory_merge_commit(confirm: true)", nodes: ["node-mcp","node-weknora"], edges: ["edge-mcp-wk"], theme: "green" }
           ]},
           { label: "3. 충돌 폐기", steps: [
             { title: "구 문서 doc_id 조회", desc: "선호나 기술 선택이 바뀌면 memory_list / memory_search로 폐기할 기존 문서 ID를 찾습니다.", code: 'memory_list(prefix="[L2-ADR]")', nodes: ["node-local","node-mcp","node-weknora"], edges: ["edge-local-mcp","edge-mcp-wk"], theme: "blue" },
-            { title: "구 문서 및 벡터 완전 삭제", desc: "memory_supersede가 보안 검사 후 기존 문서와 관련 벡터를 WeKnora에서 완전히 제거합니다.", code: "memory_supersede(old_doc_id, title, content, reason)", nodes: ["node-mcp","node-weknora"], edges: ["edge-mcp-wk"], theme: "amber" },
-            { title: "변경 사유가 포함된 신버전 저장", desc: "Supersedes 메타데이터와 변경 사유를 기록해 모순되는 기억이 함께 검색되는 문제를 근본적으로 방지합니다.", code: '{ action: "superseded", deleted_old_doc_id, new_doc_id }', nodes: ["node-weknora","node-mcp"], edges: ["edge-wk-mcp"], theme: "green" }
+            { title: "새 버전 먼저 저장", desc: "제목이 다르면 같은 유형과 범위에서 memory_supersede를 사용합니다. 새 버전 저장 뒤 이전 기록을 활성 목록에서 제거합니다.", code: "memory_supersede(old_doc_id, type, title, content)", nodes: ["node-mcp","node-weknora"], edges: ["edge-mcp-wk"], theme: "amber" },
+            { title: "교체 결과 확인", desc: "새 기록 ID와 이전 기록의 제거 상태를 확인합니다. 같은 제목의 변경에는 병합 확인이 필요합니다.", code: "{ action: \"superseded\", delete_status, new_doc_id }", nodes: ["node-weknora","node-mcp"], edges: ["edge-wk-mcp"], theme: "green" }
           ]},
           { label: "4. Mac 꺼져도 모바일 사용", steps: [
             { title: "Mac 전원 꺼짐 — 모바일/ChatGPT 원격 요청", desc: "외출 중에도 iOS / ChatGPT Web에서 Bearer Token과 함께 HTTPS 엔드포인트로 직접 요청합니다.", code: "POST https://<your-host>/memory-mcp (Bearer)", nodes: ["node-mobile","node-gateway"], edges: ["edge-mobile-gw"], theme: "blue" },
@@ -391,25 +391,25 @@
           cloud: "Облачный сервер (Linux · Docker / systemd) · 24/7 Онлайн",
           localTitle: "Локальные клиенты (macOS / Linux)",
           mobileTitle: "Мобильные / ChatGPT клиенты", mobileSub: "iOS / Web / Любые устройства",
-          mcp1: "• Блокировка секретов", mcp2: "• Дедупликация по префиксу", mcp3: "• Вытеснение устаревшего", mcp4: "• 5 компактных MCP-инструментов",
+          mcp1: "• Блокировка секретов", mcp2: "• Дедупликация по префиксу", mcp3: "• Вытеснение устаревшего", mcp4: "14 MCP tools",
           mcpNet: "127.0.0.1:8080 локальная сеть", wkSub: "Гибридный поиск Vector + BM25",
           l0: "[L0-Profile] Профиль", l1: "[L1-Pref] Предпочтения", l2: "[L2-ADR] Решения (ADR)", l3: "[L3-Project] Проекты", l4: "[L4-SOP] Инструкции SOP"
         },
         scenarios: [
           { label: "1. Авточтение", steps: [
             { title: "Автозагрузка в новой сессии", desc: "При вопросах о предпочтениях или прошлых проектах глобальные правила автоматически вызывают загрузку памяти без слэш-команд.", code: "memory_get_core_profile()", nodes: ["node-local","node-mcp"], edges: ["edge-local-mcp"], theme: "blue" },
-            { title: "Быстрый поиск в WeKnora", desc: "Memory MCP v2.0 загружает [L0-Profile] по локальной петле (<2ms) и выполняет гибридный поиск Vector + BM25.", code: "memory_search(query, type?, top_k=5)", nodes: ["node-mcp","node-weknora"], edges: ["edge-mcp-wk"], theme: "blue" },
-            { title: "Контекст мгновенно внедрён", desc: "WeKnora возвращает профиль и релевантные фрагменты — ИИ сразу знает ваш стек, привычки и прошлые решения.", code: "{ core_profile, total_memories, results[] }", nodes: ["node-weknora","node-mcp","node-local"], edges: ["edge-wk-mcp","edge-local-mcp"], theme: "green" }
+            { title: "Загрузка контекста по запросу", desc: "Сначала загружаются до 1 500 символов профиля и 30 недавних записей. При необходимости продолжите чтение или поиск.", code: "{ core_profile, total_memories, memory_catalog }", nodes: ["node-mcp","node-weknora"], edges: ["edge-mcp-wk"], theme: "blue" },
+            { title: "Продолжение чтения и поиск", desc: "При необходимости продолжите чтение профиля, найдите связанные записи или откройте следующую страницу каталога.", code: "memory_read_core_profile() / memory_search()", nodes: ["node-weknora","node-mcp","node-local"], edges: ["edge-wk-mcp","edge-local-mcp"], theme: "green" }
           ]},
           { label: "2. Автозапись и дедуп", steps: [
             { title: "Фиксация ценных знаний", desc: "Новые предпочтения, архитектурные решения (ADR), SOP или фраза «запомни это» автоматически запускают сохранение.", code: 'memory_upsert(type="playbook", title, content)', nodes: ["node-local","node-mcp"], edges: ["edge-local-mcp"], theme: "blue" },
             { title: "Фильтр секретов + проверка дублей", desc: "Регулярные выражения блокируют sk-* / ghp_* / ключи / пароли, добавляется префикс уровня и ищутся дубликаты.", code: "has_secret() -> format_title() -> dedup", nodes: ["node-mcp"], edges: [], theme: "amber" },
-            { title: "Замена старой версии в WeKnora", desc: "Старая запись с тем же заголовком удаляется перед публикацией новой — никакой фрагментации и дублей.", code: 'POST /knowledge/manual -> { action: "updated" }', nodes: ["node-mcp","node-weknora"], edges: ["edge-mcp-wk"], theme: "green" }
+            { title: "Проверка и подтверждение изменений", desc: "Для одноимённых или похожих записей показываются различия. Перед объединением проверьте предложенный текст.", code: "memory_merge_preview() → memory_merge_commit(confirm: true)", nodes: ["node-mcp","node-weknora"], edges: ["edge-mcp-wk"], theme: "green" }
           ]},
           { label: "3. Вытеснение конфликтов", steps: [
             { title: "Поиск устаревшего doc_id", desc: "При смене предпочтений или технологий ИИ находит ID устаревшей записи через memory_list / memory_search.", code: 'memory_list(prefix="[L2-ADR]")', nodes: ["node-local","node-mcp","node-weknora"], edges: ["edge-local-mcp","edge-mcp-wk"], theme: "blue" },
-            { title: "Удаление устаревшего документа", desc: "memory_supersede проверяет контент и полностью удаляет старый документ вместе с его векторами из WeKnora.", code: "memory_supersede(old_doc_id, title, content, reason)", nodes: ["node-mcp","node-weknora"], edges: ["edge-mcp-wk"], theme: "amber" },
-            { title: "Публикация актуальной версии", desc: "Новый документ сохраняет пометку Supersedes и причину замены, исключая противоречивые ответы в будущем.", code: '{ action: "superseded", deleted_old_doc_id, new_doc_id }', nodes: ["node-weknora","node-mcp"], edges: ["edge-wk-mcp"], theme: "green" }
+            { title: "Сохранение новой версии", desc: "При другом заголовке используйте memory_supersede в том же типе и области. После сохранения новая версия заменяет старую в активном списке.", code: "memory_supersede(old_doc_id, type, title, content)", nodes: ["node-mcp","node-weknora"], edges: ["edge-mcp-wk"], theme: "amber" },
+            { title: "Проверка результата замены", desc: "Ответ содержит новый ID и статус удаления старой записи из активного списка. Изменение с тем же заголовком требует подтверждения.", code: "{ action: \"superseded\", delete_status, new_doc_id }", nodes: ["node-weknora","node-mcp"], edges: ["edge-wk-mcp"], theme: "green" }
           ]},
           { label: "4. Мобильный доступ 24/7", steps: [
             { title: "Mac выключен — доступ с телефона", desc: "С iPhone или ChatGPT Web клиент отправляет HTTPS-запрос с заголовком Authorization: Bearer Token.", code: "POST https://<your-host>/memory-mcp (Bearer)", nodes: ["node-mobile","node-gateway"], edges: ["edge-mobile-gw"], theme: "blue" },
@@ -425,25 +425,25 @@
           cloud: "クラウドサーバー (Linux · Docker / systemd) · 24時間稼働",
           localTitle: "ローカルクライアント (macOS / Linux)",
           mobileTitle: "モバイル / ChatGPT 端末", mobileSub: "iOS / Web / あらゆるリモート端末",
-          mcp1: "• 書き込み前シークレット遮断", mcp2: "• 接頭辞による自動重複排除", mcp3: "• 競合する旧ドキュメント置換", mcp4: "• 厳選5つの MCP ツール",
+          mcp1: "• 書き込み前シークレット遮断", mcp2: "• 接頭辞による自動重複排除", mcp3: "• 競合する旧ドキュメント置換", mcp4: "14 MCP tools",
           mcpNet: "127.0.0.1:8080 内部直結", wkSub: "Vector + BM25 ハイブリッド検索",
           l0: "[L0-Profile] コアプロフィール", l1: "[L1-Pref] 好み・習慣", l2: "[L2-ADR] 技術決定", l3: "[L3-Project] プロジェクト", l4: "[L4-SOP] 障害対応手順"
         },
         scenarios: [
           { label: "1. 自動読み込み", steps: [
             { title: "新規セッションで記憶を自動取得", desc: "ローカルクライアントで好みや過去プロジェクトについて質問すると、グローバルルールが自動で記憶を読み込みます。", code: "memory_get_core_profile()", nodes: ["node-local","node-mcp"], edges: ["edge-local-mcp"], theme: "blue" },
-            { title: "低遅延で WeKnora を検索", desc: "Memory MCP v2.0 がローカルループバック（<2ms）で [L0-Profile] と Vector + BM25 検索結果を取得します。", code: "memory_search(query, type?, top_k=5)", nodes: ["node-mcp","node-weknora"], edges: ["edge-mcp-wk"], theme: "blue" },
-            { title: "コンテキスト注入完了", desc: "コアプロフィールと関連ドキュメントが返却され、AI は即座に技術スタックや過去の意思決定を把握します。", code: "{ core_profile, total_memories, results[] }", nodes: ["node-weknora","node-mcp","node-local"], edges: ["edge-wk-mcp","edge-local-mcp"], theme: "green" }
+            { title: "必要に応じて背景を取得", desc: "プロフィールの先頭1,500文字と最近の一覧を最大30件取得します。必要に応じて続きを読んだり検索したりします。", code: "{ core_profile, total_memories, memory_catalog }", nodes: ["node-mcp","node-weknora"], edges: ["edge-mcp-wk"], theme: "blue" },
+            { title: "続きの読み込みと検索", desc: "必要に応じてプロフィールを続けて読み、関連する記憶を検索したり一覧の次のページを開いたりできます。", code: "memory_read_core_profile() / memory_search()", nodes: ["node-weknora","node-mcp","node-local"], edges: ["edge-wk-mcp","edge-local-mcp"], theme: "green" }
           ]},
           { label: "2. 自動書き込み・重複排除", steps: [
             { title: "重要な知見を自動で蓄積", desc: "新しい好み、アーキテクチャ決定（ADR）、再利用可能な SOP、「これを覚えて」の指示で自動保存が発動します。", code: 'memory_upsert(type="playbook", title, content)', nodes: ["node-local","node-mcp"], edges: ["edge-local-mcp"], theme: "blue" },
             { title: "シークレット遮断＋タイトル重複チェック", desc: "sk-* / ghp_* / 秘密鍵 / 平文パスワードを正規表現でブロックし、階層プレフィックスを補完して重複を検出します。", code: "has_secret() -> format_title() -> dedup", nodes: ["node-mcp"], edges: [], theme: "amber" },
-            { title: "旧版を削除し最新版を保存", desc: "同名ドキュメントを削除してから新しい Markdown を公開するため、重複ゴミを生まず全端末へ即時同期されます。", code: 'POST /knowledge/manual -> { action: "updated" }', nodes: ["node-mcp","node-weknora"], edges: ["edge-mcp-wk"], theme: "green" }
+            { title: "差分を確認して承認", desc: "同名の変更や類似記憶は確認対象になります。統合案を確認し、承認してから確定します。", code: "memory_merge_preview() → memory_merge_commit(confirm: true)", nodes: ["node-mcp","node-weknora"], edges: ["edge-mcp-wk"], theme: "green" }
           ]},
           { label: "3. 競合の淘汰", steps: [
             { title: "古いドキュメントの doc_id を特定", desc: "好みや技術選定が変更された際、memory_list / memory_search で廃止すべき旧 doc_id を特定します。", code: 'memory_list(prefix="[L2-ADR]")', nodes: ["node-local","node-mcp","node-weknora"], edges: ["edge-local-mcp","edge-mcp-wk"], theme: "blue" },
-            { title: "旧ドキュメントを完全削除", desc: "memory_supersede が安全性検証後に旧ドキュメントと関連ベクトルを WeKnora から完全に削除します。", code: "memory_supersede(old_doc_id, title, content, reason)", nodes: ["node-mcp","node-weknora"], edges: ["edge-mcp-wk"], theme: "amber" },
-            { title: "更新理由付きで最新版を保存", desc: "Supersedes 情報と変更理由を記録することで、新旧の矛盾した記憶が同時に検索されるのを防ぎます。", code: '{ action: "superseded", deleted_old_doc_id, new_doc_id }', nodes: ["node-weknora","node-mcp"], edges: ["edge-wk-mcp"], theme: "green" }
+            { title: "新版を先に保存", desc: "別のタイトルに置換する場合は、同じ種類とスコープで memory_supersede を使います。新版を保存したあと旧版をアクティブ一覧から外します。", code: "memory_supersede(old_doc_id, type, title, content)", nodes: ["node-mcp","node-weknora"], edges: ["edge-mcp-wk"], theme: "amber" },
+            { title: "置換結果を確認", desc: "新版の ID と旧版の除外結果を確認できます。同名の更新には統合の承認が必要です。", code: "{ action: \"superseded\", delete_status, new_doc_id }", nodes: ["node-weknora","node-mcp"], edges: ["edge-wk-mcp"], theme: "green" }
           ]},
           { label: "4. Mac 停止時もスマホ利用", steps: [
             { title: "Mac 電源オフでもスマホから接続", desc: "外出先や PC 停止時でも、iOS / ChatGPT Web から Bearer Token 付きで HTTPS エンドポイントへ接続します。", code: "POST https://<your-host>/memory-mcp (Bearer)", nodes: ["node-mobile","node-gateway"], edges: ["edge-mobile-gw"], theme: "blue" },
@@ -495,6 +495,7 @@
 
     function render() {
       const pack = I18N[currentLang];
+      document.documentElement.lang = currentLang === "zh" ? "zh-CN" : currentLang;
       renderLangBar();
       document.getElementById("uiTitle").textContent = pack.title;
       btnNext.textContent = pack.next;

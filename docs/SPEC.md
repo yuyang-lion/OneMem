@@ -1,4 +1,4 @@
-# OneMem（一忆 · 跨端 AI 长期记忆中枢） — 技术规格说明书（SPEC v2.1）
+# OneMem（一忆 · 跨端 AI 长期记忆中枢） — 技术规格说明书（SPEC v2.2）
 
 ## 1. 系统架构（可插拔存储后端：WeKnora 直连 / SQLite 本地）
 
@@ -21,12 +21,12 @@ flowchart TB
 
     Local -->|"stdio 直连 WeKnora<br/>或 HTTPS Remote MCP"| M
     Remote -->|"HTTPS POST + Bearer"| F --> M
-    M -->|"内网 HTTP (<2ms)"| W
+    M -->|"内网 HTTP"| W
 ```
 
 ### 1.1 存储后端抽象
 
-五个 MCP 工具均通过统一后端接口访问存储，`get_backend(cfg)` 依据 `MEMORY_BACKEND` 选择实现（**未设置或为空时一律为 `weknora`**，保证既有部署零改动）：
+当前服务公开 14 个 MCP 工具，通过统一后端接口访问存储，`get_backend(cfg)` 依据 `MEMORY_BACKEND` 选择实现（**未设置或为空时一律为 `weknora`**，保证既有部署零改动）：
 
 | 接口方法 | 语义 | `WeKnoraBackend` | `SQLiteBackend` |
 | :--- | :--- | :--- | :--- |
@@ -50,7 +50,7 @@ flowchart TB
 
 | `type` 枚举值 | 自动前缀 | 命名规则 | 覆盖/演进策略 |
 | :--- | :--- | :--- | :--- |
-| `profile` | `[L0-Profile]` | 固定单文档 `[L0-Profile] 个人核心画像` | 写入时先建新文档，成功后删除旧 `[L0-Profile]`（先写后删） |
+| `profile` | `[L0-Profile]` | 固定单文档 `[L0-Profile] 个人核心画像` | 同名内容变更时先预览，再经确认归档旧版本并发布新版 |
 | `preference` / `habit` | `[L1-Pref]` | `[L1-Pref] <领域主题>` | 同类型同范围的同名变更需要确认 |
 | `decision` | `[L2-ADR]` | `[L2-ADR] YYYY-MM-DD <决策主题>` | 推翻时调用 `memory_supersede` |
 | `project` | `[L3-Project]` | `[L3-Project] <项目名>` | 按项目聚合持续更新 |
@@ -83,7 +83,7 @@ flowchart TB
 ## 3. MCP 协议规范（JSON-RPC 2.0）
 
 - **协议版本**：`2024-11-05`
-- **Server Info**：`{"name": "personal-memory-mcp", "version": "2.0.0-weknora"}`
+- **Server Info**：`{"name": "personal-memory-mcp", "version": "2.0.0-weknora"}`。该运行时标识沿用旧版值，验收应以 `tools/list` 和只读工具调用为准。
 - **支持方法**：
   - `initialize`
   - `notifications/initialized`（HTTP 返回 `202`）
@@ -116,7 +116,7 @@ flowchart TB
 
 4. **`memory_supersede`**
    - Input: `{old_doc_id: string (required), type: enum (required), title: string (required), content: string (required), reason?: string, scope?: string, tags?: string[], source_agent?: string}`
-   - 旧记录必须属于相同的已知类型和范围。不同标题的替换先写入带 `Supersedes` 的新版，再移出旧记录。同名变更进入确认流程。
+   - 旧记录须处于活跃状态，且类型和范围可核验并一致。不同标题先保存带 `Supersedes` 的新版再移出旧记录，响应中的 `delete_status` 表示移出结果。SQLite 或配置归档库的 WeKnora 可返回 `archive_id`。同名变更返回待确认预览。
    - Output: `{action: "superseded", deleted_old_doc_id, delete_status, new_doc_id, title}`
 
 5. **`memory_list`**
@@ -137,8 +137,8 @@ flowchart TB
    - SQLite 在单事务中验证快照、移出活跃表并清理全文索引。WeKnora 验证独立库的原始 Markdown 后再移除活跃条目。创建回包不可确认时，按持久化的操作标识对账。
 
 9. **`memory_archive_list` 与 `memory_restore`**
-   - 按 `archive_id` 读取原文。恢复输入 `{archive_id: string, current_doc_id?: string, request_id?: string}`，成功返回原记录 ID、归档 ID 和恢复后的活跃 ID。
-   - 恢复时，同类型、同范围内的同名活跃记录或核心画像会触发 `needs_review`。缺少归属信息的同名记录也需要核对。明确选择匹配的 `current_doc_id` 后可归档并替换。
+   - 无参数时返回历史目录 `{total, memories}`，传入 `archive_id` 返回对应原文。恢复输入 `{archive_id: string, current_doc_id?: string, request_id?: string}`，成功返回原记录 ID、归档 ID 和恢复后的活跃 ID。
+   - 恢复时，同类型、同范围内的同名活跃记录或核心画像会触发 `needs_review`。缺少归属信息的同名记录也需要核对。明确选择匹配的 `current_doc_id` 后可归档并替换。重试使用同一组参数，只有用户明确要求重新恢复时才使用新的 `request_id`。
 
 10. **`memory_merge_preview` 与 `memory_merge_commit`**
    - 预览接受 1–10 个具有相同已知类型和范围的 `doc_ids`。只传 ID 时返回原文。提供 `title`、`content` 时返回差异、`preview_id` 和拟定 `draft`。未指定标签时保留可读取的源标签。
@@ -149,7 +149,7 @@ flowchart TB
    - 输入 `{scope: string, scan_limit?: int, cursor?: string}`，由用户在对话中指定一个精确范围。每页扫描 1–50 条活跃目录记录，默认 30 条。游标沿用首屏的范围、后端、页大小和 UTC 日期。SQLite 按 ID 读取，WeKnora 按创建时间读取。SQLite 使用只读连接；WeKnora 先读目录中的原始 Markdown，必要时取单条原文。
    - `records` 提供项目内的 ID、标题、类型、范围和更新时间，候选分组引用这些 ID。归档依据是明确的生命周期标签 `closed`、`completed`、`obsolete`、`superseded`、`已结项`、`已废弃`、`已替换`，或本页同类型记录的明确 `Supersedes` 链接。合并依据是本页同类型记录的相同正文、共同标签或标题词组。两种建议都需要用户选择后再走现有预览和确认。
    - `stale_for_review` 列出 90 天及以上未更新的记录。更新时间缺失、无效或在未来时单独标示。缺少可信范围或原文的记录仅计入 `scan.skipped`。报告不返回正文，也不创建预览或修改活跃库、归档库、操作收据。
-   - `scan` 返回本页与累计扫描条数、目录总数及跳过原因。`catalog_read_failed` 或 `document_read_failed` 会保留已核验结果，标记 `complete: false` 并返回可续读游标。若上一条记录的位置已改变，返回 `catalog_changed` 和 `restart_required: true`。
+   - `scan` 返回本页与累计扫描条数、目录总数及跳过原因。`catalog_read_failed` 或 `document_read_failed` 会保留已核验结果，标记 `complete: false` 并返回可续读游标。把响应的 `next_cursor` 作为下一次请求的 `cursor`，保留相同范围和页大小。若上一条记录的位置已改变，返回 `catalog_changed` 和 `restart_required: true`。
 
 ---
 
@@ -194,6 +194,8 @@ flowchart TB
 | `WEKNORA_BASE_URL` | `weknora` 时必填 | - | 云端同机填 `http://127.0.0.1:8080`，Docker 同机填 `http://host.docker.internal:8080`，远程填 `https://<host>` |
 | `WEKNORA_API_KEY` | `weknora` 时必填 | - | WeKnora 工作空间 API Key（`X-API-Key`） |
 | `WEKNORA_KB_ID` | `weknora` 时必填 | - | 目标记忆知识库 UUID（如 `mem`） |
+| `WEKNORA_ARCHIVE_KB_ID` | WeKnora 的确认合并、主动归档与恢复需要 | 空 | 独立于活跃库的归档知识库 UUID，保存历史 Markdown 草稿 |
+| `MEMORY_ARCHIVE_STATE_PATH` | 否 | `~/.config/memory-mcp/archive-operations.db` | WeKnora 的预览与操作记录库，Docker 默认 `/app/data/archive-operations.db`。跨客户端确认和重试应进入同一个服务 |
 | `WEKNORA_VERIFY_SSL` | 否 | `true` | 是否校验 WeKnora 上游 TLS 证书（自签名证书可设 `false`） |
 | `MEMORY_MCP_HOST` | 否 | `127.0.0.1` | HTTP 监听地址（Docker 内自动设为 `0.0.0.0`） |
 | `MEMORY_MCP_PORT` | 否 | `3789` | HTTP 监听端口 |
@@ -203,7 +205,7 @@ flowchart TB
 
 ### 5.3 可靠性规格
 - **提交确认后才移出旧记录**。合并流程先保护原文，新稿写入并验证可用后再处理旧条目。写入失败时旧文档保留。
-- **优雅退出**：HTTP 模式 `SIGTERM` 处理函数在独立线程调用 `srv.shutdown()`（直接在主线程调用会与 `serve_forever()` 死锁），并设置 `daemon_threads`，`systemctl restart` 约 0.2 秒完成。
+- **优雅退出**：HTTP 模式 `SIGTERM` 处理函数在独立线程调用 `srv.shutdown()`（直接在主线程调用会与 `serve_forever()` 死锁），并设置 `daemon_threads`，`systemctl restart` 后按健康和工具探测确认新版已加载。
 
 ---
 

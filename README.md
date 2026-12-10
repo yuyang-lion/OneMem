@@ -13,6 +13,7 @@
   <a href="./README.ja.md">日本語</a>
 </p>
 
+[![Release](https://img.shields.io/github/v/release/yuyang-lion/OneMem)](https://github.com/yuyang-lion/OneMem/releases/latest)
 [![CI](https://github.com/yuyang-lion/OneMem/actions/workflows/ci.yml/badge.svg)](https://github.com/yuyang-lion/OneMem/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
@@ -252,6 +253,10 @@ make backup     # 单向只读导出全部记忆为本地 Markdown
 ```
 
 ---
+
+## 版本发布
+
+当前版本为 `1.0.2`。每次发版都使用 `vX.Y.Z` 标签，并在 GitHub Release 的标题中写明版本号，在正文中附上本次发布摘要。打标签前核对 `pyproject.toml` 和 `python3 src/server.py --version` 与标签一致。摘要说明主要变化、升级影响和已完成的验证。 [GitHub Releases](https://github.com/yuyang-lion/OneMem/releases)
 
 ## 项目文档
 

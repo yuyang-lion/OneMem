@@ -53,7 +53,7 @@
 ## 주요 기능
 
 - **단일 진실 공급원(SSOT)**: 하나의 저장소 백엔드가 저장과 검색을 모두 처리합니다 — **WeKnora**(Vector + BM25 하이브리드 시맨틱 검색, 고급) 또는 로컬 **SQLite**(FTS5 키워드/CJK 부분 문자열 검색, 무설정).
-- **이중 저장소 백엔드(`MEMORY_BACKEND`)**: `sqlite`(무설정) / `weknora`(미설정 시 기본값, 기존 배포 영향 없음). 두 백엔드 모두 14개의 MCP 도구를 제공합니다.
+- **이중 저장소 백엔드(`MEMORY_BACKEND`)**: `sqlite`(무설정) / `weknora`(미설정 시 기본값, 기존 배포 영향 없음). 두 백엔드 모두 16개의 MCP 도구를 제공합니다.
 - 같은 유형과 범위의 변경 및 유사 기록을 검토한 뒤 병합을 확인합니다.
 - **5계층 메모리 모델**: `[L0-Profile]`, `[L1-Pref]`, `[L2-ADR]`, `[L3-Project]`, `[L4-SOP]` 접두사로 단일 지식 베이스를 깔끔하게 계층화합니다.
 - **민감 정보 차단**. 저장 전에 API 키, 토큰, 개인키와 비밀번호 형식을 검사합니다.
@@ -130,19 +130,20 @@ python3 src/server.py
 
 ---
 
-## MCP 도구 14개
+## MCP 도구 16개
 
 | 도구 | 용도 |
 | :--- | :--- |
 | `memory_get_core_profile`, `memory_read_core_profile`, `memory_list` | 프로필과 기록 목록을 페이지별로 읽기 |
 | `memory_search`, `memory_stats`, `memory_upsert` | 기억 검색, 집계 및 저장 |
 | `memory_merge_preview`, `memory_merge_commit`, `memory_supersede` | 병합 미리보기 및 확인 |
+| `memory_get_project_brief`, `memory_read_active` | 프로젝트 요약과 근거 원문 읽기 |
 | `memory_review` | 읽기 전용 프로젝트 보고서 생성 |
 | `memory_archive_preview`, `memory_archive_commit`, `memory_archive_list`, `memory_restore` | 보관 미리보기, 확인, 조회 및 복원 |
 
 `memory_review({"scope":"project-A"})`로 보고서를 만듭니다. 90일 이상 갱신되지 않은 항목은 검토 대상으로 표시하고 병합 후보는 같은 페이지에서 비교합니다. 항목을 선택한 다음 미리보기를 확인해야 보관하거나 병합합니다.
 
-업데이트 후 MCP 연결을 새로 열고 `tools/list`에 도구 14개가 있는지 확인하세요. WeKnora의 확인된 병합, 보관 및 복원에는 별도 보관 지식 베이스가 필요합니다.
+업데이트 후 MCP 연결을 새로 열고 `tools/list`에 도구 16개가 있는지 확인하세요. WeKnora의 확인된 병합, 보관 및 복원에는 별도 보관 지식 베이스가 필요합니다.
 
 ---
 

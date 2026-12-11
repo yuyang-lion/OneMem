@@ -53,7 +53,7 @@
 ## 主な特徴
 
 - **単一信頼源（SSOT）**: 1 つのストレージバックエンドが永続化と検索を一元化 —— **WeKnora**（Vector + BM25 ハイブリッド意味検索・上級者向け）またはローカル **SQLite**（FTS5 キーワード/CJK 部分文字列検索・設定不要）。
-- **2 つのストレージバックエンド（`MEMORY_BACKEND`）**: `sqlite`（設定不要）/ `weknora`（未設定時の既定。既存環境は変更なし）。どちらのバックエンドでも14個の MCP ツールを利用できます。
+- **2 つのストレージバックエンド（`MEMORY_BACKEND`）**: `sqlite`（設定不要）/ `weknora`（未設定時の既定。既存環境は変更なし）。どちらのバックエンドでも16個の MCP ツールを利用できます。
 - 同じ種類とスコープの変更や類似記憶を確認してから統合します。
 - **5階層メモリモデル**: `[L0-Profile]`, `[L1-Pref]`, `[L2-ADR]`, `[L3-Project]`, `[L4-SOP]` プレフィックスで単一ナレッジベースを整理。
 - **機密情報の検査**。保存前に一般的な API キー、トークン、秘密鍵、パスワードを検出します。
@@ -130,19 +130,20 @@ python3 src/server.py
 
 ---
 
-## 14 個の MCP ツール
+## 16 個の MCP ツール
 
 | ツール | 用途 |
 | :--- | :--- |
 | `memory_get_core_profile`, `memory_read_core_profile`, `memory_list` | プロフィールの続きと一覧のページを読む |
 | `memory_search`, `memory_stats`, `memory_upsert` | 記憶の検索・集計・保存 |
 | `memory_merge_preview`, `memory_merge_commit`, `memory_supersede` | 統合のプレビューと確認 |
+| `memory_get_project_brief`, `memory_read_active` | プロジェクトの要約と根拠となる原文を読む |
 | `memory_review` | 読み取り専用のプロジェクトレポート |
 | `memory_archive_preview`, `memory_archive_commit`, `memory_archive_list`, `memory_restore` | アーカイブのプレビュー・確定・閲覧・復元 |
 
 `memory_review({"scope":"project-A"})` でレポートを生成します。90 日以上未更新の記憶は確認候補となり、統合候補はページ内で比較します。記憶を選び、プレビューを確認してからアーカイブや統合を確定します。
 
-更新後に MCP を再接続し、`tools/list` に14個のツールが表示されることを確認してください。WeKnora の統合確定、アーカイブ、復元には専用のアーカイブ知識ベースが必要です。
+更新後に MCP を再接続し、`tools/list` に16個のツールが表示されることを確認してください。WeKnora の統合確定、アーカイブ、復元には専用のアーカイブ知識ベースが必要です。
 
 ---
 

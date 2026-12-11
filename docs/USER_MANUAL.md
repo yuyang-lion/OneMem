@@ -203,14 +203,15 @@ WorkBuddy 的本地 MCP 配置可使用 6.1 的 `mcpServers` 示例。Paseo 通�
 
 ### 6.5 推荐配置的全局 AI 规则
 
-将以下提示词添加到你的 AI 客户端全局规则（System Rules / Custom Instructions）中：
+OneMem 在 MCP 初始化时提供项目接续规则。可以把以下规则添加到客户端的 System Rules 或 Custom Instructions，供客户端在对话中使用。
 
 ```markdown
 # 长期记忆规则
-1. 读取时机：当任务涉及我的个人偏好、本机环境、历史技术决策或跨项目背景时，自动调用 `memory_get_core_profile` 读取核心画像，或调用 `memory_search` 检索历史记忆。
-2. 当我表达长期偏好、做出架构决策、解决可复用的问题，或说「记住这个」时，调用 `memory_upsert`。收到 `needs_review` 时展示差异，等我确认后再调用 `memory_merge_commit`。完成后告诉我已保存的标题。
-3. 用户明确请求整理时，用 `memory_review` 生成指定项目的只读报告。由用户选定记录后，先预览，再等用户确认归档或合并。
-4. 安全红线：严禁写入任何 API Key、密码、Cookie、Token、私钥等敏感凭据。
+1. 当我明确说要继续某个项目时，先用项目的准确 `scope` 和任务调用 `memory_get_project_brief`。补查时给 `memory_search` 传相同的 `scope`。回源用 `memory_read_active`，传入来源 ID 和版本。答复给出下一步及来源 ID；证据不足、读取不完整或权限被拒时，说明能核对到哪里。项目记忆读取使用已接入的 OneMem 工具。
+2. 当任务涉及我的个人偏好、本机环境、历史技术决策或跨项目背景时，自动调用 `memory_get_core_profile` 读取核心画像，或调用 `memory_search` 检索历史记忆。
+3. 当我表达长期偏好、做出架构决策、解决可复用的问题，或说「记住这个」时，调用 `memory_upsert`。收到 `needs_review` 时展示差异，等我确认后再调用 `memory_merge_commit`。完成后告诉我已保存的标题。
+4. 用户明确请求整理时，用 `memory_review` 生成指定项目的只读报告。由用户选定记录后，先预览，再等用户确认归档或合并。
+5. 安全红线：严禁写入任何 API Key、密码、Cookie、Token、私钥等敏感凭据。
 ```
 
 ---
@@ -230,7 +231,8 @@ WorkBuddy 的本地 MCP 配置可使用 6.1 的 `mcpServers` 示例。Paseo 通�
 ### 7.3 核对变更、合并与归档
 
 - **同名更新**。AI 返回 `needs_review` 时，先核对差异，再决定合并、另存或取消。AI 在你确认后才提交原样草稿。
-- **合并历史记录**。从报告或搜索结果中选 1–10 条同类型、同范围的记忆，查看原文和合并稿。确认后发布新稿并保留所选旧版。
+- **先看更新草稿**。从整理报告或搜索结果中选择同类型、同范围的 1–10 条活跃记忆，对 AI 说「按这些来源做一个只读更新草稿，我先核对」。客户端使用 `memory_merge_preview` 的 `draft_only: true` 模式。正文相同时可以直接生成草稿，正文有差异时先看出处，再决定草稿内容。
+- **确认合并**。选定草稿后，客户端带上草稿和来源版本进入合并预览。若提示来源已变，重新查看材料。确认预览后才发布新稿并归档所选旧版。
 - **主动归档**。对 AI 说「归档第 1、3 条，先让我核对」。每批最多 30 条。确认后逐条执行，预览后改过的记录需要重新核对。结果为 `pending` 时，用同一预览重试。
 
 ### 7.4 查看和恢复归档
@@ -256,13 +258,14 @@ SQLite 把原文和操作记录保存在同一个数据库。WeKnora 需配置�
 ### 更新后的连接验证
 
 1. 更新客户端实际启动的 `server.py`。本地 stdio 客户端重新连接 MCP 或启动新会话，HTTP 部署重启 OneMem 服务。
-2. 查看工具列表，应包含 `memory_review`、`memory_merge_preview`、`memory_merge_commit` 等，共 14 个工具。版本字符串和 `/health` 用于辨识服务与检查在线状态。
-3. 让客户端执行一次 `memory_review({"scope":"project-A","scan_limit":3})`。远程客户端使用已配置的 HTTPS 地址及 Bearer Token。
+2. 查看工具列表，应包含 `memory_get_project_brief`、`memory_read_active`、`memory_review` 等，共 16 个工具。版本字符串和 `/health` 用于辨识服务与检查在线状态。
+3. 用一个已有项目调用 `memory_get_project_brief({"scope":"project-A"})`，检查来源与读取状态。用简报中的范围、文档 ID 和版本调用 `memory_read_active`，核对原文。远程客户端使用已配置的 HTTPS 地址及 Bearer Token。
 
 ## 9. 常见问题排查（FAQ）
 
 1. **`--check` 报错 `Missing or placeholder configuration`**
    - 仅 `weknora` 后端需要填写 `WEKNORA_BASE_URL`、`WEKNORA_API_KEY`、`WEKNORA_KB_ID`；若想零配置本地体验，请在 `.env` 中设置 `MEMORY_BACKEND=sqlite`。
+   - 若通过 Tailscale 访问 WeKnora，可把 `WEKNORA_BASE_URL` 配置为节点的 Tailscale IP 和服务端口。OneMem 直接连接这个 IP，其他地址沿用系统代理设置。
 2. **远程 HTTP 请求返回 `401 Unauthorized`**
    - 请检查客户端请求头是否为 `Authorization: Bearer <MEMORY_MCP_TOKEN>`，且 Token 与服务端 `.env` 完全一致（无多余空格）。
 3. **自签名证书环境报 `SSL: CERTIFICATE_VERIFY_FAILED`**

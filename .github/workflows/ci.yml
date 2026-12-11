@@ -19,6 +19,8 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Run zero-dependency unit tests
         run: python3 -m unittest discover -s tests -v
+      - name: Replay project brief evidence over MCP stdio
+        run: python3 tests/project_brief_replay.py
       - name: Check CLI flags
         run: |
           python3 src/server.py --version

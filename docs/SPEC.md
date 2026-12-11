@@ -26,7 +26,7 @@ flowchart TB
 
 ### 1.1 存储后端抽象
 
-当前服务公开 14 个 MCP 工具，通过统一后端接口访问存储，`get_backend(cfg)` 依据 `MEMORY_BACKEND` 选择实现（**未设置或为空时一律为 `weknora`**，保证既有部署零改动）：
+当前服务公开 16 个 MCP 工具，通过统一后端接口访问存储，`get_backend(cfg)` 依据 `MEMORY_BACKEND` 选择实现（**未设置或为空时一律为 `weknora`**，保证既有部署零改动）：
 
 | 接口方法 | 语义 | `WeKnoraBackend` | `SQLiteBackend` |
 | :--- | :--- | :--- | :--- |
@@ -98,6 +98,8 @@ flowchart TB
 | `/mcp` 或 `/memory-mcp` 或 `/` | `POST` | `Authorization: Bearer <MEMORY_MCP_TOKEN>`（若配置） | `200 application/json`（JSON-RPC 2.0 响应）；无/错 Token 返回 `401` |
 
 ### 3.2 MCP 工具输入与返回
+
+带项目范围的搜索、开工简报和活跃原文读取见 [项目开工简报技术 SPEC](PROJECT_BRIEF_SPEC.md)。以下保留无范围请求和既有工具的契约。
 
 1. **`memory_get_core_profile`**
    - Input: `{}`

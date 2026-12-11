@@ -56,7 +56,7 @@
 ## 核心特性
 
 - **单一真相源（SSOT）**：单一存储后端同时承担持久化与检索——**WeKnora**（Vector + BM25 混合语义检索，进阶）或本地 **SQLite**（FTS5 关键词 / 中文子串检索，零部署），彻底消除多端同步漂移。
-- **双存储后端（`MEMORY_BACKEND`）**：`sqlite`（零部署）/ `weknora`（缺省，既有部署零改动）；两个后端均提供 14 个 MCP 工具，支持项目整理、确认式合并、批量归档和恢复。
+- **双存储后端（`MEMORY_BACKEND`）**：`sqlite`（零部署）/ `weknora`（缺省，既有部署零改动）；两个后端均提供 16 个 MCP 工具，支持项目整理、确认式合并、批量归档和恢复。
 - **归档后再合并**。确认后先保存原文并验证新记录，再移出旧记录。新记录仍在索引中时，可以重试同一个预览。
 - **5 层结构化记忆模型**：自动规范化前缀（`[L0-Profile]` / `[L1-Pref]` / `[L2-ADR]` / `[L3-Project]` / `[L4-SOP]`），单知识库清晰分层。
 - **写前安全门控**。内置敏感凭据扫描、按类型和范围查重，以及支持超过 1000 条记忆的动态分页。
@@ -185,7 +185,9 @@ personal-memory-mcp --check
 | :--- | :--- |
 | `memory_get_core_profile` | 读取核心画像前 1,500 字、活跃记忆总数和最近更新的最多 30 条目录 |
 | `memory_read_core_profile` | 按 `doc_id`、`offset`、`revision` 继续读取超长核心画像 |
-| `memory_search` | 调用 WeKnora Vector + BM25 混合语义检索（支持按层级过滤） |
+| `memory_search` | 传入 `scope` 按精确项目和类型查找证据。省略范围时使用原有后端检索 |
+| `memory_get_project_brief` | 读取指定项目的概况、当前决定、待续线索和参考做法，每条都附来源 |
+| `memory_read_active` | 按范围、文档 ID 和版本分段核对活跃记忆原文 |
 | `memory_upsert` | 新建记忆或返回现有 ID。遇到同范围的同名变更或疑似重复时返回差异供确认 |
 | `memory_merge_preview` | 查看选定原文，再为同类型、同范围的记忆提供一份合并稿 |
 | `memory_merge_commit` | 用户确认后提交原样草稿，归档旧记忆并发布新稿 |
@@ -203,6 +205,12 @@ personal-memory-mcp --check
 用 `memory_list({"prefix":"[L3-Project]","limit":30})` 浏览项目目录，并将返回的 `next_cursor` 传入同一个筛选条件下的下一次调用，直到 `has_more` 为假。浏览的是实时目录，翻页期间若有写入，重新从第一页可以刷新顺序。按前缀浏览时，WeKnora 的单页响应中 `total` 为 `null`，需要精确层级统计时调用 `memory_stats({})`。`limit` 和 `cursor` 都省略时，`memory_list` 仍返回原有的完整列表。
 
 SQLite 自动保存被替换的历史版本。WeKnora 使用独立知识库，各端将 `WEKNORA_ARCHIVE_KB_ID` 指向同一个归档库即可。历史记录以草稿保存，并排除在活跃记忆检索之外。归档校验失败时，当前记忆会保留。
+
+### 换一个客户端继续项目
+
+在连接同一部署的另一个客户端中说「读取 OneMem 的项目开工简报，继续部署验收」。客户端可调用 `memory_get_project_brief({"scope":"OneMem","task":"继续部署验收"})`，用简报中的当前决定和待续线索给出下一步。需要原文时，用该条的 `scope`、`doc_id` 和 `revision` 调用 `memory_read_active`。按任务补查时，为 `memory_search` 传入同一 `scope`。
+
+简报为只读操作。若返回 `partial`，说明只核对了部分材料；`empty` 表示读取完成但没有可用材料；`unavailable` 表示本次无法建立可用的目录视图。详见 [项目开工简报 SPEC](docs/PROJECT_BRIEF_SPEC.md)。
 
 ### 在 AI 对话里主动归档
 
@@ -237,7 +245,7 @@ SQLite 把主动归档和恢复的操作记录保存在记忆数据库内。WeKn
 
 ## 升级与检查
 
-部署新版后，刷新客户端 MCP 连接。用 `tools/list` 确认 14 个工具，再调用 `memory_review({"scope":"project-A","scan_limit":3})` 验证只读报告。使用 WeKnora 归档时，请配置独立的归档知识库，并持久化操作记录。有界读取、完整使用步骤和接口约定见 [产品使用手册](./docs/USER_MANUAL.md)、[技术规格](./docs/SPEC.md)。
+部署新版后，刷新客户端 MCP 连接。用 `tools/list` 确认 16 个工具，再调用 `memory_review({"scope":"project-A","scan_limit":3})` 验证只读报告。使用 WeKnora 归档时，请配置独立的归档知识库，并持久化操作记录。有界读取、完整使用步骤和接口约定见 [产品使用手册](./docs/USER_MANUAL.md)、[技术规格](./docs/SPEC.md)。
 
 ## 常用运维命令（Makefile）
 

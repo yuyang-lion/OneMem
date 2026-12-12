@@ -28,4 +28,4 @@ personal-memory-backup = "backup_to_markdown:main"
 
 [tool.setuptools]
 package-dir = { "" = "src" }
-py-modules = ["server", "backup_to_markdown"]
+py-modules = ["server", "backup_to_markdown", "history_import"]

@@ -1,6 +1,6 @@
 services:
   personal-memory-mcp:
-    build:
+    build: &onemem-build
       context: .
       dockerfile: deploy/Dockerfile
     image: personal-memory-mcp:latest
@@ -30,6 +30,21 @@ services:
       timeout: 5s
       retries: 3
       start_period: 5s
+
+  personal-memory-worker:
+    profiles: ["worker"]
+    build: *onemem-build
+    image: personal-memory-mcp:latest
+    restart: unless-stopped
+    env_file:
+      - .env
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - memory_data:/app/data
+    command: ["python3", "/app/server.py", "--worker"]
+    healthcheck:
+      disable: true
 
   caddy:
     image: caddy:2-alpine

@@ -4,6 +4,8 @@
 > 开源仓库：`https://github.com/yuyang-lion/OneMem`
 > 在线安装向导：`https://yuyang-lion.github.io/OneMem/install-wizard.html`
 
+图关系检索、项目专属权限、历史对话导入和后台生成的配置见 [项目功能指南](PROJECT_FEATURES.md)。扩展能力的实际验证状态见 [项目验收矩阵](PROJECT_BRIEF_SPEC.md#54-扩展能力验收)。
+
 ---
 
 ## 1. 产品简介
@@ -118,6 +120,8 @@ cd OneMem
 
 > 也可直接打开 [在线安装向导](https://yuyang-lion.github.io/OneMem/install-wizard.html?lang=zh) 点选生成 `bash <(curl ...) --backend ... --mode ...` 命令。
 
+每次安装选择一套方案。若保留的 `.env` 指向另一套方案，脚本会停止。确认重新配置后可切换方案，原有数据库或知识库中的记忆不会自动迁移。本地客户端配置使用所选安装目录的 `.env`。
+
 ### 方式 B：Docker Compose（推荐云主机 7×24）
 
 ```bash
@@ -203,14 +207,15 @@ WorkBuddy 的本地 MCP 配置可使用 6.1 的 `mcpServers` 示例。Paseo 通�
 
 ### 6.5 推荐配置的全局 AI 规则
 
-将以下提示词添加到你的 AI 客户端全局规则（System Rules / Custom Instructions）中：
+OneMem 在 MCP 初始化时提供项目接续规则。可以把以下规则添加到客户端的 System Rules 或 Custom Instructions，供客户端在对话中使用。
 
 ```markdown
 # 长期记忆规则
-1. 读取时机：当任务涉及我的个人偏好、本机环境、历史技术决策或跨项目背景时，自动调用 `memory_get_core_profile` 读取核心画像，或调用 `memory_search` 检索历史记忆。
-2. 当我表达长期偏好、做出架构决策、解决可复用的问题，或说「记住这个」时，调用 `memory_upsert`。收到 `needs_review` 时展示差异，等我确认后再调用 `memory_merge_commit`。完成后告诉我已保存的标题。
-3. 用户明确请求整理时，用 `memory_review` 生成指定项目的只读报告。由用户选定记录后，先预览，再等用户确认归档或合并。
-4. 安全红线：严禁写入任何 API Key、密码、Cookie、Token、私钥等敏感凭据。
+1. 当我明确说要继续某个项目时，先用项目的准确 `scope` 和任务调用 `memory_get_project_brief`。补查时给 `memory_search` 传相同的 `scope`。回源用 `memory_read_active`，传入来源 ID 和版本。答复给出下一步及来源 ID；证据不足、读取不完整或权限被拒时，说明能核对到哪里。项目记忆读取使用已接入的 OneMem 工具。
+2. 当任务涉及我的个人偏好、本机环境、历史技术决策或跨项目背景时，自动调用 `memory_get_core_profile` 读取核心画像，或调用 `memory_search` 检索历史记忆。
+3. 当我表达长期偏好、做出架构决策、解决可复用的问题，或说「记住这个」时，调用 `memory_upsert`。收到 `needs_review` 时展示差异，等我确认后再调用 `memory_merge_commit`。完成后告诉我已保存的标题。
+4. 用户明确请求整理时，用 `memory_review` 生成指定项目的只读报告。由用户选定记录后，先预览，再等用户确认归档或合并。
+5. 安全红线：严禁写入任何 API Key、密码、Cookie、Token、私钥等敏感凭据。
 ```
 
 ---
@@ -224,13 +229,14 @@ WorkBuddy 的本地 MCP 配置可使用 6.1 的 `mcpServers` 示例。Paseo 通�
 ### 7.2 整理一个项目的记忆
 
 1. 告诉 AI「帮我整理项目 `project-A` 的记忆，先给我报告」。项目名要与保存记忆时的 `scope` 一致。
-2. 查看归档候选、同页合并候选和待核对项。90 天及以上未更新的记录只列为待核对。跨页的相似记录可以用搜索找到后手动选中。
+2. 查看归档候选、合并候选和待核对项。用 `next_cursor` 继续翻页，报告会比较本页和已扫描的较早记录，并在 `comparison_records` 列出候选组引用的前页来源。每次最多回读本页之前最近的 1,000 条目录记录。`comparison.complete` 为 `false` 时，按返回的原因说明覆盖缺口。90 天及以上未更新的记录单独列为待核对。
 3. 需要更多结果时请 AI 继续查看。工具把 `next_cursor` 作为下一次请求的 `cursor`，保留相同的 `scope` 和页大小。报告只读取数据，显示扫描进度和跳过原因。
 
 ### 7.3 核对变更、合并与归档
 
 - **同名更新**。AI 返回 `needs_review` 时，先核对差异，再决定合并、另存或取消。AI 在你确认后才提交原样草稿。
-- **合并历史记录**。从报告或搜索结果中选 1–10 条同类型、同范围的记忆，查看原文和合并稿。确认后发布新稿并保留所选旧版。
+- **先看更新草稿**。从整理报告或搜索结果中选择同类型、同范围的 1–10 条活跃记忆，对 AI 说「按这些来源做一个只读更新草稿，我先核对」。客户端使用 `memory_merge_preview` 的 `draft_only: true` 模式。正文相同时可以直接生成草稿，正文有差异时先看出处，再决定草稿内容。
+- **确认合并**。选定草稿后，客户端带上草稿和来源版本进入合并预览。若提示来源已变，重新查看材料。确认预览后才发布新稿并归档所选旧版。
 - **主动归档**。对 AI 说「归档第 1、3 条，先让我核对」。每批最多 30 条。确认后逐条执行，预览后改过的记录需要重新核对。结果为 `pending` 时，用同一预览重试。
 
 ### 7.4 查看和恢复归档
@@ -238,6 +244,47 @@ WorkBuddy 的本地 MCP 配置可使用 6.1 的 `mcpServers` 示例。Paseo 通�
 对 AI 说「列出归档记忆」或「查看归档编号对应的原文」。确定要恢复哪一版后，用该 `archive_id` 恢复。若当前已有同名版本，先比较原文并确认要替换哪条。重试使用相同参数。WeKnora 恢复后的记录可能需要等待索引。
 
 SQLite 把原文和操作记录保存在同一个数据库。WeKnora 需配置独立的 `WEKNORA_ARCHIVE_KB_ID`，并持久化 `MEMORY_ARCHIVE_STATE_PATH`。将客户端连到同一个 OneMem 服务，再跨端确认或重试同一项操作。
+
+### 7.5 启用定期整理提醒
+
+先用当前部署的配置试跑一次。将 `project-A` 换成记忆中保存的项目范围。
+
+```bash
+python3 src/server.py --env-file .env --review-reminder project-A --reminder-dir ./data/reviews
+```
+
+打开输出指向的 JSON 报告，核对归档候选、跨页合并候选和待核对项。每次运行都会保存该项目的最新报告。只有发现待处理事项或扫描不完整时才会输出提醒。扫描不完整时可根据 `issues` 查原因，页数不足时可通过 `--reminder-max-pages` 调高上限。收到提醒后，在 AI 客户端选定记录并核对预览，再确认归档或合并。
+
+例如，在部署机器的用户 crontab 添加下列内容，每周一按该机器的本地时间 09:00 运行。按安装位置替换路径。配置邮件投递的 cron 可以把命令输出发给 `MAILTO` 指定的地址。
+
+```cron
+MAILTO=you@example.com
+0 9 * * 1 cd /opt/onemem && /usr/bin/python3 src/server.py --env-file .env --review-reminder project-A --reminder-dir /opt/onemem/data/reviews
+```
+
+对于 Docker 部署，可让宿主机调度以下命令，报告保存在现有数据卷。对不同部署使用独立的报告目录。
+
+```bash
+docker compose exec -T personal-memory-mcp python3 /app/server.py --review-reminder project-A --reminder-dir /app/data/reviews
+```
+
+共享安装可在 `.env` 中设置 `MEMORY_REVIEW_WEBHOOK_URL`，把摘要发给通知服务。Docker 需要重新创建容器以加载新增的环境变量。接收端需支持带 `text` 字段的 HTTPS JSON POST。摘要包含项目名、候选数量和覆盖提示，原文和候选明细留在本地报告。启用项目清单时可通过调度器收集标准输出或读取保存的报告。
+
+### 7.6 项目语义召回与大库查询
+
+使用 WeKnora 时，可以说「在项目蓝仓里按语义查找机房中断时如何维持服务」。客户端可调用 `memory_search({"scope":"蓝仓","query":"机房中断时如何维持服务","semantic":true})`。项目简报也可同时传 `task` 和 `semantic: true`。引用前，用结果中的 `scope`、`doc_id` 和 `revision` 读取原文。
+
+SQLite 超过 1,000 条目录记录时，检索直接按精确项目范围定位，再对项目内的文本排序。现有 SQLite 库可运行 `python3 src/server.py --check` 建立项目索引。WeKnora 大库带查询时会从索引补充目录上限之外的候选，再核对每条原文。`partial` 表示可用证据仅覆盖部分记录，`recall.status` 提供索引阶段的状态。
+
+WeKnora 部署配置了重排模型时，可在上述调用中加入 `"rerank":true`，让模型按任务相关性重排已核验候选。通过 `rerank.status` 核对模型是否成功。WeKnora 重排不可用时会保留基础排序。SQLite 始终使用本地词法排序，客户端工具清单只提供 SQLite 可用的参数。
+
+### 7.7 自动刷新项目简报
+
+```bash
+python3 src/server.py --env-file .env --refresh-project 蓝仓 --refresh-interval 60
+```
+
+命令启动后立即核对一次，每轮结束后等 60 秒再读。写入、更新、归档和恢复等跨客户端变更会反映在下一轮读取的简报里。简报默认保存在 `~/.config/memory-mcp/project-briefs`，也可用 `--refresh-dir` 指定目录。无变化时沿用原文件，遇到读故障时文件会显示本次的 `partial` 或 `unavailable` 状态。按 **Ctrl+C** 结束持续刷新。省略 `--refresh-interval` 可执行一次，便于交给 cron 或 systemd timer。
 
 ---
 
@@ -248,6 +295,7 @@ SQLite 把原文和操作记录保存在同一个数据库。WeKnora 需配置�
 | 诊断配置与连通性 | `make check` 或 `python3 src/server.py --check` | 校验 `.env` 必填项并实测后端（WeKnora 文档数 / SQLite 检索模式与记忆条数） |
 | 生成新 Bearer Token | `make token` 或 `python3 src/server.py --generate-token` | 生成高强度随机 `mmcp_` 令牌 |
 | 单向只读 Markdown 备份 | `make backup` 或 `python3 src/backup_to_markdown.py` | 将 WeKnora 全部记忆导出为本地 `.md` 文件（默认 `./backups`） |
+| SQLite 数据库备份 | SQLite CLI 的 `.backup` 命令 | 备份 `MEMORY_DB_PATH` 指定的数据库文件 |
 | 运行单元测试 | `make test` | 运行全部零依赖 `unittest` 套件 |
 | 查看容器日志 | `make logs` | 实时查看 Docker Compose 运行日志 |
 
@@ -255,16 +303,17 @@ SQLite 把原文和操作记录保存在同一个数据库。WeKnora 需配置�
 
 ### 更新后的连接验证
 
-1. 更新客户端实际启动的 `server.py`。本地 stdio 客户端重新连接 MCP 或启动新会话，HTTP 部署重启 OneMem 服务。
-2. 查看工具列表，应包含 `memory_review`、`memory_merge_preview`、`memory_merge_commit` 等，共 14 个工具。版本字符串和 `/health` 用于辨识服务与检查在线状态。
-3. 让客户端执行一次 `memory_review({"scope":"project-A","scan_limit":3})`。远程客户端使用已配置的 HTTPS 地址及 Bearer Token。
+1. 更新客户端实际启动的 OneMem 安装目录。扩展版的对话导入会使用同目录的 `history_import.py`。本地 stdio 客户端重新连接 MCP 或启动新会话，HTTP 部署重启 OneMem 服务。
+2. 用 `tools/list` 核对当前部署。首版试点有 16 个工具，扩展版有 21 个，并新增 `memory_graph_retrieve`、`memory_history_search`、`memory_read_history`、`memory_queue_generation` 和 `memory_generation_status`。`/health` 用于在线检查。
+3. 用一个已有项目调用 `memory_get_project_brief({"scope":"project-A"})`，检查来源与读取状态。用简报中的范围、文档 ID 和版本调用 `memory_read_active`，核对原文。远程客户端使用已配置的 HTTPS 地址及 Bearer Token。
 
 ## 9. 常见问题排查（FAQ）
 
 1. **`--check` 报错 `Missing or placeholder configuration`**
    - 仅 `weknora` 后端需要填写 `WEKNORA_BASE_URL`、`WEKNORA_API_KEY`、`WEKNORA_KB_ID`；若想零配置本地体验，请在 `.env` 中设置 `MEMORY_BACKEND=sqlite`。
+   - 若通过 Tailscale 访问 WeKnora，可把 `WEKNORA_BASE_URL` 配置为节点的 Tailscale IP 和服务端口。OneMem 直接连接这个 IP，其他地址沿用系统代理设置。
 2. **远程 HTTP 请求返回 `401 Unauthorized`**
-   - 请检查客户端请求头是否为 `Authorization: Bearer <MEMORY_MCP_TOKEN>`，且 Token 与服务端 `.env` 完全一致（无多余空格）。
+   - 请检查客户端请求头是否为 `Authorization: Bearer <令牌>`。共享安装使用 `.env` 的令牌，启用项目清单的安装使用目标项目的令牌。
 3. **自签名证书环境报 `SSL: CERTIFICATE_VERIFY_FAILED`**
    - 在 `.env` 中设置 `WEKNORA_VERIFY_SSL=false` 并重启服务。
 4. **写入时报错 `Refused: potential secret/credential detected`**

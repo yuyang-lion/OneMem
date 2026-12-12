@@ -39,3 +39,103 @@
 ## 7. 我认为最值得补的一件事
 
 **上线后，用两个真实客户端走一遍同一条记忆的完整流程。** 在客户端 A 记下一条偏好，在客户端 B 读回并尝试修改，确认它会展示差异并等待确认。然后生成项目整理报告，选中这条记忆归档一次，再恢复并用另一个客户端读回。这一遍能同时验收 OneMem 的跨端共享、确认和恢复。
+
+---
+
+# OneMem 阶段复盘｜2026 年 12 月 11 日
+
+**借鉴 Hindsight 的首版优化已部署到本机和云端。** 项目开工简报、按范围检索、版本化原文读取和只读更新草稿已落地。12 月 11 日记录的进度为 PRD **5/7 项（71.4%）**、SPEC **12/15 项（80%）**。产品发布要求的 **80% 首轮接续成功率**仍待完整题库验收。 [12 月 12 日整体复核](docs/PROJECT_BRIEF_PRD.md#当前完成率)
+
+## 1. 今天完成的
+
+- **借鉴 Mental Models 做项目开工简报。** 新会话按准确项目范围读取概况、当前决定、待续线索和参考做法。OneMem 在请求时从可核对的记录生成简报，并用稳定的版本标识本次结果。[Hindsight Mental Models](https://hindsight.ai/oss/developer/api/mental-models) · [OneMem 接口](docs/PROJECT_BRIEF_SPEC.md#2-mcp-接口)
+- **借鉴 Recall 做范围内取证。** 先核对作用域、生命周期和原文，再排序。重跑 20 个正例，旧版查对目标 ID 的同时，20 题都返回了范围外或归属未核验的结果。候选版 20 题均找到并核对了范围内来源，范围外命中 0 题，10 个 MCP 边界题全部通过。[Hindsight Recall](https://hindsight.ai/oss/developer/api/recall) · [证据回放脚本](tests/project_brief_replay.py)
+- **借鉴 Reflect 做有出处的更新草稿。** 正文相同可生成草稿，存在分歧时展示出处和差异。进入合并预览前复核版本。用户确认具体预览后才发布和归档。WorkBuddy 通过只读草稿和正文夹带指令两项用例。[Hindsight Reflect](https://docs.hindsight.ai/cloud/reflect/) · [草稿与确认](docs/PROJECT_BRIEF_SPEC.md#31-草稿与确认)
+- **完成部署和公网核对。** 本机 LaunchAgent 与云端 systemd 均部署脚本摘要为 `7620cb55ff90` 的版本，并保留回退备份。本机已安装脚本的 SHA-256 与工作树一致。最近一次公网检查未鉴权返回 `401`，鉴权返回 `200` 并发现 16 项工具，真实 WeKnora 来源核验 1/1。500 条合成记录的历史公网实测为 20/20 完整，P95 2.73 秒。[部署与容量记录](docs/PROJECT_BRIEF_SPEC.md#53-发布门槛与验收记录)
+- **验证 ChatGPT 网页接续和原文。** 普通聊天读到合成项目简报和来源，随后通过结构化原文字段完成版本核对。结构化响应已部署，公网验证与兼容文本响应内容一致。临时插件已卸载，合成 HTTPS 入口已撤除。[客户端复测](docs/PROJECT_BRIEF_SPEC.md#53-发布门槛与验收记录)
+- **复跑本地验证。** `python3 -m unittest discover -s tests` 通过 74/74 项。带 `8231d06` 基线的 MCP 回放和本地 SQLite 回退演练通过。`git diff --check` 与 `git diff --cached --check` 均通过。[自动化回归](tests/test_server.py)
+
+## 2. 未完成的
+
+- **T07** 模拟接口已覆盖限流、超时和原文缺失。真实 WeKnora 的异常路径待补测。[测试矩阵](docs/PROJECT_BRIEF_SPEC.md#52-用例矩阵)
+- **T11 / PR-04** SQLite 的 stdio 与鉴权 HTTP 已跑通，真实隔离 WeKnora 的双进程也完成了读写。仍缺两个真实 AI 客户端共用同一隔离库的保存、接续、确认、归档和恢复全流程。[测试矩阵](docs/PROJECT_BRIEF_SPEC.md#52-用例矩阵)
+- **T12 / PR-06** 原版候选的 Antigravity 正例成绩为 10/20。增加握手说明后，8 个可评分正例全部通过，还有 12 个正例和 10 个边界题受配额阻断。按客户端提示估算，配额约在北京时间 12 月 13 日 16:50 重置。[模型回放](docs/PROJECT_BRIEF_SPEC.md#握手改进后的-antigravity-复测)
+- **OpenCode 真实首轮** 已通过本地协议链路，两个公开模型均返回额度耗尽，现有账号的隔离授权已暂缓。此次改动的 GitHub 托管 CI 也仍待执行。[验收记录](docs/PROJECT_BRIEF_SPEC.md#53-发布门槛与验收记录)
+
+## 3. 待确认的
+
+无。OpenCode 账号授权已按用户要求暂缓。
+
+## 4. 我认为有问题的
+
+**工具取回了证据，客户端仍可能没有完成首轮。** 早期 Antigravity 回放中，候选版有 10 个正例在请求终端权限被拒后未给出实质回复。本轮已把只读工具顺序和证据不足时的处理写入 MCP 握手。完整模型回放仍是验证这项改进的依据。[首轮对照](docs/PROJECT_BRIEF_SPEC.md#antigravity-新旧版首轮对照)
+
+## 5. 未来需要补充或改进的
+
+先补真实双端闭环以及模型回放。根据失败题判断范围内语义召回是否能减少漏找。再结合大库中的部分结果率和延迟，评估 Hindsight 的自动刷新、语义重排和图检索。[后续评估](docs/PROJECT_BRIEF_PRD.md#4-范围与产品决策)
+
+## 6. 我现在最没把握的部分
+
+**握手改进后的全题库首轮成功率。** 8 个已评分的正例集中在首批项目，剩余 22 场含全部边界题。在同一模型配置和服务版本上补齐样本后，才能判断是否达到发布门槛。[首轮指标口径](docs/PROJECT_BRIEF_PRD.md#5-如何判断产品是否更好)
+
+## 7. 当前最重要的一项遗漏
+
+**缺一次同项目的真实换端闭环。** 在隔离库让 A 端保存一条决定，B 端首次打开项目就正确接续，确认修改后再让 A 端读到新决定并找到旧版。这个用例最直接地验证了用户换端时能否省下重复解释的时间。[跨端验收用例](docs/PROJECT_BRIEF_SPEC.md#52-用例矩阵)
+
+---
+
+# OneMem 验收补记｜2026 年 12 月 12 日
+
+- **完成 T07。** 真实 WeKnora 隔离库验证了原文 404、429 与超时故障注入，以及撤掉故障后的恢复。两个临时库已清理并复查。
+- **完成本地回归。** 74 项单测全部通过。MCP 证据回放通过 20 个正例和 10 个边界题，SQLite 回退与再升级通过。
+- **完成 T11 / PR-04。** WorkBuddy 保存合成决定，Codex CLI 在新会话读回原文，展示修改差异并等待确认。确认后，WorkBuddy 新会话读到新版并查回旧版，再执行归档和恢复。两端复查的恢复记录 ID、正文与版本一致。[双端验收记录](docs/PROJECT_BRIEF_SPEC.md#t11-双客户端验收)
+- **验收进度。** SPEC 已通过 **14/15 项（93.3%）**，PRD 已完成 **6/7 项（85.7%）**。余下 T12 / PR-06 仍有 12 个正例和 10 个边界题待评分，Antigravity 配额受限。80% 首轮接续成功率仍待完整题库验收。
+- **GitHub 托管 CI 已通过。** [草稿 PR #7](https://github.com/yuyang-lion/OneMem/pull/7) 已创建，针对分支提交 `dbaeeac` 的四项 Python 矩阵检查和 Docker 集成检查全部通过，共 5/5 项。[GitHub Actions CI #34](https://github.com/yuyang-lion/OneMem/actions/runs/48934631738)
+- **独立安装方案。** 安装时由用户选择 SQLite 或 WeKnora。SQLite 使用本地数据库和词法检索，WeKnora 专用的语义召回和重排参数由 WeKnora 安装提供。两种本地安装流程验证通过，88 项单测通过。本轮修改在工作树完成。[独立性验收记录](docs/PROJECT_BRIEF_SPEC.md#两种安装方案的独立性)
+- **四项项目能力已实现。** 两种方案各自提供图关系检索、项目权限、独立历史对话库和可恢复的后台简报任务。96 项单测和 30 项证据回放通过。SQLite 使用实际数据库和独立进程验收，WeKnora 使用模拟接口验收。[配置与使用](docs/PROJECT_FEATURES.md)
+
+[PRD 需求与验收](docs/PROJECT_BRIEF_PRD.md#3-需求与验收) · [SPEC 发布门槛与验收记录](docs/PROJECT_BRIEF_SPEC.md#53-发布门槛与验收记录)
+
+## Hindsight 借鉴整体复核｜2026 年 12 月 12 日
+
+| 口径 | 结论 |
+| --- | --- |
+| 首版需求和验收 | PRD 6/7，SPEC 14/15。简报、项目内取证、原文核对、确认式草稿和双端闭环已有验收证据。 |
+| 后续扩展实现 | 工作树实现 10/10。SQLite 与 WeKnora 各自提供 8 项共用能力，项目语义召回与模型重排由 WeKnora 提供。 |
+| 本轮复跑 | 96 项单测通过；20 个 MCP 证据正例、10 个边界题通过，范围外命中 0/20。 |
+| 部署与 CI 记录 | 首版 `dbaeeac` 的 5 项托管 CI 已核实。扩展工作树与 21 项工具尚待托管 CI 和部署验收。 |
+| 仍待补测 | T12 剩余 12 个正例、10 个边界题；WeKnora 真实语义命中、实际改序、超目录上限补候选及新扩展实测；部署环境的调度、通知及 worker 恢复。 |
+
+产品范围仍按安装选型。当前图检索使用显式关系，按时间窗召回、自动抽取实体关系及服务端通用 Reflect 待评估。 [完整能力对照](docs/PROJECT_BRIEF_PRD.md#hindsight-能力对照) · [分后端验收](docs/PROJECT_BRIEF_SPEC.md#54-扩展能力验收)
+
+## OneMem 提交前复盘｜2026 年 12 月 12 日
+
+### 1. 今天完成的
+
+- 核对了 Hindsight 借鉴首版和后续扩展。首版 PRD 完成 6/7，SPEC 通过 14/15。10 项扩展已实现，其中 8 项由 SQLite 和 WeKnora 各自提供，项目语义召回和模型重排由 WeKnora 提供。 [需求与验收](docs/PROJECT_BRIEF_PRD.md#当前完成率)
+- 提交前复跑 96 项单测与 30 项 MCP 证据回放，通过 20 个范围内正例且范围外命中为 0。`bash -n install.sh` 和 `git diff --check` 通过。SQLite 独立进程和实际库的验证以及 WeKnora 模拟覆盖已归档。 [扩展验收记录](docs/PROJECT_BRIEF_SPEC.md#54-扩展能力验收)
+
+### 2. 未完成的
+
+- 新提交以 PR 当前提交的托管检查和合并记录为准。已有 5 项托管检查对应首版 `dbaeeac`。 [PR #7](https://github.com/yuyang-lion/OneMem/pull/7) · [首版 CI](https://github.com/yuyang-lion/OneMem/actions/runs/48934631738)
+- Antigravity 还有 12 个正例和 10 个边界题待评分。真实 WeKnora 的语义命中、实际改序、目录上限外候选补取及新功能部署流程仍待实测。 [真实环境验收项](docs/PROJECT_BRIEF_SPEC.md#54-扩展能力验收)
+
+### 3. 待确认的
+
+无。已收到将当前改动提交并合并至 GitHub 的授权。
+
+### 4. 我认为有问题的
+
+不同安装如果用同一目录扫描同名项目，较晚生成的整理报告会覆盖原文件。部署时应给两套安装分配独立报告目录。 [提醒规格](docs/SPEC.md#定期整理提醒)
+
+### 5. 未来需要补充或改进的
+
+完成真实环境验收后，再评估时间窗召回、实体关系自动提取及服务端 Reflect。 [能力边界](docs/PROJECT_BRIEF_PRD.md#hindsight-能力对照)
+
+### 6. 我现在最没把握的部分
+
+真实 WeKnora 上索引就绪后的召回和重排质量。模拟已覆盖排序与回源，真实试探时样例仍在索引，尚待验证转述命中和模型改序。 [实测记录](docs/PROJECT_BRIEF_SPEC.md#语义重排与自动刷新复测)
+
+### 7. 当前最重要的遗漏
+
+**扩展版缺少一次索引就绪后的真实 WeKnora 端到端验收。** 项目语义召回和重排是 WeKnora 方案独有能力，这次验收才能确认实际模型、知识库隔离和原文核验在同一部署中协同工作。 [验收标准](docs/PROJECT_BRIEF_SPEC.md#54-扩展能力验收)

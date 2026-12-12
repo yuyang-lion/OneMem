@@ -7,7 +7,7 @@ LABEL org.opencontainers.image.title="personal-memory-mcp" \
 RUN addgroup --system app && adduser --system --ingroup app app
 
 WORKDIR /app
-COPY src/server.py src/backup_to_markdown.py /app/
+COPY src/server.py src/backup_to_markdown.py src/history_import.py /app/
 
 RUN mkdir -p /app/data && chown -R app:app /app
 USER app
@@ -15,6 +15,7 @@ USER app
 ENV MEMORY_MCP_HOST=0.0.0.0 \
     MEMORY_MCP_PORT=3789 \
     MEMORY_ARCHIVE_STATE_PATH=/app/data/archive-operations.db \
+    MEMORY_JOB_DIR=/app/data/generation-jobs \
     WEKNORA_VERIFY_SSL=true \
     PYTHONUNBUFFERED=1
 

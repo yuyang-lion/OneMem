@@ -56,7 +56,7 @@
 ## 核心特性
 
 - **单一真相源（SSOT）**：单一存储后端同时承担持久化与检索——**WeKnora**（Vector + BM25 混合语义检索，进阶）或本地 **SQLite**（FTS5 关键词 / 中文子串检索，零部署），彻底消除多端同步漂移。
-- **双存储后端（`MEMORY_BACKEND`）**：`sqlite`（零部署）/ `weknora`（缺省，既有部署零改动）；两个后端均提供 16 个 MCP 工具，支持项目整理、确认式合并、批量归档和恢复。
+- **双存储后端（`MEMORY_BACKEND`）**：`sqlite`（零部署）/ `weknora`（缺省，既有部署零改动）；两个后端均提供 21 个 MCP 工具，支持项目整理、确认式合并、批量归档和恢复。
 - **归档后再合并**。确认后先保存原文并验证新记录，再移出旧记录。新记录仍在索引中时，可以重试同一个预览。
 - **5 层结构化记忆模型**：自动规范化前缀（`[L0-Profile]` / `[L1-Pref]` / `[L2-ADR]` / `[L3-Project]` / `[L4-SOP]`），单知识库清晰分层。
 - **写前安全门控**。内置敏感凭据扫描、按类型和范围查重，以及支持超过 1000 条记忆的动态分页。
@@ -108,7 +108,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/yuyang-lion/OneMem/main/inst
 3. 校验后端（WeKnora 连通性 / SQLite 可用性）与 `/health` 探活；
 4. 输出可直接复制粘贴的多端 MCP 客户端配置。
 
-> 也支持非交互指定：`./install.sh --backend sqlite --mode local`、`./install.sh --backend weknora --mode docker --caddy`、`./install.sh --mode systemd`。
+也可以用 `--backend sqlite` 或 `--backend weknora` 直接指定方案。SQLite 只写入本地数据库配置，提供本地词法检索。WeKnora 使用自己的知识库，可按需启用语义召回和模型重排。用户选择的方案与保留的 `.env` 冲突时，安装脚本会停止。切换方案需要重新配置，已有记忆不会自动迁移。
 
 ### 方式 2：Docker Compose 一键启动（云主机 7×24）
 
@@ -199,6 +199,11 @@ personal-memory-mcp --check
 | `memory_archive_commit` | 确认同一预览，逐条归档并报告结果 |
 | `memory_archive_list` | 列出历史版本，传入 `archive_id` 可读取原始 Markdown |
 | `memory_restore` | 恢复历史版本。若存在当前版本，确认后传入 `current_doc_id` 替换，并归档当前版本 |
+| `memory_graph_retrieve` | 沿记忆中的显式关系查找同项目的关联原文 |
+| `memory_history_search`、`memory_read_history` | 检索和分页读取独立历史库中的对话 |
+| `memory_queue_generation`、`memory_generation_status` | 提交后台项目简报并查询结果 |
+
+需要项目专属令牌、导入历史对话或运行常驻 worker 时，请按所选后端完成配置。 [项目功能配置](./docs/PROJECT_FEATURES.md)
 
 新会话调用 `memory_get_core_profile({})`。若 `profile_has_more` 为真，用 `core_profile_doc_id`、`profile_next_offset` 和 `profile_revision` 调用 `memory_read_core_profile`。继续读取期间若原文已变更，从启动调用重新开始。SQLite 和 OneMem 创建的 WeKnora Markdown 记忆均可分段读回原文。WeKnora 导入文档若只提供索引分块，`profile_source` 标为 `indexed_chunks`。
 
@@ -209,6 +214,10 @@ SQLite 自动保存被替换的历史版本。WeKnora 使用独立知识库，�
 ### 换一个客户端继续项目
 
 在连接同一部署的另一个客户端中说「读取 OneMem 的项目开工简报，继续部署验收」。客户端可调用 `memory_get_project_brief({"scope":"OneMem","task":"继续部署验收"})`，用简报中的当前决定和待续线索给出下一步。需要原文时，用该条的 `scope`、`doc_id` 和 `revision` 调用 `memory_read_active`。按任务补查时，为 `memory_search` 传入同一 `scope`。
+
+使用 WeKnora 时，可以给 `memory_search` 或带任务的 `memory_get_project_brief` 传 `"semantic":true`，找回表达不同但含义相近的项目证据。大库的范围查询会使用后端的定向检索，SQLite 按项目范围定位，WeKnora 用索引补充目录上限外的候选。所有结果仍可按版本读取可信原文。
+
+配置 WeKnora 重排模型后，用 `"rerank":true` 对项目候选重排。需要在后台维护简报快照时，运行 `python3 src/server.py --refresh-project OneMem --refresh-interval 60`。 [自动刷新用法](./docs/USER_MANUAL.md#77-自动刷新项目简报)
 
 简报为只读操作。若返回 `partial`，说明只核对了部分材料；`empty` 表示读取完成但没有可用材料；`unavailable` 表示本次无法建立可用的目录视图。详见 [项目开工简报 SPEC](docs/PROJECT_BRIEF_SPEC.md)。
 
@@ -235,9 +244,11 @@ SQLite 把主动归档和恢复的操作记录保存在记忆数据库内。WeKn
 
 ### 在 AI 对话里整理项目记忆
 
-对 AI 说「帮我整理项目 `project-A` 的记忆，先给我报告」。报告列出有明确结项、废弃或替换证据的归档候选，以及同一页内有共同主题或内容的合并候选。90 天及以上未更新的条目会单独列为待核对，并显示最后更新时间。更新时间只用于提醒。
+对 AI 说「帮我整理项目 `project-A` 的记忆，先给我报告」。报告列出有明确结项、废弃或替换证据的归档候选，并比较同一项目、同一类型的相同正文、共同标签或标题词组。续读时也会查找跨页合并候选，每次最多回读本页之前最近的 1,000 条目录记录。90 天及以上未更新的条目会单独列为待核对，并显示最后更新时间。更新时间只用于提醒。
 
-客户端调用 `memory_review({"scope":"project-A"})`，每页默认扫描 30 条活跃记录，最多 50 条。续读时保留同一个 `scope` 和页大小，并把响应的 `next_cursor` 传入请求的 `cursor`，直到 `complete` 为真。报告显示扫描进度、跳过原因和证据。目录或原文临时读失败时，可用返回的游标继续。目录位置变动时，从第一页重新生成报告。
+客户端调用 `memory_review({"scope":"project-A"})`，每页默认扫描 30 条活跃记录，最多 50 条。续读时保留同一个 `scope` 和页大小，并把响应的 `next_cursor` 传入请求的 `cursor`，直到 `complete` 为真。`comparison_records` 提供候选引用的前页来源，`comparison` 报告跨页比较覆盖情况。目录或原文临时读失败时，可用返回的游标继续。目录位置变动时，从第一页重新生成报告。
+
+用 `python3 src/server.py --review-reminder project-A` 生成该项目的最新整理报告。有候选、待核对项或扫描不完整时，命令会输出提醒。可用 cron 等调度器定期执行，共享安装也可配置 HTTPS webhook 接收摘要。 [定期整理提醒](./docs/USER_MANUAL.md#75-启用定期整理提醒)
 
 报告仅供查看。用户从报告中选出记录后，AI 再通过已有的归档或合并预览核对当前原文，并由用户确认操作。生成报告与翻页都可以在 SQLite 和 WeKnora 上使用。
 
@@ -245,7 +256,7 @@ SQLite 把主动归档和恢复的操作记录保存在记忆数据库内。WeKn
 
 ## 升级与检查
 
-部署新版后，刷新客户端 MCP 连接。用 `tools/list` 确认 16 个工具，再调用 `memory_review({"scope":"project-A","scan_limit":3})` 验证只读报告。使用 WeKnora 归档时，请配置独立的归档知识库，并持久化操作记录。有界读取、完整使用步骤和接口约定见 [产品使用手册](./docs/USER_MANUAL.md)、[技术规格](./docs/SPEC.md)。
+用 `tools/list` 核对部署版本。首版试点有 16 个工具，扩展工作树有 21 个。可调用 `memory_review({"scope":"project-A","scan_limit":3})` 验证只读报告。WeKnora 归档使用独立归档知识库和持久化操作记录。 [使用手册](./docs/USER_MANUAL.md) · [技术规格](./docs/SPEC.md) · [Hindsight 能力与验收进度](./docs/PROJECT_BRIEF_PRD.md#当前完成率)
 
 ## 常用运维命令（Makefile）
 

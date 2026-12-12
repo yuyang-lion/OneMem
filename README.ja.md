@@ -130,7 +130,7 @@ python3 src/server.py
 
 ---
 
-## 16 個の MCP ツール
+## 21 個の MCP ツール
 
 | ツール | 用途 |
 | :--- | :--- |
@@ -140,10 +140,13 @@ python3 src/server.py
 | `memory_get_project_brief`, `memory_read_active` | プロジェクトの要約と根拠となる原文を読む |
 | `memory_review` | 読み取り専用のプロジェクトレポート |
 | `memory_archive_preview`, `memory_archive_commit`, `memory_archive_list`, `memory_restore` | アーカイブのプレビュー・確定・閲覧・復元 |
+| `memory_graph_retrieve` | 関係リンクをたどって同じプロジェクトの記憶を取得 |
+| `memory_history_search`, `memory_read_history` | インポートした会話を検索・閲覧 |
+| `memory_queue_generation`, `memory_generation_status` | バックグラウンドで要約を作成し結果を取得 |
 
-`memory_review({"scope":"project-A"})` でレポートを生成します。90 日以上未更新の記憶は確認候補となり、統合候補はページ内で比較します。記憶を選び、プレビューを確認してからアーカイブや統合を確定します。
+`memory_review({"scope":"project-A"})` でレポートを生成します。90 日以上未更新の記憶は確認候補になります。`next_cursor` でページを進めると、同じプロジェクトと種類の記憶を前のページも含めて比較します。各比較でさかのぼるのは最大 1,000 件です。記憶を選び、プレビューを確認してからアーカイブや統合を確定します。
 
-更新後に MCP を再接続し、`tools/list` に16個のツールが表示されることを確認してください。WeKnora の統合確定、アーカイブ、復元には専用のアーカイブ知識ベースが必要です。
+更新後に MCP を再接続し、`tools/list` に 21 個のツールが表示されることを確認してください。WeKnora の統合確定、アーカイブ、復元には専用のアーカイブ知識ベースが必要です。
 
 ---
 

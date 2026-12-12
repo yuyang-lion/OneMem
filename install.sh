@@ -55,7 +55,7 @@ Options:
   --mode <docker|systemd|local>   Deployment mode (interactive prompt if omitted)
   --dir <path>                    Target directory when run via curl | bash
   --caddy                         Enable Caddy automatic HTTPS profile (docker mode)
-  --skip-check                    Skip live WeKnora connectivity test
+  --skip-check                    Skip the backend check during setup
   -h, --help                      Show this help message
 EOF
 }
@@ -161,34 +161,32 @@ else
 fi
 
 if [[ "${overwrite:-n}" =~ ^[Yy]$ ]]; then
-  WEKNORA_BASE_URL="" WEKNORA_API_KEY="" WEKNORA_KB_ID="" WEKNORA_VERIFY_SSL="true" MEMORY_DB_PATH=""
   if [[ "$BACKEND" == "weknora" ]]; then
-  printf "\n${C_BOLD}Configure WeKnora Connection:${C_RESET}\n"
-  default_url="https://your-weknora-host"
-  if [[ "$MODE" == "docker" ]]; then
-    default_url="http://host.docker.internal:8080"
-  elif [[ "$MODE" == "systemd" ]]; then
-    default_url="http://127.0.0.1:8080"
-  fi
+    printf "\n${C_BOLD}Configure WeKnora Connection:${C_RESET}\n"
+    default_url="https://your-weknora-host"
+    if [[ "$MODE" == "docker" ]]; then
+      default_url="http://host.docker.internal:8080"
+    elif [[ "$MODE" == "systemd" ]]; then
+      default_url="http://127.0.0.1:8080"
+    fi
 
-  printf "WEKNORA_BASE_URL [%s]: " "$default_url"
-  read -r input_url || input_url=""
-  WEKNORA_BASE_URL="${input_url:-$default_url}"
+    printf "WEKNORA_BASE_URL [%s]: " "$default_url"
+    read -r input_url || input_url=""
+    WEKNORA_BASE_URL="${input_url:-$default_url}"
 
-  printf "WEKNORA_API_KEY: "
-  read -rs WEKNORA_API_KEY || WEKNORA_API_KEY=""
-  printf "\n"
+    printf "WEKNORA_API_KEY: "
+    read -rs WEKNORA_API_KEY || WEKNORA_API_KEY=""
+    printf "\n"
 
-  printf "WEKNORA_KB_ID (Knowledge Base UUID): "
-  read -r WEKNORA_KB_ID || WEKNORA_KB_ID=""
+    printf "WEKNORA_KB_ID (Knowledge Base UUID): "
+    read -r WEKNORA_KB_ID || WEKNORA_KB_ID=""
 
-  printf "Verify TLS certificate for WeKnora? [Y/n]: "
-  read -r verify_in || verify_in="y"
-  if [[ "${verify_in:-y}" =~ ^[Nn]$ ]]; then
-    WEKNORA_VERIFY_SSL="false"
-  else
     WEKNORA_VERIFY_SSL="true"
-  fi
+    printf "Verify TLS certificate for WeKnora? [Y/n]: "
+    read -r verify_in || verify_in="y"
+    if [[ "${verify_in:-y}" =~ ^[Nn]$ ]]; then
+      WEKNORA_VERIFY_SSL="false"
+    fi
   else
     if [[ "$MODE" == "docker" ]]; then
       MEMORY_DB_PATH="/app/data/memory.db"
@@ -219,30 +217,49 @@ if [[ "${overwrite:-n}" =~ ^[Yy]$ ]]; then
     MCP_DOMAIN="${domain_in:-memory.example.com}"
   fi
 
-  cat > "$ENV_FILE" <<EOF
+  ENV_TEMP="$(mktemp "$WORK_DIR/.env.XXXXXX")"
+  trap 'rm -f "$ENV_TEMP"' EXIT
+  {
+    cat <<EOF
 MEMORY_BACKEND=${BACKEND}
-MEMORY_DB_PATH=${MEMORY_DB_PATH}
-WEKNORA_BASE_URL=${WEKNORA_BASE_URL}
-WEKNORA_API_KEY=${WEKNORA_API_KEY}
-WEKNORA_KB_ID=${WEKNORA_KB_ID}
-WEKNORA_VERIFY_SSL=${WEKNORA_VERIFY_SSL}
 MEMORY_MCP_HOST=127.0.0.1
 MEMORY_MCP_PORT=${MEMORY_MCP_PORT}
 MEMORY_MCP_BIND_ADDR=127.0.0.1
 MEMORY_MCP_TOKEN=${MEMORY_MCP_TOKEN}
 MCP_DOMAIN=${MCP_DOMAIN}
+EOF
+    if [[ "$BACKEND" == "sqlite" ]]; then
+      printf 'MEMORY_DB_PATH="%s"\n' "$MEMORY_DB_PATH"
+    else
+      cat <<EOF
+WEKNORA_BASE_URL=${WEKNORA_BASE_URL}
+WEKNORA_API_KEY=${WEKNORA_API_KEY}
+WEKNORA_KB_ID=${WEKNORA_KB_ID}
+WEKNORA_VERIFY_SSL=${WEKNORA_VERIFY_SSL}
 BACKUP_DIR=./backups
 EOF
-  chmod 600 "$ENV_FILE"
+    fi
+  } > "$ENV_TEMP"
+  mv -f "$ENV_TEMP" "$ENV_FILE"
+  trap - EXIT
   ok "Saved configuration to $ENV_FILE (chmod 600)."
+else
+  # A missing backend entry in a legacy .env selects WeKnora.
+  unset MEMORY_BACKEND
+  set -a
+  # shellcheck disable=SC1090
+  source "$ENV_FILE"
+  set +a
+  configured_backend="$("$PYTHON_BIN" -c 'import sys; print(sys.argv[1].strip().lower())' "${MEMORY_BACKEND:-weknora}")"
+  if [[ "$configured_backend" != "$BACKEND" ]]; then
+    err "Selected $BACKEND, but the retained .env selects $configured_backend."
+    err "Choose the configured backend or rerun and approve rewriting .env. No deployment was started."
+    exit 1
+  fi
 fi
 
-# Load port & token for summary output
-# shellcheck disable=SC1090
-set -a; source "$ENV_FILE"; set +a
 MEMORY_MCP_PORT="${MEMORY_MCP_PORT:-3789}"
-# Honour backend recorded in an existing .env (kept when not overwritten)
-BACKEND="${MEMORY_BACKEND:-weknora}"
+export MEMORY_BACKEND="$BACKEND"
 
 # 5. Connectivity check (unless skipped)
 if [[ "$SKIP_CHECK" != "true" && ( "$MODE" != "docker" ) ]]; then
@@ -291,7 +308,8 @@ case "$MODE" in
     info "Installing systemd unit (requires sudo)..."
     sudo mv "$SERVICE_TMP" /etc/systemd/system/personal-memory-mcp.service
     sudo systemctl daemon-reload
-    sudo systemctl enable --now personal-memory-mcp.service
+    sudo systemctl enable personal-memory-mcp.service
+    sudo systemctl restart personal-memory-mcp.service
     sleep 2
     if "$PYTHON_BIN" -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:${MEMORY_MCP_PORT}/health', timeout=5)" 2>/dev/null; then
       ok "systemd service is active and healthy at http://127.0.0.1:${MEMORY_MCP_PORT}/health"
@@ -316,16 +334,14 @@ printf "${C_BOLD}===============================================================
 
 if [[ "$MODE" == "local" ]]; then
   printf "${C_BOLD}Paste into your local MCP client (Antigravity / Claude Desktop / Cursor / Gemini):${C_RESET}\n"
-  cat <<EOF
-{
-  "mcpServers": {
-    "personal-memory": {
-      "command": "${PYTHON_BIN}",
-      "args": ["${WORK_DIR}/src/server.py"]
-    }
-  }
-}
-EOF
+  "$PYTHON_BIN" - "$PYTHON_BIN" "$WORK_DIR/src/server.py" "$ENV_FILE" <<'PY'
+import json
+import sys
+
+_, command, server, env_file = sys.argv
+client = {"command": command, "args": [server, "--env-file", env_file]}
+print(json.dumps({"mcpServers": {"personal-memory": client}}, indent=2))
+PY
 else
   ENDPOINT="http://127.0.0.1:${MEMORY_MCP_PORT}/mcp"
   if [[ "$ENABLE_CADDY" == "true" ]]; then

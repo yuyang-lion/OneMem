@@ -81,9 +81,9 @@
   const I18N = {
     zh: {
       title: "安装向导 — OneMem (Cross-Client AI Long-Term Memory MCP)",
-      s1: "选择存储后端", s2: "选择部署方式", s3: "复制安装命令", s4: ".env 预览(安装脚本会自动生成)", s5: "MCP 客户端配置",
-      sqlite: ["SQLite(本地文件)", "零部署,回车即用,1 分钟上手。关键词/中文子串搜索。无需 WeKnora。", "推荐新用户"],
-      weknora: ["WeKnora(知识库)", "语义混合检索,适合已有或愿意部署 WeKnora 的进阶用户。需要 BASE_URL / API_KEY / KB_ID。", ""],
+      s1: "选择一套记忆存储方案", s2: "选择部署方式", s3: "复制安装命令", s4: ".env 预览(安装脚本会自动生成)", s5: "MCP 客户端配置",
+      sqlite: ["SQLite（独立数据库文件）", "用 SQLite 保存和查询记忆，支持关键词与中文子串检索。", "推荐新用户"],
+      weknora: ["WeKnora（独立知识库）", "连接已有的 WeKnora，支持语义召回与可选的模型重排。填写 BASE_URL、API_KEY 和 KB_ID。", ""],
       local: ["本机 stdio", "macOS / Linux 的 IDE 与 CLI 客户端直接调用,无需常驻服务。", ""],
       docker: ["Docker Compose", "7×24 HTTP MCP,可选 Caddy 自动 HTTPS,适合 VPS。", ""],
       systemd: ["systemd", "Linux 裸机 7×24 HTTP MCP,不需要 Docker。", ""],
@@ -194,7 +194,9 @@
     $("env").textContent = lines.join("\n");
 
     if (state.mode === "local") {
-      $("client").textContent = JSON.stringify({ mcpServers: { "personal-memory": { command: "python3", args: ["<install-dir>/src/server.py"] } } }, null, 2);
+      $("client").textContent = JSON.stringify({ mcpServers: { "personal-memory": {
+        command: "python3", args: ["<install-dir>/src/server.py", "--env-file", "<install-dir>/.env"]
+      } } }, null, 2);
     } else {
       const endpoint = state.mode === "docker" && state.caddy ? "https://<your-domain>/memory-mcp" : "http://127.0.0.1:3789/mcp";
       $("client").textContent = "Endpoint: " + endpoint + "\nAuthorization: Bearer <MEMORY_MCP_TOKEN from .env>";

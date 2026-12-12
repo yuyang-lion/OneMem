@@ -53,7 +53,7 @@ A **zero-dependency** (pure Python 3.9+ standard library) cross-client AI long-t
 ## Key Features
 
 - **Single Source of Truth (SSOT)**: one storage backend handles both persistence and retrieval — **WeKnora** (Vector + BM25 hybrid semantic search, advanced) or local **SQLite** (FTS5 keyword / CJK substring search, zero setup) — zero sync drift.
-- **Two storage backends (`MEMORY_BACKEND`)**: `sqlite` (zero setup) / `weknora` (default when unset, so existing deployments are unchanged). Both backends expose 16 MCP tools.
+- **Two storage backends (`MEMORY_BACKEND`)**: `sqlite` (zero setup) / `weknora` (default when unset, so existing deployments are unchanged). Both backends expose 21 MCP tools.
 - Review changes and similar records in the same type and scope before merging.
 - **5-Tier Memory Taxonomy**: Automatic prefixes (`[L0-Profile]`, `[L1-Pref]`, `[L2-ADR]`, `[L3-Project]`, `[L4-SOP]`) inside a single KB.
 - **Pre-write secret scanning** detects common API keys, tokens, private keys and passwords before saving.
@@ -155,7 +155,7 @@ See [client-configs/mcp-snippets.json](./client-configs/mcp-snippets.json).
 
 ---
 
-## 16 MCP tools
+## 21 MCP tools
 
 | Tools | Purpose |
 | :--- | :--- |
@@ -165,12 +165,17 @@ See [client-configs/mcp-snippets.json](./client-configs/mcp-snippets.json).
 | `memory_get_project_brief`, `memory_read_active` | Resume work with cited project evidence and inspect the original Markdown |
 | `memory_review` | Generate a read-only project report |
 | `memory_archive_preview`, `memory_archive_commit`, `memory_archive_list`, `memory_restore` | Preview, confirm, inspect and restore archived versions |
+| `memory_graph_retrieve` | Traverse explicit links between active memories in a project |
+| `memory_history_search`, `memory_read_history` | Search and read imported conversations |
+| `memory_queue_generation`, `memory_generation_status` | Queue a background project brief and read its result |
+
+See the [project features guide](./docs/PROJECT_FEATURES.md) to configure project credentials, import conversation history, and run the background worker on either backend.
 
 To resume work, call `memory_get_project_brief({"scope":"project-A","task":"verify the deployment"})`. Use the same scope in `memory_search` when looking for additional evidence. Treat partial results as incomplete.
 
-Generate a report with `memory_review({"scope":"project-A"})`. Items unchanged for 90 days or more are flagged for review. Merge candidates are compared within a page. Select records and review the preview before confirming an archive or merge.
+Generate a report with `memory_review({"scope":"project-A"})`. Items unchanged for 90 days or more are flagged for review. Follow `next_cursor` to find merge candidates across pages within the same project and memory type. Each comparison looks back up to 1,000 catalog entries. Select records and review the preview before confirming an archive or merge.
 
-Refresh the MCP connection after upgrading and check that `tools/list` returns 16 tools. WeKnora uses a separate archive knowledge base for confirmed merges, archiving and restoration.
+Refresh the MCP connection after upgrading and check that `tools/list` returns 21 tools. WeKnora uses a separate archive knowledge base for confirmed merges, archiving and restoration.
 
 ---
 

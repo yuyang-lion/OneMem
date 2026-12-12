@@ -13,6 +13,8 @@ import server  # noqa: E402
 
 def main():
     cfg = server.load_config()
+    if server.uses_sqlite(cfg):
+        raise SystemExit("Markdown export requires WeKnora. Use SQLite's .backup command to back up your database.")
     out_dir = Path(cfg.get("BACKUP_DIR", Path.cwd() / "backups"))
     out_dir.mkdir(parents=True, exist_ok=True)
     docs = server.list_all_docs(cfg)

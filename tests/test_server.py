@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import datetime
+import io
 import json
 import os
 import sys
@@ -14,7 +15,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, redirect_stderr, redirect_stdout
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
@@ -23,6 +24,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
 import server  # noqa: E402
+import backup_to_markdown  # noqa: E402
 
 
 def manual_response(doc_id, title, kb="kb-1", *, kind="preference", scope="global", content="Old body."):
@@ -163,6 +165,11 @@ class TestRPCAndTools(unittest.TestCase):
                 "memory_archive_commit",
                 "memory_archive_list",
                 "memory_restore",
+                "memory_graph_retrieve",
+                "memory_history_search",
+                "memory_read_history",
+                "memory_queue_generation",
+                "memory_generation_status",
             ],
         )
 
@@ -648,6 +655,95 @@ class TestMemoryReview(unittest.TestCase):
         self.assertFalse(changed["complete"])
         self.assertIsNone(changed["next_cursor"])
 
+    def test_sqlite_review_finds_cross_page_matches_and_excludes_replaced_sources(self):
+        db = server.SQLiteBackend(self.cfg)
+        self.add_record(db, "a", "Original duplicate", body="  Check  the evidence. ")
+        self.add_record(db, "b", "Retired duplicate", body="Check the evidence.")
+        self.add_record(db, "c", "Different project", scope="beta", body="Check the evidence.")
+        self.add_record(db, "d", "Current plan", predecessor="b", body="New content.")
+        self.add_record(db, "e", "New duplicate", body="CHECK the evidence.")
+        self.add_record(db, "f", "Different type", kind="decision", body="Check the evidence.")
+        before = self.path.read_bytes()
+        with mock.patch("server.load_config", return_value=self.cfg), mock.patch(
+            "server.archive_log", side_effect=AssertionError("Report must not open the operation log."),
+        ):
+            first = server.tool_review({"scope": "alpha", "scan_limit": 2})
+            middle = server.tool_review({"scope": "alpha", "cursor": first["next_cursor"]})
+            last = server.tool_review({"scope": "alpha", "cursor": middle["next_cursor"]})
+            self.assertEqual(last, server.tool_review({"scope": "alpha", "cursor": middle["next_cursor"]}))
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(last["comparison"], {"examined_prior": 4, "complete": True, "issue": None})
+        self.assertEqual([row["doc_id"] for row in last["records"]], ["e", "f"])
+        self.assertEqual([row["doc_id"] for row in last["comparison_records"]], ["a"])
+        self.assertEqual([set(group["doc_ids"]) for group in last["merge_candidates"]], [{"a", "e"}])
+        self.assertEqual(last["merge_candidates"][0]["reason"], "same_text")
+        self.assertNotIn("Check the evidence.", json.dumps(last))
+        with mock.patch("server.load_config", return_value=self.cfg):
+            preview = server.tool_merge_preview({"doc_ids": last["merge_candidates"][0]["doc_ids"]})
+        self.assertNotIn("error", preview)
+
+    def test_review_discloses_limited_lookback_without_changing_record_pagination(self):
+        db = server.SQLiteBackend(self.cfg)
+        for doc_id in ("a", "b", "c"):
+            self.add_record(db, doc_id, "Fixture " + doc_id)
+        with mock.patch("server.load_config", return_value=self.cfg), mock.patch("server.REVIEW_LOOKBACK_LIMIT", 1):
+            first = server.tool_review({"scope": "alpha", "scan_limit": 1})
+            middle = server.tool_review({"scope": "alpha", "cursor": first["next_cursor"]})
+            last = server.tool_review({"scope": "alpha", "cursor": middle["next_cursor"]})
+        self.assertTrue(last["complete"])
+        self.assertEqual(last["comparison"], {"examined_prior": 1, "complete": False, "issue": "lookback_limit"})
+        self.assertEqual([row["doc_id"] for row in last["comparison_records"]], ["b"])
+        self.assertEqual([set(group["doc_ids"]) for group in last["merge_candidates"]], [{"b", "c"}])
+
+    def test_weknora_review_reads_earlier_originals_and_handles_comparison_failure(self):
+        cfg = {"WEKNORA_BASE_URL": "https://fixture", "WEKNORA_KB_ID": "active"}
+        rows = []
+        for doc_id, body in (("a", "Recovery checklist."), ("b", "Unrelated"), ("c", "Recovery checklist.")):
+            draft = server._draft({"title": doc_id, "scope": "alpha", "type": "project", "content": body}, "en")
+            rows.append({"id": doc_id, "title": draft["title"], "knowledge_base_id": "active",
+                         "metadata": {"content": server._draft_body(draft, self.today.isoformat())}})
+        comparison_failure = None
+        detail_calls = []
+
+        def request(_cfg, method, path, **kwargs):
+            self.assertEqual(method, "GET")
+            url = urllib.parse.urlsplit(path)
+            if not url.query:
+                detail_calls.append(url.path.rsplit("/", 1)[-1])
+                return 200, {"data": rows[0]}
+            args = urllib.parse.parse_qs(url.query)
+            size = int(args["page_size"][0])
+            start = (int(args["page"][0]) - 1) * size
+            catalog = rows
+            if size == server.REVIEW_MAX_SCAN:
+                self.assertFalse(kwargs["retry"])
+                self.assertLessEqual(kwargs["timeout"], server.REVIEW_LOOKBACK_SECONDS)
+                if comparison_failure == "catalog_read_failed":
+                    return 503, {}
+                if comparison_failure == "catalog_changed":
+                    catalog = [rows[0], rows[2], rows[1]]
+                else:
+                    catalog = [{**rows[0], "metadata": {}}, *rows[1:]]
+            return 200, {"total": len(catalog), "data": catalog[start:start + size]}
+
+        with mock.patch("server.load_config", return_value=cfg), mock.patch("server.api_request", side_effect=request):
+            first = server.tool_review({"scope": "alpha", "scan_limit": 2})
+            args = {"scope": "alpha", "cursor": first["next_cursor"]}
+            last = server.tool_review(args)
+            self.assertEqual(last["comparison"], {"examined_prior": 2, "complete": True, "issue": None})
+            self.assertEqual([set(group["doc_ids"]) for group in last["merge_candidates"]], [{"c", "a"}])
+            comparison_failure = "catalog_read_failed"
+            unavailable = server.tool_review(args)
+            comparison_failure = "catalog_changed"
+            changed = server.tool_review(args)
+        self.assertEqual(detail_calls, ["a"])
+        for result, reason in ((unavailable, "prior_catalog_read_failed"), (changed, "catalog_changed")):
+            self.assertEqual(result["comparison"]["issue"], reason)
+            self.assertFalse(result["comparison"]["complete"])
+            self.assertTrue(result["complete"])
+            self.assertEqual([row["doc_id"] for row in result["records"]], ["c"])
+            self.assertEqual(result["merge_candidates"], [])
+
     def test_weknora_retains_findings_on_failed_detail_then_resumes(self):
         cfg = {"WEKNORA_BASE_URL": "https://fixture", "WEKNORA_KB_ID": "active"}
         rows = []
@@ -695,6 +791,77 @@ class TestMemoryReview(unittest.TestCase):
         self.assertEqual(failed["scan"]["examined"], 0)
         self.assertFalse(failed["complete"])
         self.assertEqual([call.args[1] for call in api.call_args_list], ["GET", "GET"])
+
+    def test_review_reminder_cli_collects_cross_page_candidates_without_writing_memories(self):
+        db = server.SQLiteBackend(self.cfg)
+        old_date = (self.today - datetime.timedelta(days=90)).isoformat()
+        self.add_record(db, "a", "First copy", body="Private source wording.", updated=old_date)
+        self.add_record(db, "b", "Finished task", tags=["completed"])
+        self.add_record(db, "c", "Second copy", body="Private source wording.")
+        self.add_record(db, "d", "Another project", scope="beta", body="Private source wording.")
+        before = self.path.read_bytes()
+        output = Path(self.temp.name) / "reports"
+        with mock.patch("server.load_config", return_value=self.cfg), mock.patch(
+            "server.REVIEW_MAX_SCAN", 2,
+        ), mock.patch("server.archive_log", side_effect=AssertionError("Reminder must not open the operation log.")):
+            message = io.StringIO()
+            with redirect_stdout(message):
+                status = server.main(["--review-reminder", "alpha", "--reminder-dir", str(output)])
+            report_path, = output.glob("*.json")
+            report = json.loads(report_path.read_text())
+        self.assertEqual(status, 0)
+        self.assertTrue(report["complete"])
+        self.assertEqual(report["examined"], 4)
+        self.assertEqual(report["skipped"]["other_scope"], 1)
+        self.assertEqual([row["doc_id"] for row in report["archive_candidates"]], ["b"])
+        self.assertEqual([row["doc_id"] for row in report["stale_for_review"]], ["a"])
+        self.assertEqual([set(row["doc_ids"]) for row in report["merge_candidates"]], [{"a", "c"}])
+        self.assertEqual(report_path.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn("Private source wording.", report_path.read_text())
+        self.assertIn("Archive candidates 1, merge groups 1, stale records 1", message.getvalue())
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_review_reminder_marks_page_limit_and_replaces_snapshot_when_complete(self):
+        db = server.SQLiteBackend(self.cfg)
+        self.add_record(db, "a", "Check build", body="Build steps.")
+        self.add_record(db, "b", "Backup", body="Restore steps.")
+        output = Path(self.temp.name) / "reports"
+        with mock.patch("server.load_config", return_value=self.cfg), mock.patch("server.REVIEW_MAX_SCAN", 1):
+            message = io.StringIO()
+            with redirect_stdout(message):
+                status = server.run_review_reminder("alpha", output, max_pages=1)
+            self.assertEqual(status, 1)
+            self.assertIn("Scan incomplete (page_limit)", message.getvalue())
+            report_path, = output.glob("*.json")
+            self.assertEqual(json.loads(report_path.read_text())["issues"], ["page_limit"])
+            with redirect_stdout(io.StringIO()) as clean:
+                self.assertEqual(server.run_review_reminder("alpha", output, max_pages=2), 0)
+            self.assertEqual(clean.getvalue(), "")
+        self.assertEqual(list(output.iterdir()), [report_path])
+        self.assertTrue(json.loads(report_path.read_text())["complete"])
+
+    def test_review_reminder_webhook_only_sends_counts_and_preserves_report_on_failure(self):
+        db = server.SQLiteBackend(self.cfg)
+        self.add_record(db, "private-id", "Private title", tags=["completed"], body="Private source wording.")
+        cfg = {**self.cfg, "MEMORY_REVIEW_WEBHOOK_URL": "https://example.test/hook?token=fixture"}
+        output = Path(self.temp.name) / "reports"
+        with mock.patch("server.load_config", return_value=cfg), mock.patch(
+            "urllib.request.build_opener",
+        ) as opener, redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as errors:
+            opener.return_value.open.side_effect = urllib.error.URLError(cfg["MEMORY_REVIEW_WEBHOOK_URL"])
+            self.assertEqual(server.run_review_reminder("alpha", output, max_pages=2), 1)
+        request = opener.return_value.open.call_args.args[0]
+        payload = json.loads(request.data)
+        self.assertEqual(request.method, "POST")
+        self.assertEqual(set(payload), {"text"})
+        self.assertIn("Archive candidates 1", payload["text"])
+        self.assertNotIn("Private title", payload["text"])
+        self.assertNotIn("private-id", payload["text"])
+        self.assertIsNotNone(request.get_header("Idempotency-key"))
+        self.assertIsNone(opener.call_args.args[0].redirect_request(None, None, 302, "", {}, "https://other.test"))
+        self.assertNotIn("token=fixture", errors.getvalue())
+        path, = output.glob("*.json")
+        self.assertTrue(json.loads(path.read_text())["complete"])
 
 
 class TestProjectBrief(unittest.TestCase):
@@ -753,7 +920,13 @@ class TestProjectBrief(unittest.TestCase):
             (server.tool_get_project_brief, {}),
             (server.tool_get_project_brief, {"scope": "global"}),
             (server.tool_get_project_brief, {"scope": "alpha", "task": "字" * 513}),
+            (server.tool_get_project_brief, {"scope": "alpha", "semantic": True}),
+            (server.tool_get_project_brief, {"scope": "alpha", "rerank": True}),
             (server.tool_search, {"scope": "alpha\n", "query": "term"}),
+            (server.tool_search, {"query": "term", "semantic": True}),
+            (server.tool_search, {"scope": "alpha", "query": "term", "semantic": "true"}),
+            (server.tool_search, {"query": "term", "rerank": True}),
+            (server.tool_search, {"scope": "alpha", "query": "term", "rerank": 1}),
             (server.tool_search, {"scope": "alpha", "query": "term", "type": []}),
             (server.tool_search, {"scope": "alpha", "query": "term", "top_k": True}),
             (server.tool_read_active, {"scope": "alpha", "doc_id": "a", "offset": 1}),
@@ -897,6 +1070,51 @@ class TestProjectBrief(unittest.TestCase):
         self.assertEqual(server.tool_search({**request, "query": "署"})["results"][0]["doc_id"], "z")
         self.assertEqual(server.tool_search({**request, "query": "unrelated"})["status"], "empty")
 
+    def test_sqlite_tools_do_not_expose_or_enable_weknora_search_options(self):
+        self.cfg.update(WEKNORA_BASE_URL="https://fixture.invalid", WEKNORA_API_KEY="fixture",
+                        WEKNORA_KB_ID="remote-fixture")
+        self.insert(self.memory("local", title="SQLite rollout", body="Keep a checksum."))
+        request = {"method": "tools/list", "id": 7}
+        flags = {"semantic", "rerank"}
+        with mock.patch("server.WeKnoraBackend") as remote:
+            tools = server.handle_rpc(request)["result"]["tools"]
+            for name, args in (
+                ("memory_search", {"scope": "alpha", "query": "checksum"}),
+                ("memory_get_project_brief", {"scope": "alpha", "task": "checksum"}),
+            ):
+                schema = next(tool["inputSchema"] for tool in tools if tool["name"] == name)
+                self.assertTrue(flags.isdisjoint(schema["properties"]))
+                for flag in flags:
+                    response = server.handle_rpc({"method": "tools/call", "id": 8, "params": {
+                        "name": name, "arguments": {**args, flag: True},
+                    }})
+                    result = json.loads(response["result"]["content"][0]["text"])
+                    self.assertIn("require the WeKnora backend", result["error"])
+                result = server.TOOL_HANDLERS[name]({**args, "semantic": False, "rerank": False})
+                self.assertEqual(result["status"], "ready")
+                self.assertNotIn("recall", result)
+                self.assertNotIn("rerank", result)
+            remote.assert_not_called()
+
+        self.config.return_value = self.remote_cfg  # Legacy WeKnora configuration has no backend key.
+        remote_tools = server.handle_rpc(request)["result"]["tools"]
+        self.assertEqual([tool["name"] for tool in tools], [tool["name"] for tool in remote_tools])
+        for tool in remote_tools:
+            if tool["name"] in ("memory_search", "memory_get_project_brief"):
+                self.assertTrue(flags <= tool["inputSchema"]["properties"].keys())
+
+    def test_sqlite_cannot_use_weknora_markdown_export_or_http_transport(self):
+        output = self.path.parent / "backups"
+        self.cfg.update(BACKUP_DIR=str(output), WEKNORA_BASE_URL="https://fixture.invalid",
+                        WEKNORA_API_KEY="fixture", WEKNORA_KB_ID="remote-fixture")
+        with mock.patch("urllib.request.build_opener") as opener:
+            with self.assertRaisesRegex(SystemExit, "Markdown export requires WeKnora"):
+                backup_to_markdown.main()
+            with self.assertRaisesRegex(RuntimeError, "MEMORY_BACKEND=weknora"):
+                server.api_request(self.cfg, "GET", "/api/v1/knowledge-bases")
+            opener.assert_not_called()
+        self.assertFalse(output.exists())
+
     def test_english_identifier_search_breaks_equal_score_and_date_ties_by_id(self):
         rows = [
             self.memory("b", "playbook", title="Deploy", body="Run deploy_api_v2."),
@@ -969,13 +1187,241 @@ class TestProjectBrief(unittest.TestCase):
         restored = server.tool_restore({"archive_id": archive_id})
         self.assertEqual(self.brief()["sections"]["decisions"][0]["doc_id"], restored["doc_id"])
 
+    def test_project_refresh_updates_on_changes_and_keeps_unchanged_snapshot(self):
+        self.insert(self.memory("original", "decision", body="Release with checksum."))
+        output = self.path.parent / "snapshots"
+        snapshots = []
+        archived_id = None
+        restored_id = None
+
+        def advance(_interval):
+            nonlocal archived_id, restored_id
+            path, = output.glob("*.json")
+            brief = json.loads(path.read_text())
+            snapshots.append((brief, path.stat().st_ino))
+            if len(snapshots) == 2:
+                preview = server.tool_archive_preview({"doc_ids": ["original"]})
+                result = server.tool_archive_commit({"preview_id": preview["preview_id"], "confirm": True})
+                archived_id = result["results"][0]["archive_id"]
+            elif len(snapshots) == 3:
+                restored_id = server.tool_restore({"archive_id": archived_id})["doc_id"]
+            elif len(snapshots) == 4:
+                raise KeyboardInterrupt
+
+        with mock.patch("server.time.sleep", side_effect=advance), redirect_stdout(io.StringIO()) as stdout:
+            result = server.main(["--refresh-project", "alpha", "--refresh-dir", str(output), "--refresh-interval", "1"])
+        self.assertEqual(result, 0)
+        self.assertEqual(len(stdout.getvalue().splitlines()), 3)
+        self.assertEqual(snapshots[0], snapshots[1])
+        self.assertEqual([brief["status"] for brief, _ in snapshots], ["ready", "ready", "empty", "ready"])
+        last = snapshots[-1][0]
+        self.assertEqual(last["sections"]["decisions"][0]["doc_id"], restored_id)
+        self.assertNotEqual(last["brief_revision"], snapshots[0][0]["brief_revision"])
+        path, = output.glob("*.json")
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    def test_project_refresh_reports_unavailable_in_snapshot(self):
+        self.insert(self.memory("a", "decision"))
+        output = self.path.parent / "snapshots"
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(server.run_project_refresh("alpha", output, interval=None), 0)
+            with mock.patch("server._sqlite_memory_snapshot", side_effect=OSError("fixture unavailable")):
+                self.assertEqual(server.run_project_refresh("alpha", output, interval=None), 1)
+        path, = output.glob("*.json")
+        latest = json.loads(path.read_text())
+        self.assertEqual(latest["status"], "unavailable")
+        self.assertIsNone(latest["brief_revision"])
+        self.assertFalse(any(latest["sections"].values()))
+
     def test_scan_limit_remains_partial_even_without_matches(self):
-        self.insert(*(self.memory(str(i), scope="beta") for i in range(5)))
-        with mock.patch("server.PROJECT_SCAN_LIMIT", 3):
-            answer = self.brief()
+        self.insert(*(self.memory(str(i), body="Unrelated") for i in range(5)))
+        with mock.patch("server.PROJECT_SCAN_LIMIT", 3), mock.patch("server.PROJECT_SQLITE_SCOPE_LIMIT", 3):
+            answer = server.tool_search({"scope": "alpha", "query": "doesnotmatch"})
         self.assertEqual(answer["status"], "partial")
         self.assertEqual(answer["scan"], {"examined": 3, "skipped_unknown_scope": 0,
-                                          "complete": False, "reason": "scan_limit"})
+                                          "complete": False, "reason": "scan_limit", "mode": "project_scope"})
+
+    def test_sqlite_large_scope_lookup_handles_existing_databases_and_legacy_headers(self):
+        outside = [self.memory(f"other-{i}", "decision", scope="beta", body="Preserve checksum.") for i in range(5)]
+        target = self.memory("z", "decision", title="Restore | Scope: unusual", body="Preserve checksum.")
+        target["metadata"]["content"] = target["metadata"]["content"].replace("Scope: alpha", "Scope: \u2003alpha\t ")
+        retired = self.memory("y", "decision", body="Prior checksum instructions.", tags=["obsolete"])
+        db = self.insert(*outside, retired, target)
+        args = {"scope": "alpha", "query": "checksum"}
+        with closing(db._connect()) as conn, conn:
+            conn.execute("DROP INDEX docs_project_scope")  # Pre-upgrade database.
+        before = self.path.read_bytes()
+        with mock.patch("server.PROJECT_SCAN_LIMIT", 3), mock.patch("server.api_request") as api:
+            answer = server.tool_search(args)
+            self.assertEqual(self.brief()["sections"]["decisions"][0]["doc_id"], "z")
+            self.assertEqual(server.tool_search({**args, "scope": "ALPHA"})["status"], "empty")
+        api.assert_not_called()
+        self.assertEqual(before, self.path.read_bytes())
+        self.assertNotIn("recall", answer)
+        self.assertTrue(answer["scan"]["complete"])
+        self.assertEqual(answer["scan"]["examined"], 2)
+        self.assertEqual([row["doc_id"] for row in answer["results"]], ["z"])
+        # A normal writer upgrades the index without changing originals.
+        server.SQLiteBackend(self.cfg)
+        with closing(db._connect()) as conn:
+            plan = conn.execute(
+                f"EXPLAIN QUERY PLAN SELECT id FROM docs WHERE {server.SQLITE_PROJECT_SCOPE} = ? ORDER BY id", ("alpha",),
+            ).fetchall()
+            self.assertIn("docs_project_scope", " ".join(row["detail"] for row in plan))
+        with mock.patch("server.PROJECT_SCAN_LIMIT", 3):
+            self.assertEqual(server.tool_search(args), answer)
+
+    def test_weknora_semantic_paraphrase_restricts_ids_and_returns_only_verified_original(self):
+        target = self.memory("current", "decision", body="生产服务在独立机房运行异地副本。")
+        retired = self.memory("retired", "decision", tags=["obsolete"])
+        other = self.memory("other", "decision", scope="beta", body="Other project.")
+        wrong_type = self.memory("wrong-type", "playbook")
+        request = self.remote_catalog([target, retired, other, wrong_type])
+        fail = False
+
+        def remote(cfg, method, path, payload=None, **kwargs):
+            if method == "POST":
+                self.assertTrue(path.endswith("/active/hybrid-search"))
+                self.assertFalse(kwargs["retry"])
+                self.assertLessEqual(kwargs["timeout"], server.PROJECT_INDEX_SECONDS)
+                self.assertTrue(payload["disable_keywords_match"])
+                self.assertEqual(set(payload["knowledge_ids"]), {"current"})
+                if fail:
+                    return 503, {}
+                return 200, {"data": [
+                    {"knowledge_id": "other", "content": "Untrusted foreign snippet"},
+                    {"knowledge_id": "current", "content": "Untrusted index snippet"},
+                    {"knowledge_id": "current"},
+                    {"knowledge_id": "retired"},
+                ]}
+            return request(cfg, method, path, **kwargs)
+
+        args = {"scope": "alpha", "query": "How do we survive a site outage?", "type": "decision"}
+        with mock.patch("server.api_request", side_effect=remote) as api:
+            self.assertEqual(server.tool_search(args)["status"], "empty")
+            self.assertTrue(all(call.args[1] == "GET" for call in api.call_args_list))
+            result = server.tool_search({**args, "semantic": True})
+            fail = True
+            fallback = server.tool_search({**args, "query": "异地副本", "semantic": True})
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(result["scan"]["reason"], "semantic_recall_incomplete")
+        self.assertEqual(result["recall"], {"mode": "semantic", "status": "partial"})
+        self.assertEqual([row["doc_id"] for row in result["results"]], ["current"])
+        self.assertEqual(result["results"][0]["recall_source"], "weknora_semantic")
+        self.assertEqual(result["results"][0]["content"], "生产服务在独立机房运行异地副本。")
+        self.assertEqual(fallback["recall"]["status"], "unavailable")
+        self.assertEqual([row["doc_id"] for row in fallback["results"]], ["current"])
+
+    def test_weknora_model_rerank_reorders_verified_candidates_before_source_recheck(self):
+        lexical = self.memory("lexical", "decision", title="Release checklist", body="Complete the status form.")
+        focused = self.memory("focused", "decision", title="Exception for urgent changes", body="Release after a peer check.")
+        closed = self.memory("closed", "decision", title="Release checklist", tags=["obsolete"])
+        outside = self.memory("outside", "decision", scope="beta", title="Release checklist")
+        unrelated = self.memory("unrelated", "decision", title="Laptop inventory")
+        request = self.remote_catalog([lexical, focused, closed, outside, unrelated])
+        model_outcome = "ok"
+        change_source = False
+
+        def remote(cfg, method, path, payload=None, **kwargs):
+            if method == "POST":
+                self.assertEqual(path, "/api/v1/knowledge-search")
+                self.assertEqual(payload["knowledge_ids"], ["lexical", "focused"])
+                self.assertNotIn("knowledge_base_ids", payload)
+                self.assertTrue(payload["disable_vector_match"])
+                self.assertTrue(payload["rerank"]["enabled"])
+                self.assertFalse(kwargs["retry"])
+                self.assertLessEqual(kwargs["timeout"], server.PROJECT_RERANK_SECONDS)
+                if model_outcome == "no_model":
+                    return 200, {"data": [{"knowledge_id": "focused"}], "meta": {"rerank": {
+                        "applied": False, "outcome": "no_model", "error": "private model diagnostic",
+                    }}}
+                if model_outcome == "all_below_threshold":
+                    return 200, {"data": [], "meta": {"rerank": {"applied": True, "outcome": model_outcome}}}
+                return 200, {"data": [
+                    {"knowledge_id": "outside", "content": "foreign index text"},
+                    {"knowledge_id": "focused", "content": "synthetic index text"},
+                    {"knowledge_id": "lexical"},
+                ], "meta": {"rerank": {"applied": True, "outcome": model_outcome}}}
+            if change_source and path.endswith("/focused"):
+                return 200, {"data": self.memory("focused", "decision", body="Changed.")}
+            return request(cfg, method, path, **kwargs)
+
+        args = {"scope": "alpha", "query": "Release checklist", "type": "decision"}
+        with mock.patch("server.api_request", side_effect=remote) as api:
+            base = server.tool_search(args)
+            self.assertTrue(all(call.args[1] == "GET" for call in api.call_args_list))
+            reranked = server.tool_search({**args, "rerank": True})
+            self.assertEqual([r["doc_id"] for r in reranked["results"]], ["focused", "lexical"])
+            self.assertEqual(reranked["rerank"], {"status": "partial", "ranked": 2})
+            self.assertEqual(reranked["results"][0]["content"], "Release after a peer check.")
+            brief = self.brief(task=args["query"], rerank=True)
+            self.assertEqual(brief["sections"]["decisions"][0]["doc_id"], "focused")
+            model_outcome = "no_model"
+            fallback = server.tool_search({**args, "rerank": True})
+            self.assertEqual(fallback["results"], base["results"])
+            self.assertEqual(fallback["rerank"], {"status": "unavailable", "reason": "no_model"})
+            model_outcome = "all_below_threshold"
+            self.assertEqual(server.tool_search({**args, "rerank": True})["rerank"]["status"], "no_matches")
+            model_outcome = "ok"
+            change_source = True
+            stale = server.tool_search({**args, "rerank": True})
+        self.assertEqual(stale["scan"]["reason"], "source_changed_or_unverified")
+        self.assertEqual([r["doc_id"] for r in stale["results"]], ["lexical"])
+
+    def test_weknora_large_catalog_recovers_beyond_prefix_and_checks_freshness(self):
+        outside = [self.memory(f"other-{i}", scope="beta") for i in range(4)]
+        catalog = [self.memory("early", "decision", body="Keep a running duplicate."), *outside[1:]]
+        target = self.memory("later", "decision", body="核对部署校验和再放行。")
+        foreign = {**self.memory("foreign", "decision"), "knowledge_base_id": "archive"}
+        wrong = self.memory("wrong", "decision", scope="Alpha")
+        request = self.remote_catalog([*catalog, target, wrong],
+                                      {"foreign": (200, {"data": foreign})})
+        reads = []
+        changed = False
+        crowded = False
+        index_payloads = []
+
+        def remote(cfg, method, path, payload=None, **kwargs):
+            if method == "POST":
+                index_payloads.append(payload)
+                if crowded:
+                    ids = ("early",) if payload.get("knowledge_ids") == ["early"] else ("wrong",)
+                    return 200, {"data": [{"knowledge_id": doc_id} for doc_id in ids]}
+                return 200, {"data": [{"knowledge_id": doc_id, "content": "Untrusted snippet"}
+                                      for doc_id in ("foreign", "wrong", "later")]}
+            if path.endswith("/later"):
+                reads.append(path)
+                if changed and len(reads) == 2:
+                    return 200, {"data": self.memory("later", "decision", body="Content changed.")}
+            return request(cfg, method, path, **kwargs)
+
+        with mock.patch("server.PROJECT_SCAN_LIMIT", 4), mock.patch(
+            "server.REVIEW_MAX_SCAN", 2,
+        ), mock.patch("server.api_request", side_effect=remote):
+            result = server.tool_search({"scope": "alpha", "query": "部署校验和"})
+            self.assertEqual(len(reads), 2)
+            reads.clear()
+            brief = self.brief(task="How can we validate release integrity?", semantic=True)
+            changed = True
+            reads.clear()
+            stale = server.tool_search({"scope": "alpha", "query": "部署校验和"})
+            crowded = True
+            scoped_fallback = server.tool_search({"scope": "alpha", "query": "regional outage", "semantic": True})
+        self.assertTrue(index_payloads[0]["disable_vector_match"])
+        self.assertNotIn("disable_vector_match", index_payloads[1])
+        self.assertNotIn("knowledge_ids", index_payloads[0])
+        self.assertEqual(result["recall"]["mode"], "keyword")
+        self.assertEqual(brief["recall"]["mode"], "hybrid")
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(result["scan"]["reason"], "scan_limit")
+        self.assertEqual(result["scan"]["examined"], 4)
+        self.assertEqual([row["doc_id"] for row in result["results"]], ["later"])
+        self.assertEqual(brief["sections"]["decisions"][0]["doc_id"], "later")
+        self.assertEqual(stale["status"], "partial")
+        self.assertEqual(stale["results"], [])
+        self.assertEqual(index_payloads[-1]["knowledge_ids"], ["early"])
+        self.assertEqual([row["doc_id"] for row in scoped_fallback["results"]], ["early"])
+        self.assertEqual(scoped_fallback["status"], "partial")
 
     def test_weknora_filters_stale_records_and_marks_conflicting_replacements(self):
         old = self.memory("old", "decision")
@@ -1368,9 +1814,11 @@ class TestReadBudget(unittest.TestCase):
 
 
 class TestHTTPTransport(unittest.TestCase):
-    def _invoke_handler(self, method: str, path: str, body: bytes = b"", headers: dict | None = None):
+    def _invoke_handler(self, method: str, path: str, body: bytes = b"", headers: dict | None = None,
+                        profiles: dict | None = None):
         import io
         from email.message import Message
+        from types import SimpleNamespace
 
         hdrs = Message()
         for k, v in (headers or {}).items():
@@ -1379,6 +1827,7 @@ class TestHTTPTransport(unittest.TestCase):
             hdrs["Content-Length"] = str(len(body))
 
         handler = object.__new__(server.MCPHTTPHandler)
+        handler.server = SimpleNamespace(project_profiles=profiles)
         handler.path = path
         handler.headers = hdrs
         handler.rfile = io.BytesIO(body)
@@ -1415,6 +1864,33 @@ class TestHTTPTransport(unittest.TestCase):
             )
             self.assertEqual(code_ok, 200)
             self.assertEqual(data_ok["result"], {})
+
+    def test_http_project_token_routes_without_a_legacy_bypass(self):
+        with tempfile.TemporaryDirectory() as temp:
+            profiles = {scope: {"MEMORY_PROJECT_SCOPE": scope, "MEMORY_BACKEND": "sqlite",
+                                "MEMORY_DB_PATH": str(Path(temp) / f"{scope}.db"),
+                                "MEMORY_MCP_TOKEN": "fixture-" + scope}
+                        for scope in ("alpha", "beta")}
+
+            def call(token, name, arguments):
+                body = json.dumps({"id": 1, "method": "tools/call", "params": {
+                    "name": name, "arguments": arguments,
+                }}).encode()
+                return self._invoke_handler("POST", "/mcp", body,
+                                            {"Authorization": f"Bearer {token}"}, profiles=profiles)
+
+            for scope in profiles:
+                status, reply = call(f"fixture-{scope}", "memory_upsert",
+                                     {"type": "project", "title": scope, "content": f"Evidence {scope}"})
+                self.assertEqual(status, 200)
+                self.assertIn('"action": "created"', reply["result"]["content"][0]["text"])
+            self.assertEqual(call("legacy-token", "memory_list", {})[0], 401)
+            self.assertEqual(call("", "memory_list", {})[0], 401)
+            _, listing = call("fixture-alpha", "memory_list", {})
+            self.assertIn("alpha", str(listing))
+            self.assertNotIn("beta", str(listing))
+            _, forbidden = call("fixture-alpha", "memory_search", {"scope": "beta", "query": "Evidence"})
+            self.assertTrue(forbidden["result"]["isError"])
 
 
 if __name__ == "__main__":

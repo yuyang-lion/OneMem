@@ -43,7 +43,7 @@ from contextvars import ContextVar
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "2.0.0-weknora"
+VERSION = "1.0.2"
 ARCHIVE_PREFIX = "[OneMem-Archive]"
 CATALOG_LIMIT = 30
 CATALOG_TITLE_CHAR_LIMIT = 160

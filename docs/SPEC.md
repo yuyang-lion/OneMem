@@ -17,7 +17,7 @@ flowchart TB
 
     subgraph Cloud["云主机（Linux · 7×24h）"]
         F["HTTPS 入口<br/>Tailscale Funnel (443) / Caddy"]
-        M["personal-memory-mcp (v2.0.0)<br/>systemd · 127.0.0.1:3789"]
+        M["personal-memory-mcp (v1.0.2)<br/>systemd · 127.0.0.1:3789"]
         W["WeKnora-app<br/>127.0.0.1:8080 · KB: mem"]
     end
 
@@ -85,7 +85,7 @@ flowchart TB
 ## 3. MCP 协议规范（JSON-RPC 2.0）
 
 - **协议版本**：`2024-11-05`
-- **Server Info**：`{"name": "personal-memory-mcp", "version": "2.0.0-weknora"}`。该运行时标识沿用旧版值，验收应以 `tools/list` 和只读工具调用为准。
+- **Server Info**：`{"name": "personal-memory-mcp", "version": "1.0.2"}`。版本号与 Python 包一致。升级后通过 `tools/list` 和只读工具调用验证功能。
 - **支持方法**：
   - `initialize`
   - `notifications/initialized`（HTTP 返回 `202`）
@@ -96,7 +96,7 @@ flowchart TB
 ### 3.1 HTTP 传输层规格（`--http` 模式）
 | 路径 | 方法 | 鉴权 | 响应 |
 | :--- | :--- | :--- | :--- |
-| `/health` | `GET` | 无需鉴权 | `200 {"status":"ok","service":"personal-memory-mcp","version":"2.0.0-weknora"}` |
+| `/health` | `GET` | 无需鉴权 | `200 {"status":"ok","service":"personal-memory-mcp","version":"1.0.2"}` |
 | `/mcp` 或 `/memory-mcp` 或 `/` | `POST` | 共享模式使用配置的 `MEMORY_MCP_TOKEN`；启用 `--project-config` 后使用项目清单中的令牌 | `200 application/json`（JSON-RPC 2.0 响应）；缺失所需令牌或令牌错误返回 `401` |
 
 ### 3.2 MCP 工具输入与返回

@@ -1,6 +1,6 @@
 # OneMem（一忆 · 跨端 AI 长期记忆中枢） — 产品使用手册（User Manual v2.2）
 
-> 适用项目：**OneMem (Cross-Client AI Long-Term Memory MCP)**（`personal-memory-mcp` v2.0.0-weknora）
+> 适用项目：**OneMem (Cross-Client AI Long-Term Memory MCP)**（`personal-memory-mcp` v1.0.2）
 > 开源仓库：`https://github.com/yuyang-lion/OneMem`
 > 在线安装向导：`https://yuyang-lion.github.io/OneMem/install-wizard.html`
 

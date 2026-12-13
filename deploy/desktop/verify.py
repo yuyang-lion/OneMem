@@ -57,8 +57,7 @@ def unpack(pkg, temp, target):
         assert pe_arch((temp/"runtime/python.exe").read_bytes()) == pe_arch(image)
         assert (temp/"runtime/DLLs/_sqlite3.pyd").is_file()
         assert (temp/"wizard.py").read_bytes() == (build.HERE/"wizard.py").read_bytes()
-        assert (temp/"runtime/tcl/tk8.6/tk.tcl").is_file()
-        assert (temp/"runtime/DLLs/_tkinter.pyd").is_file()
+        assert not (temp/"runtime/DLLs/_tkinter.pyd").exists()
         assert struct.unpack_from("<H", image, struct.unpack_from("<I",image,60)[0]+24+68)[0] == 2
         return temp
     if pkg.suffix == ".pkg":

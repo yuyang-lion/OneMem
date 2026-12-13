@@ -37,11 +37,10 @@ def copy_runtime(source, dest, windows):
     # Exclude uv's absolute interpreter symlinks, build headers, pip and GUI modules.
     lib = "Lib" if windows else "lib/python3.12"
     shutil.copytree(source/lib, dest/lib, ignore=shutil.ignore_patterns(
-        "__pycache__", "*.pyc", "site-packages", "ensurepip", "idlelib", "turtledemo", *(() if windows else ("tkinter", "_tkinter.*"))))
+        "__pycache__", "*.pyc", "site-packages", "ensurepip", "idlelib", "turtledemo", "tkinter", "_tkinter.*"))
     if windows:
-        shutil.copytree(source/"DLLs", dest/"DLLs")
-        for library in ("tcl8.6", "tk8.6", "tcl8"):
-            shutil.copytree(source/"tcl"/library, dest/"tcl"/library)
+        shutil.copytree(source/"DLLs", dest/"DLLs",
+                        ignore=shutil.ignore_patterns("_tkinter.*", "tk86t.dll", "tcl86t.dll"))
         for path in [source/"python.exe", source/"LICENSE.txt", *source.glob("*.dll")]:
             shutil.copy2(path,dest/path.name)
     else:

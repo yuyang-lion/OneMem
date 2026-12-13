@@ -1,4 +1,4 @@
-.PHONY: help install up up-caddy down logs check test token backup
+.PHONY: help install up up-caddy down logs check test token backup console console-write
 
 PYTHON ?= python3
 
@@ -10,10 +10,12 @@ help:
 	@echo "  make up-caddy   Start HTTP MCP server + Caddy automatic HTTPS"
 	@echo "  make down       Stop Docker Compose services"
 	@echo "  make logs       Tail Docker Compose logs"
-	@echo "  make check      Validate .env and WeKnora connectivity"
+	@echo "  make check      Validate the selected backend"
+	@echo "  make console    Start the local read-only memory console"
+	@echo "  make console-write  Start the local console with confirmed changes"
 	@echo "  make test       Run unit test suite"
 	@echo "  make token      Generate a new secure Bearer token"
-	@echo "  make backup     Export all memories to local Markdown files"
+	@echo "  make backup     Export WeKnora memories to local Markdown files"
 
 install:
 	@bash ./install.sh
@@ -41,3 +43,9 @@ token:
 
 backup:
 	@$(PYTHON) src/backup_to_markdown.py
+
+console:
+	@$(PYTHON) src/server.py --console
+
+console-write:
+	@$(PYTHON) src/server.py --console-write

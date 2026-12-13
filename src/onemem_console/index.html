@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OneMem · 记忆管理</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+<script src="/manage.js" defer></script>
+<script src="/explore.js" defer></script>
+<script src="/app.js" defer></script>
+</head>
+<body>
+<div id="gate" class="center" role="status">正在连接 OneMem…</div>
+<div id="app" hidden>
+<aside>
+<div class="brand"><svg width="34" height="34" viewBox="0 0 36 36" fill="none" aria-hidden="true"><rect width="36" height="36" rx="11" fill="#12695b"/><path d="M7 13l11-6 11 6-11 6z" fill="#f3fff9"/><path d="M7 18l11 6 11-6M7 23l11 6 11-6" stroke="#bbf4d6" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.4"/></svg>OneMem</div>
+<nav aria-label="工作区">
+<button data-page="memories" data-icon="stack">记忆</button>
+<button data-page="review" data-icon="spark">整理</button>
+<button data-page="search" data-icon="scan">检索测试</button>
+<button data-page="graph" data-icon="graph">关系图</button>
+<button data-page="timeline" data-icon="timeline">决策时间线</button>
+<button data-page="history" data-icon="chat">历史对话</button>
+<button data-page="archives" data-icon="archive" hidden>归档</button>
+<button data-page="operations" data-icon="tasks">任务与备份</button>
+</nav>
+<div id="filters">
+<h4>记忆分类</h4>
+<div id="types"></div>
+</div>
+<div class="grow"></div>
+<a id="external" hidden rel="noopener noreferrer" target="_blank">WeKnora 控制台 ↗</a>
+<svg class="landscape" viewBox="0 0 224 138" aria-hidden="true">
+<defs>
+<linearGradient id="mist" x2="0" y2="1"><stop stop-color="#d6e6db"/><stop offset="1" stop-color="#eff5f0"/></linearGradient>
+<pattern id="pines" width="16" height="26" patternUnits="userSpaceOnUse"><path d="M3 6L0 18h2l-2 4h6l-2-4h2zM11 0L7 15h2l-3 7h10l-3-7h2z" fill="#8cb5a5"/></pattern>
+</defs>
+<circle cx="162" cy="45" r="18" fill="#f2c890"/>
+<path fill="url(#mist)" d="M0 36L14 42 22 40 39 51 49 49 73 64 100 58 116 48 142 59 162 67 193 51 224 42V138H0Z"/>
+<path fill="#cbdfd4" d="M0 54C40 43 74 80 108 81S193 52 224 63V138H0Z"/>
+<path fill="#afcebf" d="M0 113Q54 91 112 88T224 68V138H0Z"/>
+<path fill="url(#pines)" d="M0 71L26 68 39 79 60 79 76 94 119 109 0 116Z"/>
+<path fill="#8cb5a5" d="M0 87C80 81 95 123 224 114V138H0Z"/>
+<path fill="#689887" d="M0 110Q93 135 165 108T224 100V138H0Z"/>
+<path d="M79 36q4-2 8 3 2-6 7-6m7-9q3-1 6 2 1-4 5-4" fill="none" stroke="#6e9689" stroke-linecap="round"/>
+</svg>
+<footer><i></i><span id="backend"></span><button id="exit" data-icon="exit" aria-label="退出会话" title="退出会话"></button></footer>
+</aside>
+<main>
+<header><button id="project" data-icon="folder"><span></span></button>
+<div class="grow"></div><span class="readonly" data-icon="lock">只读模式</span>
+<button data-icon="refresh" id="refresh" title="重新加载" aria-label="重新加载"></button></header>
+<section id="workspace">
+<div class="hero"><h1></h1><div class="row"><button id="brief" class="outline" data-icon="book">项目简报</button><button id="importHistory" class="primary" data-icon="upload" hidden>导入对话</button><button id="create" class="primary" data-icon="plus" hidden>新建记忆</button></div></div>
+<form id="queryForm">
+<label class="field" data-icon="search"><input type="search" id="query" maxlength="512" aria-label="搜索内容" autocomplete="off" placeholder="搜索标题或正文"><kbd>/</kbd></label>
+<label id="limit">返回 <select aria-label="结果数"><option>5</option><option>10</option><option>20</option></select> 条</label>
+<button class="primary" id="submit">开始检索</button>
+</form>
+<div id="options"><label><input id="semantic" type="checkbox">语义召回</label><label><input id="rerank" type="checkbox">模型重排</label></div>
+<div id="selection" class="row" hidden></div>
+<div id="lastImport" hidden></div>
+<div id="notice" role="status"></div>
+<div id="maintenance" hidden></div>
+<div id="panes">
+<div id="catalog">
+<div id="summary"></div>
+<div id="list"></div>
+<button id="more">加载更多</button>
+</div>
+<article><button id="back" data-icon="left">返回列表</button><div id="detail"></div></article>
+</div>
+</section>
+</main>
+</div>
+<dialog id="chooser"><form id="scopeForm">
+<div class="hero"><h2>选择项目范围</h2><button type="button" id="cancel" aria-label="关闭" data-icon="close"></button></div>
+<p>输入完整项目名，或从已加载的范围中选择。</p>
+<div class="field" data-icon="folder"><input id="scope" maxlength="128" placeholder="项目名称" required aria-label="项目名称"></div>
+<div id="scopes"></div><button class="primary">进入项目</button>
+</form></dialog>
+<dialog id="manage" aria-labelledby="dialogTitle"></dialog>
+<div id="toast" role="status" hidden></div>
+</body></html>

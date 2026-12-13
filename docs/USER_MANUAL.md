@@ -1,6 +1,6 @@
 # OneMem（一忆 · 跨端 AI 长期记忆中枢） — 产品使用手册（User Manual v2.2）
 
-> 适用项目：**OneMem (Cross-Client AI Long-Term Memory MCP)**（`personal-memory-mcp` v1.0.2）
+> 适用项目：**OneMem (Cross-Client AI Long-Term Memory MCP)**（`personal-memory-mcp` v1.1.0）
 > 开源仓库：`https://github.com/yuyang-lion/OneMem`
 > 在线安装向导：`https://yuyang-lion.github.io/OneMem/install-wizard.html`
 
@@ -10,9 +10,9 @@
 
 ## 1. 产品简介
 
-**OneMem (Cross-Client AI Long-Term Memory MCP)** 是一款**零外部依赖**（纯 Python 3.9+ 标准库）的跨多端 AI 长期记忆 MCP 网关服务。支持 **WeKnora**（混合语义检索，进阶）或本地 **SQLite**（零部署、1 分钟上手，新用户推荐）双存储后端，通过标准的 Model Context Protocol（JSON-RPC 2.0）为你的所有 AI 工具提供统一的长期记忆读写能力：
+**OneMem (Cross-Client AI Long-Term Memory MCP)** 是一款**零外部依赖**（纯 Python 3.9+ 标准库）的跨多端 AI 长期记忆 MCP 网关服务。支持 **WeKnora**（混合语义检索，进阶）或本地 **SQLite**（零部署、1 分钟上手，新用户推荐）两种安装方案，每次安装只选一种。通过标准的 Model Context Protocol（JSON-RPC 2.0）为你的所有 AI 工具提供统一的长期记忆读写能力：
 
-- **本地 7 端（macOS / Linux）**：Antigravity、OpenCode、Cursor、WorkBuddy、Paseo（Codex / Claude Code）、Claude Desktop、Gemini App、Muse AI、DeepSeek Harness (dsh)
+- **本地客户端（Windows / macOS / Linux）**：Antigravity、OpenCode、Cursor、WorkBuddy、Paseo（Codex / Claude Code）、Claude Desktop、Gemini App、Muse AI、DeepSeek Harness (dsh)
 - **手机 / 远程端（7×24 在线）**：ChatGPT Web / Desktop / iOS 及任意支持 Remote Streamable HTTP MCP 的客户端
 
 ---
@@ -27,7 +27,7 @@
 
 | 组件模块 | 部署位置 | 核心职责 |
 | :--- | :--- | :--- |
-| **本地 7 端客户端** | 个人电脑（macOS / Linux） | 通过 `stdio` 或远程 HTTPS API 调用 MCP 工具，在对话中无感读写记忆 |
+| **本地客户端** | Windows、Mac、Linux | 通过 `stdio` 或远程 HTTPS API 调用 MCP 工具，在对话中无感读写记忆 |
 | **手机 / ChatGPT 端** | iOS / Web / 任意远程设备 | 通过 `HTTPS + Bearer Token` 直连云端网关，Mac 彻底关机时照常读写 |
 | **Tailscale Funnel / Caddy** | 云主机公网入口（443） | 自动签发正式 Let's Encrypt HTTPS 证书并将 `/memory-mcp` 或 `/mcp` 反代至本机 `:3789` |
 | **Memory MCP v2.0** | 云主机 Docker / systemd（`:3789`）或本地 `stdio` | 写前敏感凭据拦截、按类型和范围查重、确认式合并、归档与恢复 |
@@ -81,7 +81,7 @@
 
 ## 3. 五层记忆模型说明
 
-系统在单个 WeKnora 知识库（建议命名 `mem`）内，通过标题前缀实现严格分层：
+SQLite 和 WeKnora 都通过以下标题前缀区分记忆层级。
 
 | 层级前缀 | 对应 `type` | 适用内容 | 更新策略 |
 | :--- | :--- | :--- | :--- |
@@ -96,7 +96,7 @@
 ## 4. 准备工作（选择存储后端）
 
 - **方案 1：SQLite 零部署（推荐新用户，1 分钟上手）**：**无需任何准备工作**，安装脚本会自动创建 `memory.db`（FTS5 trigram + `LIKE` 回退）。注意：**不要用 iCloud / Dropbox 同步 `memory.db`**；如需跨设备共享，请通过 Docker / systemd 部署到一台服务器上，各端远程连接。
-- **方案 2：WeKnora 知识库（进阶，混合语义检索）**：需自备 WeKnora 服务并准备以下 3 项参数（既有 WeKnora 用户无需改动）：
+- **方案 2：WeKnora 知识库（进阶，混合语义检索）**：需自备 WeKnora 服务并准备以下 3 项参数：
   1. **`WEKNORA_BASE_URL`**：WeKnora API 地址（同机裸机 `http://127.0.0.1:8080`，Docker 同机 `http://host.docker.internal:8080`，远程 `https://your-weknora-host`）。
   2. **`WEKNORA_API_KEY`**：WeKnora 控制台工作空间设置中获取的 API Key（用于 `X-API-Key` 请求头）。
   3. **`WEKNORA_KB_ID`**：在 WeKnora 中新建专用于记忆的知识库（推荐名称 `mem`），复制其 UUID。
@@ -104,6 +104,10 @@
 ---
 
 ## 5. 一键部署指南
+
+Windows、macOS 和 Linux 用户可查阅[桌面预览包安装与升级指南](DESKTOP_INSTALL.md)。这些包随附运行时，首次配置时只启用一种方案。已有客户端设置或数据时，请先阅读升级说明。Windows 可双击安装向导，Mac 安装后打开 OneMem.app。
+
+如果普通搜索返回 `search_mode=keyword`，表示本次 WeKnora 混合检索不可用，结果来自同库的关键词查询。可换用原文关键词，或让管理员检查远端向量索引和模型服务。
 
 ### 方式 A：交互式一键脚本（最推荐）
 
@@ -122,11 +126,15 @@ cd OneMem
 
 每次安装选择一套方案。若保留的 `.env` 指向另一套方案，脚本会停止。确认重新配置后可切换方案，原有数据库或知识库中的记忆不会自动迁移。本地客户端配置使用所选安装目录的 `.env`。
 
+**升级时检查配置**。每个进程只读一份配置文件，不再从多份 `.env` 拼接参数。请把所需设置（尤其是 HTTP 令牌）放在同一文件或进程环境中。所选文件与进程环境声明的方案有冲突时，先统一再启动。修改后重启 MCP 和相关后台进程。项目清单模式下所有项目遵循清单顶层的同一种方案。
+
+如需直接查看保存的内容，请按[本机只读管理页面](#本机只读管理页面)的说明单独启动。
+
 ### 方式 B：Docker Compose（推荐云主机 7×24）
 
 ```bash
 cp .env.example .env && chmod 600 .env
-# 编辑 .env 填入 WeKnora 参数与 MEMORY_MCP_TOKEN
+# 在 .env 设置 MEMORY_MCP_TOKEN 和所选方案。SQLite 使用 /app/data/memory.db，WeKnora 填写连接参数。
 
 # 启动 HTTP MCP（默认绑定 127.0.0.1:3789）
 docker compose up -d
@@ -154,7 +162,7 @@ tailscale funnel --bg --https=443 --set-path /memory-mcp http://127.0.0.1:3789
 
 ```bash
 cp .env.example .env && chmod 600 .env
-python3 src/server.py --check   # 验证配置与 WeKnora 连通性
+python3 src/server.py --check   # 检查所选后端
 ```
 
 ---
@@ -243,7 +251,28 @@ OneMem 在 MCP 初始化时提供项目接续规则。可以把以下规则添�
 
 对 AI 说「列出归档记忆」或「查看归档编号对应的原文」。确定要恢复哪一版后，用该 `archive_id` 恢复。若当前已有同名版本，先比较原文并确认要替换哪条。重试使用相同参数。WeKnora 恢复后的记录可能需要等待索引。
 
-SQLite 把原文和操作记录保存在同一个数据库。WeKnora 需配置独立的 `WEKNORA_ARCHIVE_KB_ID`，并持久化 `MEMORY_ARCHIVE_STATE_PATH`。将客户端连到同一个 OneMem 服务，再跨端确认或重试同一项操作。
+SQLite 把原文和操作记录保存在同一个数据库。WeKnora 需配置独立的 `WEKNORA_ARCHIVE_KB_ID`，并持久化以 `MEMORY_ARCHIVE_STATE_PATH` 加 `.d` 命名的 JSON 回执目录。将客户端连到同一个 OneMem 服务，再跨端确认或重试同一项操作。
+
+#### 升级旧版 WeKnora 操作回执
+
+仅当旧版 WeKnora 安装已生成回执文件时执行一次。SQLite 用户和全新安装跳过。转换只处理 OneMem 的操作记录，知识库中的记忆保持原样。新版服务不依赖 SQLite。独立转换工具需要带 `sqlite3` 的 Python 来读取旧格式。
+
+1. 暂停所有可能写入的 OneMem 服务、客户端和后台任务。备份原有回执文件。若自定义了 `MEMORY_ARCHIVE_STATE_PATH`，下列命令改用实际路径。不要传入 SQLite 方案的 `memory.db`。
+2. 在新版源码仓库根目录，运行与部署方式相符的一条命令。Docker 方式需先构建新版镜像并挂载原有数据卷。
+
+```bash
+# 本地源码安装
+python3 src/migrate_weknora_receipts.py ~/.config/memory-mcp/archive-operations.db
+
+# pip 安装
+python3 -m migrate_weknora_receipts ~/.config/memory-mcp/archive-operations.db
+
+# Docker Compose 安装
+docker compose run --rm --no-deps personal-memory-mcp python3 /app/migrate_weknora_receipts.py /app/data/archive-operations.db
+```
+
+3. 核对转换条数和新目录 `archive-operations.db.d/`。原文件保留，配置前缀不变。转换工具拒绝覆盖已有目标目录。日后备份整个新目录，避免重试时丢失先前操作的状态。
+4. 用原配置运行 `--check` 再启动服务。转换失败时保留原文件和报错，暂停依赖回执的写入。不要通过换空目录绕过检查。
 
 ### 7.5 启用定期整理提醒
 
@@ -253,7 +282,7 @@ SQLite 把原文和操作记录保存在同一个数据库。WeKnora 需配置�
 python3 src/server.py --env-file .env --review-reminder project-A --reminder-dir ./data/reviews
 ```
 
-打开输出指向的 JSON 报告，核对归档候选、跨页合并候选和待核对项。每次运行都会保存该项目的最新报告。只有发现待处理事项或扫描不完整时才会输出提醒。扫描不完整时可根据 `issues` 查原因，页数不足时可通过 `--reminder-max-pages` 调高上限。收到提醒后，在 AI 客户端选定记录并核对预览，再确认归档或合并。
+打开输出指向的 JSON 报告，核对归档候选、跨页合并候选和待核对项。每次运行按存储目标与项目范围保存最新报告。旧版按项目名生成的报告保留，使用固定路径的脚本需更新文件名。只有发现待处理事项或扫描不完整时才会输出提醒。扫描不完整时可根据 `issues` 查原因，页数不足时可通过 `--reminder-max-pages` 调高上限。收到提醒后，在 AI 客户端选定记录并核对预览，再确认归档或合并。
 
 例如，在部署机器的用户 crontab 添加下列内容，每周一按该机器的本地时间 09:00 运行。按安装位置替换路径。配置邮件投递的 cron 可以把命令输出发给 `MAILTO` 指定的地址。
 
@@ -320,3 +349,96 @@ python3 src/server.py --env-file .env --refresh-project 蓝仓 --refresh-interva
    - 触发了写前安全门控（检测到 `sk-*`、`sk_live_*`、`ghp_*`、`AIza*`、`AKIA*`、`xox*-`、`mmcp_`、JWT、带凭据数据库连接串、私钥或明文密码）。请脱敏替换后再写入。
 5. **Docker 内连接宿主机 WeKnora 失败**
    - 请在 `.env` 中将 `WEKNORA_BASE_URL` 设为 `http://host.docker.internal:8080`（根目录 `docker-compose.yml` 已配置 `host-gateway` 映射，Linux 与 macOS 均适用）。
+
+## 本机只读管理页面
+
+使用与 MCP 相同的配置，在运行 OneMem 的电脑上打开一个新终端。只运行适合当前安装的一条命令。
+
+```bash
+# 源码安装，在仓库根目录执行
+python3 src/server.py --console
+
+# 指定已有配置，打开后直接进入 OneMem 项目
+python3 src/server.py --env-file .env --console --scope OneMem
+
+# pip 安装（需要包含管理页的版本）
+personal-memory-mcp --console
+
+# 已启用项目隔离的安装，必须选定一个项目
+python3 src/server.py --console --project-config projects.json --project project-a
+```
+
+复制终端输出的**完整链接**到本机浏览器，保留井号后面的临时访问码。该链接在本次启动后有效一小时，可重新打开，请勿转发、截图或贴入聊天。浏览器会从地址栏清除访问码，在当前标签页的会话存储中保留临时凭据。点击退出图标清除此标签页的凭据。要立即使全部链接失效，在启动终端按 Ctrl+C。过期后重新启动。
+
+默认只监听 `127.0.0.1:3790`。端口占用可加 `--port 0` 让系统分配空闲端口。管理页和 MCP 各自独立，关闭管理页不会中断客户端。首版供本机使用，手机截图仅展示窄屏布局。Docker 镜像包含页面资源，Compose 不发布管理端口。
+
+- **记忆**。SQLite 默认显示最近记录，可搜索标题和正文。WeKnora 默认进入全局范围，指定项目时优先展示项目简报。点击左上角的范围名称，输入完整项目名或从已加载范围选择。共享安装的 `--scope` 仅指定初始筛选，项目清单的 `--project` 会锁定范围。项目简报需要具体项目。
+- **核对原文**。选择列表项，可切换正文与原始 Markdown，复制来源 ID 和版本。长文点「继续读取」。原文有变化时重新加载列表，避免拼接不同版本。目录按页加载，WeKnora 会在已读取的目录页内匹配范围和关键词，当前页没有结果时可继续加载。
+- **整理**。指定范围，查看正文相同、标签相同、标题相似、归档候选和至少 90 天未更新的记录。点开候选组并排核对。点击「加载更多」继续扫描。目录扫描结束时仍需关注跨页比较覆盖。页面不会自动合并、删除或归档。
+- **检索测试**。输入任务，选择类型和返回条数，核对顺序、覆盖提示和引用。SQLite 使用本地词法排序。WeKnora 可按需勾选语义召回和模型重排，未应用时查看原因。测试结果代表本次查询，不能证明过去某个客户端调用过这些记忆。
+
+WeKnora 用户可在所选配置或项目设置中增加 `WEKNORA_CONSOLE_URL`，填写不含账号、密码、查询参数和片段的管理前端地址。重启页面后可跳转原生控制台，单独登录管理知识库与模型。此设置不适用于 SQLite。
+
+[桌面记忆页](assets/console-memories.png) · [整理对比](assets/console-review.png) · [检索诊断](assets/console-search.png) · [窄屏布局](assets/console-mobile.png)。示例截图均使用合成数据。
+
+## 在管理页修改记忆
+
+需要写入时，先停止原只读管理页，或为新页面指定其他端口。选择与安装方式相符的一条命令，将示例项目名换成自己的项目。
+
+```bash
+python3 src/server.py --console-write --scope OneMem
+personal-memory-mcp --console-write --scope OneMem
+python3 src/server.py --console-write --project-config projects.json --project project-a
+```
+
+打开新链接，核对右上角「可写模式」和左上角项目名。共享安装的 `--scope` 仅设置启动范围。需要锁定项目时使用项目清单。SQLite 直接使用本地归档。WeKnora 需要配置与活跃库不同的 `WEKNORA_ARCHIVE_KB_ID` 才能编辑、合并、归档和恢复。未配置时仍能新建，知识库和模型仍在原生控制台管理。
+
+1. **新建**　点「记忆 → 新建记忆」，填入类型、标题、标签和正文。出现同名时请打开原记录编辑。发现相似内容时，核对差异后才可勾选单独保存。
+2. **编辑或合并**　从详情点「编辑」。合并可在「整理」中点「合并这组记忆」，也可在记忆页逐条点「加入合并」，选取同一项目、同一类型的 2–10 条记录。整理好正文后点「预览变更」，核对标题、标签及每份原文的差异。确认后旧版本进入归档。
+3. **归档或恢复**　详情点「归档」可移出活跃检索。进入「归档」选择旧版本，点「恢复」。若已有同名活跃记录，先核对两份正文，确认后当前版本会进入归档。
+4. **处理冲突**　预览有效期 10 分钟。记录已变化时刷新并重新预览。WeKnora 索引延迟时点「核对并重试」。若已关页，使用相同配置重新打开可写页，进入「任务与备份 → 待核实的操作」继续。待处理的草稿可能暂存在本机回执目录，请保护该目录。
+
+[编辑确认示例](assets/console-confirm.png) · [任务与备份示例](assets/console-tasks.png)
+
+### 任务、报告和项目备份
+
+- **后台简报**　在具体项目下点「任务与备份 → 新建任务」，输入任务并确认。在另一个终端以相同配置运行 `python3 src/server.py --worker`，或用 `--worker-once` 处理当前队列。使用项目清单时追加 `--project-config projects.json`。刷新查看状态，完成后可看简报，失败后可重新创建。关闭管理页不会启动或停止 worker。
+- **整理报告**　点「更新报告」重新扫描当前范围并保存结果。检查日期和扫描完整性，再点「查看当前整理建议」核对实时记录。若定期提醒使用了 `--reminder-dir`，启动页面时传入同一目录。页面手动更新不会发送通知，定时执行仍由系统调度。
+- **备份**　点「创建备份」并确认，完成后点「下载」。页面列出最近 20 份，旧文件不会自动删除。服务器保存在 `BACKUP_DIR` 下的项目子目录，未设置时使用 OneMem 数据目录下的 `backups/`。备份含明文，请安全存放。
+- **备份范围**　SQLite 的独立数据库包含当前范围内可识别的活跃记忆和归档。WeKnora 的 ZIP 包含当前范围内可识别的活跃 Markdown 和版本清单，建议在写入较少时导出。项目导出不含历史对话、任务、配置或操作回执。页面「恢复」只用于单条归档，整库灾备请另行保存完整数据和配置。
+
+## 查看关系、决策和历史对话
+
+启动只读或可写页面都能浏览这三个入口。菜单只显示当前安装可用的操作。
+
+### 关系图
+
+在「关系图」中搜索并选中一条起点记忆。选择 1–3 层关系，点击图上的节点或下方关系明细查看原文、来源 ID 和版本。窄屏可横向滚动。若只看到起点，请检查正文中是否单独写了一行显式关系，例如下方的依赖关系。将示例 ID 换成同一项目内目标记忆的来源 ID。
+
+```text
+Related-Memory: depends_on target_id
+```
+
+最多展示 12 个节点。已归档、未通过项目或版本核验的目标不会进入图中。若只完成部分核验，页面会提示覆盖不完整。
+
+### 决策时间线
+
+按活跃决策的更新时间、旧版本的归档时间查看已加载的记录。点击「查看被替代的决策」可核对原版本。跳转要求来源带有明确的 `Supersedes`，且前序决策在当前项目已加载、匹配唯一。仅仅同名或时间相邻不会建立关联。点击「加载更多」继续读取。WeKnora 未设置独立归档库时只显示活跃决策。
+
+### 历史对话与导入
+
+SQLite 默认在活跃数据库路径后追加 `.history`，可用 `MEMORY_HISTORY_DB_PATH` 指定独立文件。WeKnora 要先设置独立的 `WEKNORA_HISTORY_KB_ID`，不能与活跃库、归档库共用。修改配置后重启管理页。
+
+1. 使用 `--console-write` 打开页面，选择具体项目，进入「历史对话 → 导入对话」。**文件中的所有对话都将归入所选项目**，导入前先检查是否混入其他项目或私人内容。
+2. 选择 ChatGPT 导出的 `conversations.json` 或包含 `conversations` 数组的标准 JSON。点击「预览导入」，核对项目、消息数、可处理片段数和疑似凭据拦截数。确认后才会写入对应历史库。WeKnora 会将可导入内容发送到配置的历史知识库。
+3. 导入结果分别列出新增、复用、拦截、待核实和失败数量。长消息每 6,000 个字符拆分，片段数可能超过消息数。遇到待核实或失败，可重新导入原文件。页面保留该项目最近一次页面导入的统计。
+4. 在「历史对话」搜索标题或原始消息内容，点开查看消息与原始记录。完整消息存在已加载的上下级时，可点击上一条或后续回复。长消息按片段显示，可按会话标题继续查找。历史对话独立于活跃记忆，无法从这里直接修改活跃库。
+
+页面导入请求上限为 16 MiB，展开后消息合计上限为 64 MiB。较大文件可在本机使用以下命令，按安装方式选择一条。
+
+```bash
+python3 src/server.py --import-history conversations.json --scope OneMem
+python3 src/server.py --import-history conversations.json --project-config projects.json --project project-a
+```
+
+[关系图示例](assets/console-graph.png) · [决策时间线示例](assets/console-timeline.png) · [历史对话示例](assets/console-history.png)

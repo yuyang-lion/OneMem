@@ -21,7 +21,7 @@ def _message_date(value) -> str:
     return "1970-01-01"
 
 
-def normalize_history(payload: object) -> list[tuple[str, str, str]]:
+def normalize_history(payload: object, *, max_bytes: int | None = None) -> list[tuple[str, str, str]]:
     if isinstance(payload, dict):
         payload = payload.get("conversations")
     if not isinstance(payload, list):
@@ -63,6 +63,11 @@ def normalize_history(payload: object) -> list[tuple[str, str, str]]:
                 raise ValueError("Every message must include its content.")
             original = {"conversation_id": conversation_id, "title": title, "node_id": node_id,
                         "parent_id": parent_id, "message": message}
-            records.append((summary_title, _message_date(message.get("create_time")),
-                            json.dumps(original, ensure_ascii=False, sort_keys=True, indent=2)))
+            serialized = json.dumps(original, ensure_ascii=False, sort_keys=True, indent=2)
+            if max_bytes is not None:
+                # A long conversation title is repeated in every normalized message.
+                max_bytes -= len(serialized.encode("utf-8"))
+                if max_bytes < 0:
+                    raise OverflowError("Normalized history exceeds the configured preview budget.")
+            records.append((summary_title, _message_date(message.get("create_time")), serialized))
     return records

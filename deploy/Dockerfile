@@ -1,22 +1,22 @@
 FROM python:3.11-slim
 
 LABEL org.opencontainers.image.title="personal-memory-mcp" \
-      org.opencontainers.image.description="Zero-dependency cross-client AI long-term memory MCP server backed by WeKnora" \
+      org.opencontainers.image.description="Zero-dependency cross-client AI long-term memory MCP server with a choice of SQLite or WeKnora" \
       org.opencontainers.image.licenses="MIT"
 
 RUN addgroup --system app && adduser --system --ingroup app app
 
 WORKDIR /app
-COPY src/server.py src/backup_to_markdown.py src/history_import.py /app/
+COPY src/server.py src/backup_to_markdown.py src/history_import.py src/weknora_receipts.py src/migrate_weknora_receipts.py /app/
+
+COPY src/onemem_console /app/onemem_console
 
 RUN mkdir -p /app/data && chown -R app:app /app
 USER app
 
 ENV MEMORY_MCP_HOST=0.0.0.0 \
     MEMORY_MCP_PORT=3789 \
-    MEMORY_ARCHIVE_STATE_PATH=/app/data/archive-operations.db \
-    MEMORY_JOB_DIR=/app/data/generation-jobs \
-    WEKNORA_VERIFY_SSL=true \
+    MEMORY_DATA_DIR=/app/data \
     PYTHONUNBUFFERED=1
 
 EXPOSE 3789

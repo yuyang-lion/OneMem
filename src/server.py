@@ -17,6 +17,7 @@ import base64
 import binascii
 import datetime
 import difflib
+import errno
 import hashlib
 import hmac
 import http.client
@@ -26,7 +27,6 @@ import os
 import re
 import secrets
 import signal
-import sqlite3
 import ssl
 import sys
 import tempfile
@@ -42,8 +42,13 @@ from contextlib import closing, contextmanager, nullcontext
 from contextvars import ContextVar
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-VERSION = "1.0.2"
+if TYPE_CHECKING:
+    import sqlite3
+    from weknora_receipts import WeKnoraReceipts
+
+VERSION = "1.1.0"
 ARCHIVE_PREFIX = "[OneMem-Archive]"
 CATALOG_LIMIT = 30
 CATALOG_TITLE_CHAR_LIMIT = 160
@@ -92,7 +97,7 @@ DEFAULT_ENV_PATHS = [
     Path.home() / ".config" / "memory-mcp" / ".env",
 ]
 
-_CUSTOM_ENV_FILE: Path | None = None
+_SERVICE_CONFIG: dict | None = None
 _PROJECT_CONFIG: ContextVar[dict | None] = ContextVar("project_config", default=None)
 
 SECRET_PATTERNS = [
@@ -151,6 +156,7 @@ ENV_KEYS = (
     "WEKNORA_ARCHIVE_KB_ID",
     "WEKNORA_HISTORY_KB_ID",
     "WEKNORA_VERIFY_SSL",
+    "WEKNORA_CONSOLE_URL",
     "MEMORY_BACKEND",
     "MEMORY_DB_PATH",
     "MEMORY_HISTORY_DB_PATH",
@@ -201,38 +207,46 @@ def _strip_quotes(val: str) -> str:
     return val
 
 
-def load_config(env_file: Path | None = None) -> dict:
+def load_config(env_file: Path | None = None, *, transport_only: bool = False) -> dict:
     project = _PROJECT_CONFIG.get()
     if project is not None:
         return project.copy()
+    if _SERVICE_CONFIG is not None:
+        return _SERVICE_CONFIG.copy()
     cfg: dict[str, str] = {}
-    paths = list(DEFAULT_ENV_PATHS)
-    explicit = env_file or _CUSTOM_ENV_FILE
+    explicit = env_file
     if not explicit and os.environ.get("MEMORY_MCP_ENV_FILE"):
         explicit = Path(os.environ["MEMORY_MCP_ENV_FILE"])
-    if explicit:
-        paths = [explicit] + paths
-
-    for p in reversed(paths):
-        try:
-            if not (p.exists() and p.is_file()):
-                continue
-            lines = p.read_text(encoding="utf-8").splitlines()
-        except OSError:
+    # Never fill an installation's missing choices or credentials from another .env.
+    for p in ([explicit] if explicit else DEFAULT_ENV_PATHS):
+        if not explicit and not p.is_file():
             continue
+        lines = p.read_text(encoding="utf-8").splitlines()
         for line in lines:
             line = line.strip()
             if not line or line.startswith("#") or "=" not in line:
                 continue
             k, v = line.split("=", 1)
-            cfg[k.strip()] = _strip_quotes(v)
+            if k.strip() in ENV_KEYS:
+                cfg[k.strip()] = _strip_quotes(v)
+        if explicit or cfg:
+            break
+    if not transport_only and cfg.get("MEMORY_BACKEND") and os.environ.get("MEMORY_BACKEND"):
+        if uses_sqlite(cfg) != uses_sqlite(os.environ):
+            raise ValueError("MEMORY_BACKEND conflicts with the selected environment file.")
     for key in ENV_KEYS:
         if os.environ.get(key) is not None and os.environ.get(key) != "":
             cfg[key] = os.environ[key]
-    return cfg
+    if transport_only:
+        return {k: v for k, v in cfg.items() if k in ("MEMORY_MCP_HOST", "MEMORY_MCP_PORT")}
+    if uses_sqlite(cfg):
+        return {k: v for k, v in cfg.items() if not k.startswith("WEKNORA_") and k != "MEMORY_ARCHIVE_STATE_PATH"}
+    return {k: v for k, v in cfg.items() if k not in ("MEMORY_DB_PATH", "MEMORY_HISTORY_DB_PATH")}
 
 
 def validate_config(cfg: dict) -> list[str]:
+    if uses_sqlite(cfg):
+        return []
     missing = []
     for key in ("WEKNORA_BASE_URL", "WEKNORA_API_KEY", "WEKNORA_KB_ID"):
         val = (cfg.get(key) or "").strip()
@@ -242,7 +256,10 @@ def validate_config(cfg: dict) -> list[str]:
 
 
 def uses_sqlite(cfg: dict) -> bool:
-    return (cfg.get("MEMORY_BACKEND") or "weknora").strip().lower() == "sqlite"
+    name = (cfg.get("MEMORY_BACKEND") or "").strip().lower() or "weknora"
+    if name not in ("sqlite", "weknora"):
+        raise ValueError("MEMORY_BACKEND must be sqlite or weknora.")
+    return name == "sqlite"
 
 
 def has_secret(text: str) -> bool:
@@ -520,7 +537,7 @@ class ArchiveWriteRejected(RuntimeError):
         self.status = status
 
 
-class ArchiveLog:
+class SQLiteArchiveLog:
     """Store previews and mutation receipts without storing memory bodies."""
 
     def __init__(self, path: Path, scope: str):
@@ -536,6 +553,7 @@ class ArchiveLog:
             )
 
     def connect(self) -> sqlite3.Connection:
+        import sqlite3
         return sqlite3.connect(str(self.path), timeout=10)
 
     def _load(self, conn: sqlite3.Connection, stage: str, key: str) -> dict | None:
@@ -566,31 +584,26 @@ class ArchiveLog:
         with closing(self.connect()) as db, db:
             return self._insert(db, stage, key, value)
 
-    def forget(self, stage: str, key: str, value: dict) -> None:
-        with closing(self.connect()) as conn, conn:
-            conn.execute(
-                "DELETE FROM memory_archive_operations WHERE scope=? AND stage=? AND key=? AND value=?",
-                (self.scope, stage, key, json.dumps(value, ensure_ascii=False)),
-            )
 
-    def reserve(self, stage: str, keys: list[str], owner: dict) -> bool:
-        with closing(self.connect()) as conn, conn:
-            conn.execute("BEGIN IMMEDIATE")
-            if any(self._load(conn, stage, key) not in (None, owner) for key in keys):
-                return False
-            for key in keys:
-                self._insert(conn, stage, key, owner)
-            return True
+def _data_directory() -> Path:
+    return Path(os.environ.get("MEMORY_DATA_DIR") or "~/.config/memory-mcp").expanduser()
 
 
-def archive_log(backend) -> ArchiveLog:
+def _receipt_prefix(cfg: dict) -> Path:
+    return Path(cfg.get("MEMORY_ARCHIVE_STATE_PATH") or _data_directory() / "archive-operations.db").expanduser()
+
+
+def archive_log(backend):
     if backend.name == "sqlite":
-        return ArchiveLog(backend.path, "sqlite")
+        return SQLiteArchiveLog(backend.path, "sqlite")
+    if backend.name != "weknora":
+        raise ValueError("Unknown operation journal backend.")
+    from weknora_receipts import WeKnoraReceipts, receipt_directory
+
     cfg = backend.cfg
-    path = cfg.get("MEMORY_ARCHIVE_STATE_PATH") or "~/.config/memory-mcp/archive-operations.db"
     scope = _digest(cfg.get("WEKNORA_BASE_URL", "").rstrip("/"), cfg["WEKNORA_KB_ID"],
                     (cfg.get("WEKNORA_ARCHIVE_KB_ID") or "").strip())
-    return ArchiveLog(Path(path).expanduser(), scope)
+    return WeKnoraReceipts(receipt_directory(_receipt_prefix(cfg)), scope)
 
 
 def _restore_conflicts(active: list[dict], entry: dict, current_id: str) -> dict | None:
@@ -649,8 +662,11 @@ def _merge_result(key: str, plan: dict, doc_id: str, sources: list[dict], *, act
 
 class WeKnoraBackend:
     name = "weknora"
+    storage_errors = (RuntimeError, OSError, ValueError)
 
     def __init__(self, cfg: dict, *, read_deadline: float | None = None):
+        if uses_sqlite(cfg):
+            raise ValueError("Cannot open WeKnora in a SQLite installation.")
         self.cfg = cfg
         self.read_deadline = read_deadline
 
@@ -782,7 +798,7 @@ class WeKnoraBackend:
             return None
         if kb_id == self.cfg["WEKNORA_KB_ID"]:
             raise RuntimeError("The WeKnora archive must be a separate knowledge base.")
-        return WeKnoraBackend({**self.cfg, "WEKNORA_KB_ID": kb_id})
+        return WeKnoraBackend({**self.cfg, "WEKNORA_KB_ID": kb_id}, read_deadline=self.read_deadline)
 
     def _knowledge_document(self, doc_id: str, *, exclude_foreign: bool = False) -> dict | None:
         st, res = self._read_request(f"/api/v1/knowledge/{urllib.parse.quote(doc_id, safe='')}")
@@ -841,7 +857,7 @@ class WeKnoraBackend:
         return None
 
     def _operation_document(
-        self, log: ArchiveLog, stage: str, key: str, title: str, body: str, *, status: str,
+        self, log: WeKnoraReceipts, stage: str, key: str, title: str, body: str, *, status: str,
     ) -> tuple[str, dict]:
         receipt = log.get(stage, key)
         if not receipt:
@@ -874,7 +890,7 @@ class WeKnoraBackend:
     def _snapshot_key(self, doc_id: str, revision: str) -> str:
         return _digest(doc_id, revision)
 
-    def _save_verified_snapshot(self, archive, log: ArchiveLog, doc_id: str, live: dict) -> str:
+    def _save_verified_snapshot(self, archive, log: WeKnoraReceipts, doc_id: str, live: dict) -> str:
         title = f"{ARCHIVE_PREFIX} {doc_id} {live['title']}"
         body = json.dumps({"title": live["title"], "content": live["content"]}, ensure_ascii=False)
         key = self._snapshot_key(doc_id, _revision(live))
@@ -920,7 +936,7 @@ class WeKnoraBackend:
         return {"status": "pending", "archive_id": archive_id,
                 "message": "The archive was saved. Active removal is not yet confirmed. Retry the same operation."}
 
-    def archive_active(self, archive, log: ArchiveLog, doc_id: str, revision: str) -> dict:
+    def archive_active(self, archive, log: WeKnoraReceipts, doc_id: str, revision: str) -> dict:
         live = self._manual_doc(doc_id)
         if live is None:
             receipt = log.get("archive_snapshot", self._snapshot_key(doc_id, revision))
@@ -933,7 +949,7 @@ class WeKnoraBackend:
         archive_id = self._save_verified_snapshot(archive, log, doc_id, live)
         return self._remove_archived(doc_id, revision, archive_id)
 
-    def _replacement_snapshot(self, archive, log: ArchiveLog, current_id: str, revision: str) -> str:
+    def _replacement_snapshot(self, archive, log: WeKnoraReceipts, current_id: str, revision: str) -> str:
         receipt = log.get("archive_snapshot", self._snapshot_key(current_id, revision))
         if receipt:
             saved = self.read_archive(receipt["doc_id"])
@@ -945,7 +961,7 @@ class WeKnoraBackend:
             raise ArchivePending("The current memory changed before it could be archived.")
         return self._save_verified_snapshot(archive, log, current_id, live)
 
-    def restore_active(self, archive, log: ArchiveLog, entry: dict, current_id: str, key: str) -> dict:
+    def restore_active(self, archive, log: WeKnoraReceipts, entry: dict, current_id: str, key: str) -> dict:
         if receipt := log.get("restore_done", key):
             return receipt
         title = entry["title"]
@@ -966,6 +982,8 @@ class WeKnoraBackend:
                 live = self._manual_doc(current_id) if current_id else None
                 if current_id and (live is None or _restore_conflicts([{**live, "id": current_id}], entry, current_id)):
                     return {"error": "The current memory changed. Check it again before restoring."}
+                if current_id and entry.get("expected_current") and _revision(live) != entry["expected_current"]:
+                    return {"action": "needs_review"}
                 plan, _ = log.remember("restore_plan", key, {
                     "archive_revision": _revision(entry), "current_revision": _revision(live) if live else None,
                 })
@@ -1002,7 +1020,7 @@ class WeKnoraBackend:
             ):
                 log.forget("restore_target", target, owner)
 
-    def merge_active(self, archive, log: ArchiveLog, key: str, plan: dict, draft: dict, body: str) -> dict:
+    def merge_active(self, archive, log: WeKnoraReceipts, key: str, plan: dict, draft: dict, body: str) -> dict:
         if receipt := log.get("merge_done", key):
             return receipt
         sources = plan["sources"]
@@ -1126,7 +1144,7 @@ class WeKnoraBackend:
         return {"archive_id": archive_id, "original_doc_id": old_id, "title": title,
                 "content": body["content"], "archived_at": doc["created_at"]}
 
-    def search(self, query: str, top_k: int) -> list[dict]:
+    def search(self, query: str, top_k: int, *, diagnostics: dict | None = None) -> list[dict]:
         kb_id = self.cfg["WEKNORA_KB_ID"]
         path = f"/api/v1/knowledge-bases/{kb_id}/hybrid-search"
         params = {"query_text": query, "match_count": max(top_k * 2, 10)}
@@ -1134,7 +1152,15 @@ class WeKnoraBackend:
         if st in (404, 405, 501):
             # Older WeKnora deployments may only expose the GET endpoint.
             st, res = api_request(self.cfg, "GET", f"{path}?{urllib.parse.urlencode(params)}")
-        if st != 200 or not isinstance(res, dict) or res.get("success") is False:
+        # Only interactive recall may degrade. Merge verification must stay strict.
+        if diagnostics is not None and st in (500, 502, 503, 504):
+            st, res = api_request(self.cfg, "POST", path, {
+                **params, "disable_vector_match": True, "skip_context_enrichment": True,
+            }, retry=False)
+            diagnostics.update(search_mode="keyword", warning="WeKnora hybrid search unavailable. Keyword results only.")
+        if st != 200 or not isinstance(res, dict) or res.get("success") is False or "data" not in res:
+            if diagnostics is not None:
+                raise RuntimeError(f"WeKnora search failed (HTTP {st}).")
             return []
         return self._search_results(res)
 
@@ -1221,7 +1247,7 @@ class WeKnoraBackend:
 
 def _sqlite_database_path(cfg: dict) -> Path:
     raw = (cfg.get("MEMORY_DB_PATH") or "").strip()
-    return Path(raw).expanduser() if raw else Path.home() / ".config" / "memory-mcp" / "memory.db"
+    return Path(raw).expanduser() if raw else _data_directory() / "memory.db"
 
 
 class SQLiteBackend:
@@ -1230,16 +1256,21 @@ class SQLiteBackend:
     name = "sqlite"
 
     def __init__(self, cfg: dict):
+        if cfg.get("MEMORY_BACKEND") and not uses_sqlite(cfg):
+            raise ValueError("Cannot open SQLite in a WeKnora installation.")
+        import sqlite3
+        self.driver = sqlite3
+        self.storage_errors = (RuntimeError, OSError, ValueError, sqlite3.Error)
         self.path = _sqlite_database_path(cfg)
         self._init_schema()
 
     def _connect(self) -> sqlite3.Connection:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(str(self.path), timeout=10)
-        conn.row_factory = sqlite3.Row
+        conn = self.driver.connect(str(self.path), timeout=10)
+        conn.row_factory = self.driver.Row
         try:
             conn.execute("PRAGMA journal_mode=WAL")
-        except sqlite3.DatabaseError:
+        except self.driver.DatabaseError:
             pass
         return conn
 
@@ -1267,7 +1298,7 @@ class SQLiteBackend:
                 conn.execute(
                     "CREATE VIRTUAL TABLE IF NOT EXISTS docs_fts USING fts5(title, content, tokenize='trigram')"
                 )
-            except sqlite3.OperationalError:
+            except self.driver.OperationalError:
                 self.fts = False  # FTS5/trigram unavailable -> LIKE fallback
             conn.commit()
         finally:
@@ -1356,7 +1387,7 @@ class SQLiteBackend:
         try:
             self._insert_doc(conn, new_id, title, body)
             conn.commit()
-        except sqlite3.Error as e:
+        except self.driver.Error as e:
             conn.rollback()
             return None, f"SQLite write failed: {e}"
         finally:
@@ -1377,7 +1408,7 @@ class SQLiteBackend:
             self._remove_doc(conn, row[0], doc_id)
             conn.commit()
             return 200
-        except sqlite3.Error:
+        except self.driver.Error:
             conn.rollback()
             return 500
         finally:
@@ -1414,7 +1445,7 @@ class SQLiteBackend:
         if not archived or archived["title"] != row["title"] or archived["content"] != row["content"]:
             raise RuntimeError("The archived original does not match the active memory.")
 
-    def archive_active(self, _archive, _log: ArchiveLog, doc_id: str, revision: str) -> dict:
+    def archive_active(self, _archive, _log: SQLiteArchiveLog, doc_id: str, revision: str) -> dict:
         with closing(self._connect()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute("SELECT rowid,title,content FROM docs WHERE id=?", (doc_id,)).fetchone()
@@ -1431,7 +1462,7 @@ class SQLiteBackend:
             self._remove_doc(conn, row["rowid"], doc_id)
             return {"status": "archived", "archive_id": doc_id}
 
-    def restore_active(self, _archive, log: ArchiveLog, entry: dict, current_id: str, key: str) -> dict:
+    def restore_active(self, _archive, log: SQLiteArchiveLog, entry: dict, current_id: str, key: str) -> dict:
         title, content = entry["title"], entry["content"]
         with closing(self._connect()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -1441,6 +1472,8 @@ class SQLiteBackend:
                 return conflict
             if current_id:
                 row = conn.execute("SELECT rowid,title,content FROM docs WHERE id=?", (current_id,)).fetchone()
+                if entry.get("expected_current") and _revision(row) != entry["expected_current"]:
+                    return {"action": "needs_review"}
                 self._archive_row(conn, current_id, row)
             new_id = uuid.uuid4().hex
             self._insert_doc(conn, new_id, title, content)
@@ -1454,7 +1487,7 @@ class SQLiteBackend:
         where = "title=? OR (" + SQLITE_PROFILE_FILTER + ")" if _is_profile(title) else "title=?"
         return [dict(row) for row in conn.execute("SELECT id,title,content FROM docs WHERE " + where, (title,))]
 
-    def merge_active(self, _archive, log: ArchiveLog, key: str, plan: dict, draft: dict, body: str) -> dict:
+    def merge_active(self, _archive, log: SQLiteArchiveLog, key: str, plan: dict, draft: dict, body: str) -> dict:
         sources = plan["sources"]
         identity = (draft["type"], draft["scope"])
         with closing(self._connect()) as conn, conn:
@@ -1526,7 +1559,7 @@ class SQLiteBackend:
                         "ORDER BY bm25(docs_fts) LIMIT ?",
                         (match, limit),
                     ).fetchall()
-                except sqlite3.OperationalError:
+                except self.driver.OperationalError:
                     rows = []
             if not rows:  # short CJK terms / no FTS / no hits
                 clause = " OR ".join(["title LIKE ? OR content LIKE ?"] * len(terms))
@@ -1659,7 +1692,10 @@ def tool_search(args: dict) -> dict:
         return {"error": "query is required"}
 
     cleaned = []
-    for it in be.search(query, top_k):
+    diagnostics = {}
+    hits = (be.search(query, top_k, diagnostics=diagnostics) if isinstance(be, WeKnoraBackend)
+            else be.search(query, top_k))
+    for it in hits:
         title = it.get("title") or ""
         if prefix_filter and not title.startswith(prefix_filter):
             continue
@@ -1673,7 +1709,7 @@ def tool_search(args: dict) -> dict:
         )
         if len(cleaned) >= top_k:
             break
-    return {"query": query, "type_filter": type_filter or "all", "results": cleaned}
+    return {"query": query, "type_filter": type_filter or "all", "results": cleaned, **diagnostics}
 
 
 def _write_replacement(be, title: str, body: str, old_doc_id: str | None):
@@ -1817,7 +1853,7 @@ def tool_merge_commit(args: dict) -> dict:
         return backend.merge_active(archive, log, key, plan, draft, _draft_body(draft, plan["date"]))
     except ArchivePending as error:
         return {"action": "pending", "preview_id": key, "message": str(error)}
-    except (OSError, sqlite3.Error, RuntimeError, ValueError) as error:
+    except backend.storage_errors as error:
         return {"error": str(error), "preview_id": key}
 
 
@@ -1974,7 +2010,7 @@ def tool_archive_preview(args: dict) -> dict:
                 item.update(status="missing", message="Active memory not found.")
             else:
                 item.update(status="ready", title=live["title"], revision=_revision(live))
-        except (RuntimeError, OSError, ValueError, sqlite3.Error) as error:
+        except backend.storage_errors as error:
             item.update(status="unavailable", message=str(error))
         items.append(item)
     preview_id = uuid.uuid4().hex
@@ -2017,7 +2053,7 @@ def tool_archive_commit(args: dict) -> dict:
                 result.update(status="blocked", message=blocked)
             except ArchivePending as error:
                 result.update(status="pending", message=str(error))
-            except (RuntimeError, OSError, ValueError, sqlite3.Error) as error:
+            except backend.storage_errors as error:
                 result.update(status="failed", message=str(error))
             if result["status"] in ("pending", "failed") and backend.name == "weknora":
                 try:
@@ -2039,7 +2075,7 @@ def tool_archive_list(args: dict) -> dict:
     return {"total": len(entries), "memories": entries}
 
 
-def tool_restore(args: dict) -> dict:
+def tool_restore(args: dict, *, expected_entry=None, expected_current=None) -> dict:
     archive_id = str(args.get("archive_id") or "").strip()
     current_id = str(args.get("current_doc_id") or "").strip()
     request_id = args.get("request_id", "")
@@ -2057,6 +2093,10 @@ def tool_restore(args: dict) -> dict:
         entry = be.read_archive(archive_id)
         if not entry:
             return {"error": "Archived memory not found."}
+        if expected_entry and _revision(entry) != expected_entry:
+            return {"action": "needs_review"}
+        if expected_current:
+            entry = {**entry, "expected_current": expected_current}
         if has_secret(entry["title"] + "\n" + entry["content"]):
             return {"error": "Refused: archived memory contains a potential credential."}
         return be.restore_active(archive, log, entry, current_id, key)
@@ -2135,11 +2175,15 @@ def _sqlite_memory_snapshot(path: Path, timeout: float):
         yield None
         return
     uri = path.resolve().as_uri() + "?mode=ro"
-    with closing(sqlite3.connect(uri, uri=True, timeout=timeout)) as conn:
-        conn.row_factory = sqlite3.Row
-        conn.execute("BEGIN")
-        table = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='docs'").fetchone()
-        yield conn if table else None
+    import sqlite3
+    try:
+        with closing(sqlite3.connect(uri, uri=True, timeout=timeout)) as conn:
+            conn.row_factory = sqlite3.Row
+            conn.execute("BEGIN")
+            table = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='docs'").fetchone()
+            yield conn if table else None
+    except sqlite3.Error as error:
+        raise OSError(str(error)) from error
 
 
 def _sqlite_review_page(
@@ -2219,7 +2263,7 @@ def _review_item(doc: dict | None, doc_id: str, scope: str) -> tuple[dict | None
     header = doc["content"].split("\n\n", 2)[1].partition("\n")[0]
     predecessor = re.search(r" \| Supersedes: ([^|\s]+) \| Updated:", header)
     record = {"doc_id": doc_id, "title": doc["title"][:CATALOG_TITLE_CHAR_LIMIT], "type": identity[0],
-              "scope": scope, "updated_at": updated.isoformat() if updated else None}
+              "scope": scope, "revision": _revision(doc), "updated_at": updated.isoformat() if updated else None}
     body = " ".join(data["body"].split()).casefold()
     return {"record": record, "updated": updated, "fingerprint": _digest(body) if body else None,
             "tags": sorted({tag.strip().casefold() for tag in data["tags"] or [] if 2 <= len(tag.strip()) <= 64}),
@@ -2278,7 +2322,7 @@ def _review_prior_items(
                 issue = issue or "prior_document_unavailable"
     except ReviewCatalogChanged:
         return [], {"examined_prior": examined, "complete": False, "issue": "catalog_changed"}
-    except (OSError, ValueError, RuntimeError, sqlite3.Error, KeyError):
+    except (OSError, ValueError, RuntimeError, KeyError):
         issue = "prior_catalog_read_failed"
     return items, {"examined_prior": examined, "complete": issue is None, "issue": issue}
 
@@ -2314,7 +2358,7 @@ def load_project_profiles(path: Path) -> dict[str, dict]:
     common = {"MEMORY_MCP_LANG", "MEMORY_MCP_TOKEN", "MEMORY_JOB_DIR"}
     sqlite_keys = {"MEMORY_DB_PATH", "MEMORY_HISTORY_DB_PATH"}
     weknora_keys = {"WEKNORA_BASE_URL", "WEKNORA_API_KEY", "WEKNORA_KB_ID", "WEKNORA_ARCHIVE_KB_ID",
-                    "WEKNORA_HISTORY_KB_ID", "WEKNORA_VERIFY_SSL", "MEMORY_ARCHIVE_STATE_PATH"}
+                    "WEKNORA_HISTORY_KB_ID", "WEKNORA_VERIFY_SSL", "WEKNORA_CONSOLE_URL", "MEMORY_ARCHIVE_STATE_PATH"}
     allowed = common | (sqlite_keys if backend == "sqlite" else weknora_keys)
     config = {}
     tokens = set()
@@ -2491,7 +2535,7 @@ def tool_review(args: dict, *, cfg: dict | None = None, deadline: float | None =
         rows = []
         restart = True
         issue = "catalog_changed"
-    except (OSError, ValueError, RuntimeError, sqlite3.Error, KeyError):
+    except (OSError, ValueError, RuntimeError, KeyError):
         rows = []
         issue = "catalog_read_failed"
     for row in rows:
@@ -2625,6 +2669,12 @@ class _ReviewWebhookNoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def review_report_path(cfg: dict, scope: str, directory: Path) -> Path:
+    sqlite_path = _sqlite_database_path(cfg).resolve() if uses_sqlite(cfg) else None
+    target = _project_catalog_target(cfg, scope, sqlite_path)
+    return directory.expanduser() / f"review-{target[:16]}.json"
+
+
 def run_review_reminder(scope: str, directory: Path, max_pages: int) -> int:
     cfg = load_config()
     webhook = cfg.get("MEMORY_REVIEW_WEBHOOK_URL", "").strip()
@@ -2641,7 +2691,7 @@ def run_review_reminder(scope: str, directory: Path, max_pages: int) -> int:
             return 1
     report = _collect_review_reminder(scope, cfg, max_pages)
     try:
-        path = directory.expanduser() / f"review-{_digest(scope)[:16]}.json"
+        path = review_report_path(cfg, scope, directory)
         _write_json_snapshot(path, report)
     except (OSError, ValueError):
         print("Could not write the review report to the configured directory.", file=sys.stderr)
@@ -2674,7 +2724,7 @@ def run_review_reminder(scope: str, directory: Path, max_pages: int) -> int:
     return 0 if report["complete"] else 1
 
 
-PROJECT_READ_ERRORS = (OSError, ValueError, RuntimeError, sqlite3.Error, http.client.HTTPException)
+PROJECT_READ_ERRORS = (OSError, ValueError, RuntimeError, http.client.HTTPException)
 PROJECT_SECTION_NAMES = ("overview", "decisions", "continuation_sources", "playbooks")
 
 
@@ -3268,7 +3318,7 @@ _GRAPH_NODE_LIMIT = 12
 _GRAPH_READ_LIMIT = PROJECT_DETAIL_LIMIT - _GRAPH_NODE_LIMIT
 
 
-def tool_graph_retrieve(args: dict) -> dict:
+def tool_graph_retrieve(args: dict, *, cfg: dict | None = None) -> dict:
     try:
         scope = _project_scope(args.get("scope"))
         roots = args.get("root_ids")
@@ -3281,7 +3331,7 @@ def tool_graph_retrieve(args: dict) -> dict:
             raise ValueError("depth must be an integer from 1 to 3.")
     except ValueError as error:
         return {"error": str(error)}
-    view = ProjectMemoryRead(load_config())
+    view = ProjectMemoryRead(load_config() if cfg is None else cfg)
     pending = deque((doc_id, 0) for doc_id in dict.fromkeys(roots))
     scheduled = set(roots)
     records = {}
@@ -3358,6 +3408,7 @@ def _history_config(cfg: dict) -> dict:
 
 
 def _sqlite_history_search(path: Path, scope: str, query: str, top_k: int) -> dict:
+    import sqlite3
     terms = list(dict.fromkeys(query.split()))[:30]
     phrases = [term for term in terms if len(term) >= 3]
     rows = []
@@ -3403,7 +3454,7 @@ def tool_history_search(args: dict) -> dict:
     if uses_sqlite(cfg):
         try:
             return _sqlite_history_search(_sqlite_database_path(cfg), scope, query, top_k)
-        except (OSError, sqlite3.Error):
+        except OSError:
             return {"scope": scope, "query": query, "status": "unavailable", "results": []}
     return _scoped_search({"scope": scope, "query": query, "top_k": top_k}, cfg=cfg)
 
@@ -3440,6 +3491,14 @@ def import_history(path: Path, scope: str, cfg: dict) -> dict:
         raise ValueError("Choose the authorized project scope for history import.")
     with path.open(encoding="utf-8") as stream:
         records = normalize_history(json.load(stream))
+    return import_history_records(records, scope, cfg)
+
+
+def import_history_records(records: list, scope: str, cfg: dict) -> dict:
+    """Import normalized messages using the same isolation and receipts for CLI and console."""
+    scope = _project_scope(scope)
+    if scope == "global" or cfg.get("MEMORY_PROJECT_SCOPE", scope) != scope:
+        raise ValueError("Choose the authorized project scope for history import.")
     cfg = _history_config(cfg)
     summary = {"messages": len(records), "saved": 0, "reused": 0, "blocked": 0, "pending": 0, "failed": 0}
     documents = _history_documents(records, scope, summary)
@@ -3452,18 +3511,22 @@ def import_history(path: Path, scope: str, cfg: dict) -> dict:
             pass
         else:
             os.close(fd)
-        backend = SQLiteBackend(cfg)
-        with closing(backend._connect()) as conn, conn:
-            conn.execute("BEGIN IMMEDIATE")
-            for key, title, body in documents:
-                row = conn.execute("SELECT title,content FROM docs WHERE id=?", (key,)).fetchone()
-                if row is None:
-                    backend._insert_doc(conn, key, title, body)
-                    summary["saved"] += 1
-                elif (row["title"], row["content"]) == (title, body):
-                    summary["reused"] += 1
-                else:
-                    summary["failed"] += 1
+        import sqlite3
+        try:
+            backend = SQLiteBackend(cfg)
+            with closing(backend._connect()) as conn, conn:
+                conn.execute("BEGIN IMMEDIATE")
+                for key, title, body in documents:
+                    row = conn.execute("SELECT title,content FROM docs WHERE id=?", (key,)).fetchone()
+                    if row is None:
+                        backend._insert_doc(conn, key, title, body)
+                        summary["saved"] += 1
+                    elif (row["title"], row["content"]) == (title, body):
+                        summary["reused"] += 1
+                    else:
+                        summary["failed"] += 1
+        except sqlite3.Error as error:
+            raise ValueError(str(error)) from error
         return summary
 
     backend = WeKnoraBackend(cfg)
@@ -3483,7 +3546,7 @@ def import_history(path: Path, scope: str, cfg: dict) -> dict:
 
 
 def _generation_directory(cfg: dict) -> Path:
-    root = Path(cfg.get("MEMORY_JOB_DIR") or "~/.config/memory-mcp/generation-jobs").expanduser()
+    root = Path(cfg.get("MEMORY_JOB_DIR") or _data_directory() / "generation-jobs").expanduser()
     sqlite_path = _sqlite_database_path(cfg).resolve() if uses_sqlite(cfg) else None
     target = _project_catalog_target(cfg, cfg.get("MEMORY_PROJECT_SCOPE", ""), sqlite_path)
     return root / target
@@ -3491,18 +3554,26 @@ def _generation_directory(cfg: dict) -> Path:
 
 @contextmanager
 def _generation_lock(path: Path, *, blocking: bool = True):
-    import fcntl
-
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    fd = os.open(path.with_suffix(".lock"), os.O_WRONLY | os.O_CREAT, 0o600)
+    fd = os.open(path.with_suffix(".lock"), os.O_RDWR | os.O_CREAT, 0o600)
     try:
-        mode = fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB
-        try:
-            fcntl.flock(fd, mode)
-        except BlockingIOError:
-            yield False
+        if os.name == "nt":
+            import msvcrt
+            try:
+                msvcrt.locking(fd, msvcrt.LK_LOCK if blocking else msvcrt.LK_NBLCK, 1)
+            except OSError as exc:
+                if blocking or exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                    raise
+                yield False
+                return
         else:
-            yield True
+            import fcntl
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                yield False
+                return
+        yield True
     finally:
         os.close(fd)
 
@@ -3599,6 +3670,9 @@ def _run_pending_generation(cfg: dict) -> None:
 
 
 def run_generation_worker(configs: Iterable[dict], *, once: bool, interval: int) -> int:
+    configs = list(configs)
+    if len({uses_sqlite(cfg) for cfg in configs}) != 1:
+        raise ValueError("A generation worker must use exactly one backend.")
     try:
         while True:
             for cfg in configs:
@@ -4090,6 +4164,11 @@ def _handle_rpc(msg: dict) -> dict | None:
 
 
 def run_stdio():
+    # Windows pipes otherwise inherit a locale-dependent code page.
+    if os.name == "nt":
+        for stream in (sys.stdin, sys.stdout):
+            if hasattr(stream, "reconfigure"):
+                stream.reconfigure(encoding="utf-8")
     for line in sys.stdin:
         line = line.strip()
         if not line:
@@ -4213,6 +4292,12 @@ def run_check() -> int:
         else:
             print("[OK] MEMORY_MCP_TOKEN is configured.")
         return 0
+    from weknora_receipts import receipt_directory
+    try:
+        receipt_directory(_receipt_prefix(cfg))
+    except ValueError as error:
+        print(f"[FAIL] {error}", file=sys.stderr)
+        return 1
     missing = validate_config(cfg)
     if missing:
         print(f"[FAIL] Missing or placeholder config: {', '.join(missing)}", file=sys.stderr)
@@ -4248,11 +4333,14 @@ def run_check() -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    global _CUSTOM_ENV_FILE
+    global _SERVICE_CONFIG
     parser = argparse.ArgumentParser(
         prog="personal-memory-mcp",
         description="OneMem — Cross-Client AI Long-Term Memory MCP Server (WeKnora / SQLite, zero external dependencies).",
     )
+    console_mode = parser.add_mutually_exclusive_group()
+    console_mode.add_argument("--console-write", action="store_true", help="Start the local console with confirmed writes")
+    console_mode.add_argument("--console", action="store_true", help="Open a read-only local console on 127.0.0.1 (port 3790)")
     parser.add_argument("--http", action="store_true", help="Run in Streamable HTTP mode instead of stdio")
     parser.add_argument("--host", help="Override HTTP bind host (default: MEMORY_MCP_HOST or 127.0.0.1)")
     parser.add_argument("--port", type=int, help="Override HTTP bind port (default: MEMORY_MCP_PORT or 3789)")
@@ -4260,11 +4348,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--project-config", type=Path, help="Use an isolated project manifest")
     parser.add_argument("--project", metavar="SCOPE", help="Select a project from the manifest for a local command")
     parser.add_argument("--import-history", type=Path, metavar="FILE", help="Import a conversation JSON export")
-    parser.add_argument("--scope", help="Exact destination scope for history import on a shared installation")
+    parser.add_argument("--scope", help="Initial console scope or exact history import destination")
     parser.add_argument("--worker", action="store_true", help="Run the persistent generation worker")
     parser.add_argument("--worker-once", action="store_true", help="Process the currently ready generation jobs and exit")
     parser.add_argument("--worker-interval", type=int, default=5, metavar="SECONDS", help="Generation poll interval (default: 5)")
-    parser.add_argument("--check", action="store_true", help="Validate configuration and WeKnora connectivity")
+    parser.add_argument("--check", action="store_true", help="Validate the selected storage backend")
     parser.add_argument("--generate-token", action="store_true", help="Generate a cryptographically random Bearer token")
     parser.add_argument("--review-reminder", metavar="SCOPE", help="Run a read-only review and emit a reminder if needed")
     parser.add_argument("--reminder-dir", type=Path, help="Review report directory (default: ~/.config/memory-mcp/reviews)")
@@ -4276,16 +4364,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--version", action="version", version=f"personal-memory-mcp {VERSION}")
     args = parser.parse_args(argv)
 
-    if args.env_file:
-        _CUSTOM_ENV_FILE = args.env_file
-    commands = (args.http, args.check, args.generate_token, args.import_history is not None,
+    args.console = args.console or args.console_write
+    commands = (args.console, args.http, args.check, args.generate_token, args.import_history is not None,
                 args.worker, args.worker_once, args.refresh_project is not None, args.review_reminder is not None)
     if sum(commands) > 1:
         parser.error("Select one server or maintenance command.")
     if not 1 <= args.worker_interval <= 3600:
         parser.error("--worker-interval must be between 1 and 3600 seconds.")
-    if args.scope is not None and args.import_history is None:
-        parser.error("--scope is only used with --import-history.")
+    if args.scope is not None and args.import_history is None and not args.console:
+        parser.error("--scope requires --console or --import-history.")
     profiles = None
     if args.project_config is not None:
         try:
@@ -4299,13 +4386,19 @@ def main(argv: list[str] | None = None) -> int:
     if args.project and any(scope is not None and scope != args.project
                             for scope in (args.scope, args.refresh_project, args.review_reminder)):
         parser.error("The command scope must match --project.")
-    if args.worker or args.worker_once:
-        configs = ([profiles[args.project]] if args.project else list(profiles.values())) if profiles else [load_config()]
-        return run_generation_worker(configs, once=args.worker_once, interval=args.worker_interval)
+    if not args.generate_token and (not profiles or args.http):
+        try:
+            _SERVICE_CONFIG = load_config(args.env_file, transport_only=bool(profiles))
+        except (OSError, ValueError) as error:
+            parser.error(f"Cannot load installation configuration. {error}")
     token = _PROJECT_CONFIG.set(profiles[args.project]) if args.project else None
     try:
+        if args.worker or args.worker_once:
+            configs = list(profiles.values()) if profiles and not args.project else [load_config()]
+            return run_generation_worker(configs, once=args.worker_once, interval=args.worker_interval)
         return _run_command(args, parser, profiles)
     finally:
+        _SERVICE_CONFIG = None
         if token is not None:
             _PROJECT_CONFIG.reset(token)
 
@@ -4313,8 +4406,22 @@ def main(argv: list[str] | None = None) -> int:
 def _run_command(args, parser, profiles: dict | None) -> int:
     if args.refresh_project is None and (args.refresh_dir is not None or args.refresh_interval is not None):
         parser.error("--refresh-dir and --refresh-interval require --refresh-project.")
-    if args.review_reminder is None and (args.reminder_dir is not None or args.reminder_max_pages is not None):
-        parser.error("--reminder-dir and --reminder-max-pages require --review-reminder.")
+    if args.review_reminder is None and ((args.reminder_dir is not None and not args.console) or args.reminder_max_pages is not None):
+        parser.error("--reminder-dir requires a console or --review-reminder. --reminder-max-pages requires --review-reminder.")
+    if args.console:
+        from onemem_console import serve
+        if args.host or (args.port is not None and not 0 <= args.port <= 65535):
+            parser.error("Console listens on 127.0.0.1 only. Set --port between 0 and 65535.")
+        cfg = load_config()
+        missing = validate_config(cfg)
+        if missing:
+            parser.error("Missing configuration: " + ", ".join(missing))
+        try:
+            initial = _project_scope(args.scope) if args.scope is not None else None
+            return serve(sys.modules[__name__], cfg, initial, 3790 if args.port is None else args.port,
+                         writable=args.console_write, reminder_dir=args.reminder_dir)
+        except (ValueError, OSError) as error:
+            parser.error(f"Cannot start console. {error}")
     if args.refresh_project is not None:
         if (args.http or args.check or args.generate_token or args.host is not None or args.port is not None
                 or args.review_reminder is not None):
@@ -4328,7 +4435,7 @@ def _run_command(args, parser, profiles: dict | None) -> int:
         interval = args.refresh_interval
         if interval is not None and not 1 <= interval <= 86400:
             parser.error("--refresh-interval must be between 1 and 86400 seconds.")
-        directory = args.refresh_dir or Path.home() / ".config" / "memory-mcp" / "project-briefs"
+        directory = args.refresh_dir or _data_directory() / "project-briefs"
         return run_project_refresh(scope, directory, interval)
     if args.review_reminder is not None:
         if args.http or args.check or args.generate_token or args.host is not None or args.port is not None:
@@ -4340,7 +4447,7 @@ def _run_command(args, parser, profiles: dict | None) -> int:
         pages = REVIEW_REMINDER_DEFAULT_PAGES if args.reminder_max_pages is None else args.reminder_max_pages
         if not 1 <= pages <= REVIEW_REMINDER_MAX_PAGES:
             parser.error(f"--reminder-max-pages must be between 1 and {REVIEW_REMINDER_MAX_PAGES}.")
-        directory = args.reminder_dir or Path.home() / ".config" / "memory-mcp" / "reviews"
+        directory = args.reminder_dir or _data_directory() / "reviews"
         return run_review_reminder(scope, directory, pages)
     if args.import_history is not None:
         try:
@@ -4348,7 +4455,7 @@ def _run_command(args, parser, profiles: dict | None) -> int:
             if scope == "global":
                 raise ValueError("Choose a project scope for history import.")
             summary = import_history(args.import_history, scope, load_config())
-        except (OSError, ValueError, sqlite3.Error) as error:
+        except (OSError, ValueError) as error:
             print(f"History import failed. {error}", file=sys.stderr)
             return 1
         print(json.dumps(summary))

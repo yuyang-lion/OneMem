@@ -43,7 +43,7 @@
     }
     .brand { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 17px; letter-spacing: -0.02em; }
     .brand img { width: 34px; height: 34px; border-radius: 8px; border: 1px solid var(--border); }
-    .nav-links { display: flex; align-items: center; gap: 18px; font-size: 13.5px; color: var(--muted); }
+    .nav-links { flex-wrap: wrap; display: flex; align-items: center; gap: 18px; font-size: 13.5px; color: var(--muted); }
     .nav-links a:hover { color: var(--text); }
     .nav-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .langs { display: flex; gap: 4px; }
@@ -87,6 +87,17 @@
       .btn:hover { transform: translateY(-1px); }
     }
 
+    #downloads { max-width: 720px; margin: 0 auto 16px; padding: 16px; background: var(--surface);
+      border: 1px solid var(--border); border-radius: 12px; text-align: left; }
+    #downloads [hidden] { display: none; }
+    .dl-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 14px; }
+    .dl-row select { padding: 9px; background: var(--surface-2); color: var(--text);
+      border-radius: 7px; border: 1px solid #475569; font: inherit; max-width: 100%; }
+    .dl-row .btn { padding: 9px 13px; }
+    .dl-row a:not(.btn) { color: var(--cyan); font-size: 13px; }
+    #dl-title { margin-right: auto; }
+    #dl-status { font-size: 13px; color: var(--muted); margin-right: auto; overflow-wrap: anywhere; }
+    #downloads .dl-row + .dl-row { margin-top: 12px; }
     .cmd-box {
       max-width: 720px; margin: 0 auto; background: #070a0f; border: 1px solid var(--border);
       border-radius: 12px; padding: 10px 14px; display: flex; align-items: center; justify-content: space-between; gap: 12px;
@@ -101,6 +112,35 @@
       border-radius: 7px; padding: 5px 12px; font-size: 12px; cursor: pointer;
     }
 
+    html { scroll-padding-top: 82px; }
+    #dl-preview { border-top: 1px solid var(--border); padding-top: 12px; }
+    #preview-note { flex: 1 1 310px; color: #cbd5e1; font-size: 13px; }
+    #shell { max-width: 720px; margin: auto; text-align: left; }
+    #shell summary { color: var(--muted); font-size: 13px; cursor: pointer; width: fit-content; }
+    #shell[open] summary { margin-bottom: 10px; }
+    #console { padding-top: 16px; }
+    .tour { display: grid; grid-template-columns: minmax(220px, 1fr) minmax(0, 2.6fr);
+      align-items: center; gap: 26px; }
+    #tour-options { display: grid; gap: 8px; }
+    #tour-options button { text-align: left; padding: 14px; font: inherit; color: var(--text);
+      font-size: 15px; font-weight: 650; border: 1px solid transparent; background: none;
+      border-radius: 12px; cursor: pointer; }
+    #tour-options button:hover { background: var(--surface); }
+    #tour-options button[aria-pressed="true"] { border-color: #3568ae; background: #102039; color: #93c5fd; }
+    #tour-options span { display: block; margin-top: 4px; font-size: 13px; color: #b3c3d9; font-weight: 400; }
+    .tour img { display: block; width: 100%; height: auto; border: 1px solid var(--border); border-radius: 12px;
+      aspect-ratio: 14/9; object-fit: contain; background: var(--surface); cursor: zoom-in; }
+    .tour figcaption { color: var(--muted); font-size: 13px; text-align: center; margin-top: 10px; }
+    .tour figcaption a { color: var(--cyan); }
+    @media (max-width: 1000px) {
+      .nav-links { display: none; }
+      .tour { grid-template-columns: minmax(0,1fr); gap: 16px; }
+      #tour-options { display: flex; flex-wrap: wrap; justify-content: center; }
+      #tour-options button { padding: 7px 10px; font-size: 14px; background: var(--surface); }
+      #tour-options span { display: none; }
+      html { scroll-padding-top: 128px; }
+    }
+
     /* Sections */
     section { padding: 48px 0; }
     .sec-head { text-align: center; margin-bottom: 28px; }
@@ -108,7 +148,7 @@
     .sec-head p { color: var(--muted); font-size: 14.5px; }
 
     /* Feature Bento Grid */
-    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 14px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(290px,100%), 1fr)); gap: 14px; }
     .card {
       background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 20px;
     }
@@ -130,7 +170,7 @@
     }
     .panel-box {
       background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 20px;
-      display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 18px; align-items: center;
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px,100%), 1fr)); gap: 18px; align-items: center;
     }
     .panel-box pre {
       background: #070a0f; border: 1px solid var(--border); border-radius: 10px; padding: 14px;
@@ -167,7 +207,19 @@
     footer a { color: var(--cyan); }
     @media (max-width: 640px) {
       .nav-links { display: none; }
-      .hero { padding: 42px 0 28px; }
+      .hero { padding: 32px 0 28px; }
+      .nav-inner { padding-inline: 18px; gap: 8px; }
+      .nav-right { width: 100%; justify-content: space-between; }
+      .langs button { padding-inline: 7px; }
+      .cta-row { gap: 7px; }
+      .cta-row .btn { padding: 10px 11px; font-size: 13px; }
+      #dl-title { flex-basis: 100%; }
+      .dl-row select { flex: 1 1 auto; }
+      #dl-system { flex: 2 1 135px; }
+      #dl-cpu { flex-basis: 88px; }
+      #dl-asset { width: 100%; }
+      .hero h1 { text-wrap: balance; }
+      .tour figcaption { line-height: 1.8; }
     }
   </style>
 </head>
@@ -179,6 +231,7 @@
         <span>OneMem</span>
       </a>
       <div class="nav-links">
+        <a href="#console" id="n-console"></a>
         <a href="#features" id="n-feat"></a>
         <a href="#backends" id="n-back"></a>
         <a href="#architecture" id="n-arch"></a>
@@ -200,11 +253,53 @@
         <div class="cta-row">
           <a class="btn btn-primary" id="cta-wiz" href="./install-wizard.html"></a>
           <a class="btn" id="cta-guide" href="https://github.com/yuyang-lion/OneMem/blob/main/docs/USER_MANUAL.md"></a>
-          <a class="btn" id="cta-gh" href="https://github.com/yuyang-lion/OneMem" target="_blank" rel="noopener"></a>
+          <a class="btn" id="cta-console" href="#console"></a>
         </div>
-        <div class="cmd-box">
-          <code id="install-cmd">bash &lt;(curl -fsSL https://raw.githubusercontent.com/yuyang-lion/OneMem/main/install.sh)</code>
-          <button type="button" class="copy-btn" id="copy-cmd"></button>
+        <div id="downloads" role="group" aria-labelledby="dl-title">
+          <div class="dl-row">
+            <strong id="dl-title"></strong>
+            <select id="dl-system">
+              <option value=""></option><option value="windows">Windows</option><option value="macos">macOS</option>
+              <option value="linux">Linux · glibc</option><option value="deb">Debian / Ubuntu</option>
+            </select>
+            <select id="dl-cpu"><option value=""></option><option value="arm64">ARM64</option><option value="x64">x64</option></select>
+            <a class="btn btn-primary" id="dl-asset" hidden></a>
+          </div>
+          <div class="dl-row">
+            <span id="dl-status" role="status"></span>
+            <a id="dl-sums" hidden>SHA256SUMS</a>
+            <a id="desktop-guide" href="https://github.com/yuyang-lion/OneMem/blob/main/docs/DESKTOP_INSTALL.md"></a>
+            <a id="dl-releases" href="https://github.com/yuyang-lion/OneMem/releases">GitHub Releases</a>
+          </div>
+          <div class="dl-row" id="dl-preview">
+            <span id="preview-note"></span>
+            <a id="preview-build" href="https://github.com/yuyang-lion/OneMem/actions/runs/49096667333"></a>
+          </div>
+        </div>
+        <details id="shell">
+          <summary>macOS / Linux · Bash · Python 3.9+ · Git</summary>
+          <div class="cmd-box">
+            <code id="install-cmd">bash &lt;(curl -fsSL https://raw.githubusercontent.com/yuyang-lion/OneMem/main/install.sh)</code>
+            <button type="button" class="copy-btn" id="copy-cmd"></button>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <section id="console" aria-labelledby="tour-title">
+      <div class="wrap">
+        <div class="sec-head">
+          <h2 id="tour-title"></h2>
+          <p id="tour-sub"></p>
+        </div>
+        <div class="tour">
+          <div id="tour-options" role="group" aria-labelledby="tour-title"></div>
+          <figure>
+            <a id="tour-open" target="_blank" rel="noopener">
+              <img id="tour-image" width="1400" alt="" loading="lazy" />
+            </a>
+            <figcaption><span id="tour-note"></span> · <a id="tour-help" href="https://github.com/yuyang-lion/OneMem/blob/main/docs/USER_MANUAL.md#本机只读管理页面"></a></figcaption>
+          </figure>
         </div>
       </div>
     </section>
@@ -235,7 +330,7 @@
               <h3 id="sq-h" style="margin-bottom:8px"></h3>
               <p id="sq-p" style="color:var(--muted);font-size:14px"></p>
             </div>
-            <pre>./install.sh --backend sqlite --mode local
+            <pre>bash ./install.sh --backend sqlite --mode local
 # Creates memory.db (WAL + FTS5 trigram)
 # No external server or API key needed</pre>
           </div>
@@ -246,7 +341,7 @@
               <h3 id="wk-h" style="margin-bottom:8px"></h3>
               <p id="wk-p" style="color:var(--muted);font-size:14px"></p>
             </div>
-            <pre>./install.sh --backend weknora --mode docker --caddy
+            <pre>bash ./install.sh --backend weknora --mode docker --caddy
 # Hybrid Vector + BM25 semantic search
 # Shared 24/7 across laptop, phone &amp; cloud</pre>
           </div>
@@ -299,23 +394,40 @@
     </div>
   </footer>
 
+  <script src="./downloads.js"></script>
   <script>
     const I18N = {
       zh: {
         nav: ["核心特性", "存储后端", "动态架构", "支持客户端"],
         pill: "开源免费 · 零外部依赖 · Python 3.9+ 标准库",
         title: "OneMem（一忆）全端共享长期记忆",
-        sub: "让 Claude、Cursor、Gemini、ChatGPT 等所有 AI 客户端无缝共享同一份长期记忆。支持 1 分钟零部署 SQLite 与 WeKnora 语义检索。",
-        ctaGuide: "产品使用手册", ctaWiz: "🚀 1 分钟安装向导", ctaGh: "查看 GitHub 源码", copy: "复制", copied: "已复制",
-        fTitle: "为“真正长期可用”而设计", fSub: "分段读取画像、按页浏览目录，并在对话中整理和恢复记忆。",
+        sub: "在 Claude 记录决定，换到 Cursor 或 ChatGPT 继续项目。支持 MCP 的客户端可共享同一份记忆。安装时二选一，本机离线用 SQLite，已有知识库用 WeKnora。",
+        ctaGuide: "产品使用手册", ctaWiz: "安装向导", copy: "复制", copied: "已复制",
+        fTitle: "从保存一条记忆到接续整个项目", fSub: "分段读取画像、按页浏览目录，并在对话中整理和恢复记忆。",
+        desktop: { note: "1.1.0 预览版 · Windows、macOS、Linux 均有 x64 和 ARM64 测试包。未签名，需登录 GitHub 下载。", build: "预览包 ↗", guide: "安装与升级 ↗" },
+        console: {
+          nav: "本机管理页", title: "在本机查看和整理记忆",
+          sub: "默认只读。用可写模式打开后，先查看差异，再确认修改。",
+          note: "示例数据，点图放大", help: "管理页使用说明",
+          views: [
+            ["查重与合并", "对照相似记录，核对合并草稿后再确认。"],
+            ["关系图", "沿明确记录的关系查看相关记忆和原文。"],
+            ["决策时间线", "查看新旧决定，追溯哪条记录取代了旧版本。"],
+            ["历史对话", "预览导入内容，单独检索项目中的历史消息。"]
+          ]
+        },
         feats: [
-          ["🔌 可插拔双后端", "新用户选 SQLite 零配置 1 分钟起步；进阶用户直连 WeKnora 开启 Vector + BM25 混合语义检索。"],
+          ["项目简报", "换到另一个客户端时，核对已做的决定、待办事项和来源。"],
+          ["项目权限", "为不同项目分配独立凭据和存储位置，限定访问范围。"],
+          ["后台任务", "导入历史对话，安排定期整理提醒，交给 worker 生成项目简报。"],
+          ["桌面安装包预览", "Windows、macOS 和 Linux 均提供 x64 和 ARM64 预览构建。内置 Python，首次使用只选一种存储。"],
+          ["安装时选择一种存储", "SQLite 在本机检索，WeKnora 连接已有服务。后端故障时不会自动切换存储。"],
           ["🛡️ 12 类凭据硬拦截", "写入前强制正则拦截 API Key、JWT、带凭据 DB URI、Slack/Stripe Token 与私钥的常见格式。"],
           ["写入查重与确认式合并", "同类型、同范围的变更先展示差异。确认后发布新稿，保留旧版本。"],
           ["项目记忆整理", "指定项目生成只读报告。90 天及以上未更新的记忆单列待核对。"],
           ["归档与恢复", "核对所选记忆后批量归档，按需查看原文并恢复指定历史版本。"],
           ["🧱 L0–L4 五层记忆模型", "自动规范化画像、偏好、决策（ADR）、项目总结与排障 SOP，消除记忆碎片。"],
-          ["🌐 本地 stdio + 7×24 HTTP", "电脑端走 stdio 零延迟，手机 ChatGPT Web/iOS 通过 HTTPS + 恒定时间 Bearer Token 直连。"],
+          ["🌐 本地 stdio + 7×24 HTTP", "电脑端通过 stdio 连接，手机 ChatGPT Web/iOS 通过 HTTPS + 恒定时间 Bearer Token 直连。"],
           ["📦 一键部署与备份", "支持 Docker、systemd 和云部署。SQLite 可备份数据库，WeKnora 可导出 Markdown。"]
         ],
         bTitle: "两种存储方案，安装时任选其一", bSub: "两个方案可独立运行，均支持记忆读写、整理和归档。",
@@ -334,11 +446,27 @@
         nav: ["Features", "Backends", "Architecture", "Clients"],
         pill: "OPEN SOURCE · ZERO DEPENDENCIES · PYTHON 3.9+",
         title: "OneMem — One Shared Memory Across All Your AI Clients",
-        sub: "Share one durable long-term memory across Claude, Cursor, Gemini, ChatGPT & more. Start in 1 minute with zero-setup SQLite or scale to WeKnora semantic search.",
-        ctaGuide: "User manual (Chinese)", ctaWiz: "🚀 1-Min Install Wizard", ctaGh: "View on GitHub", copy: "Copy", copied: "Copied",
+        sub: "Pick up a project in another MCP client with decisions and sources intact. Choose one backend at setup. SQLite works offline, and WeKnora connects to an existing knowledge base.",
+        ctaGuide: "User manual (Chinese)", ctaWiz: "Setup wizard", copy: "Copy", copied: "Copied",
         fTitle: "Built to Stay Clean Over Years", fSub: "Load the profile in sections, browse the catalog by page, and manage memory from a chat.",
+        desktop: { note: "1.1.0 preview · x64 and ARM64 on all three platforms. Sign in to GitHub for unsigned test builds.", build: "Preview builds ↗", guide: "Install & upgrade ↗" },
+        console: {
+          nav: "Local console", title: "Review your memories locally",
+          sub: "Start in read-only mode. In write mode, review each change before confirming it.",
+          note: "Sample data · Open image to enlarge", help: "Console guide",
+          views: [
+            ["Review and merge", "Compare similar records and confirm a draft before merging."],
+            ["Relationships", "Follow explicit links back to the original memories."],
+            ["Decision timeline", "See when one decision replaced another."],
+            ["Chat history", "Preview imports and search past messages separately."]
+          ]
+        },
         feats: [
-          ["🔌 Pluggable Dual Backends", "Start in 1 minute with local SQLite (zero setup) or connect WeKnora for hybrid Vector + BM25 semantic search."],
+          ["Project briefs", "Resume work with decisions, next steps and links to the original records."],
+          ["Project access", "Assign separate credentials and storage to each project."],
+          ["Background tasks", "Import chat history, schedule reviews and queue briefs for a worker."],
+          ["Desktop installer preview", "Preview builds for Windows, macOS and Linux include Python for x64 or ARM64. Choose one storage backend during setup."],
+          ["Choose one backend", "Start in 1 minute with local SQLite (zero setup) or connect WeKnora for hybrid Vector + BM25 semantic search."],
           ["🛡️ 12-Pattern Secret Gate", "Blocks API keys, JWTs, DB URIs with passwords, Slack/Stripe tokens, and private keys before anything is stored."],
           ["Review changes before merging", "OneMem shows changes within the same type and scope. Confirm the draft to publish it and archive the sources."],
           ["Project memory review", "Generate a read-only report for a project. Memories untouched for 90 days or more are flagged for review."],
@@ -363,10 +491,26 @@
         nav: ["핵심 기능", "백엔드", "아키텍처", "지원 클라이언트"],
         pill: "오픈 소스 · 외부 의존성 제로 · PYTHON 3.9+",
         title: "OneMem — 모든 AI 클라이언트가 공유하는 하나의 장기 기억",
-        sub: "Claude, Cursor, Gemini, ChatGPT 전체에서 하나의 지속적인 기억을 공유하세요. 무설정 SQLite 또는 WeKnora 시맨틱 검색을 지원합니다.",
-        ctaGuide: "사용자 안내서 (중국어)", ctaWiz: "🚀 1분 설치 마법사", ctaGh: "GitHub 저장소", copy: "복사", copied: "복사됨",
+        sub: "MCP 클라이언트를 바꿔도 이전 결정과 근거를 바탕으로 작업을 이어가세요. 설치할 때 오프라인 SQLite 또는 기존 WeKnora 지식 베이스 중 하나를 선택하세요.",
+        ctaGuide: "사용자 안내서 (중국어)", ctaWiz: "설치 마법사", copy: "복사", copied: "복사됨",
         fTitle: "오래 써도 깔끔하게 유지되는 기억", fSub: "프로필을 나누어 읽고 목록을 페이지별로 확인하며 대화에서 기억을 관리하세요.",
+        desktop: { note: "1.1.0 미리보기 · 세 운영 체제 모두 x64와 ARM64를 지원합니다. 서명되지 않은 테스트 버전은 GitHub 로그인 후 다운로드할 수 있습니다.", build: "테스트 버전 ↗", guide: "설치 및 업데이트 ↗" },
+        console: {
+          nav: "로컬 관리 화면", title: "내 컴퓨터에서 기억 정리하기",
+          sub: "기본 모드는 읽기 전용입니다. 쓰기 모드에서는 변경 사항을 검토한 뒤 확정합니다.",
+          note: "예시 데이터 · 클릭하여 확대", help: "관리 화면 안내",
+          views: [
+            ["중복 검토 및 병합", "비슷한 기록을 비교하고 병합안을 확인하세요."],
+            ["관계도", "명시된 연결을 따라 원문을 확인하세요."],
+            ["결정 이력", "어떤 결정이 이전 결정을 대체했는지 확인하세요."],
+            ["대화 기록", "가져오기 전에 내용을 확인하고 이전 대화를 별도로 검색하세요."]
+          ]
+        },
         feats: [
+          ["프로젝트 요약", "이전 결정과 할 일, 원문을 확인하고 작업을 이어갑니다."],
+          ["프로젝트 권한", "프로젝트마다 별도 인증 정보와 저장 위치를 지정합니다."],
+          ["백그라운드 작업", "대화를 가져오고 정리 알림을 예약하거나 요약을 생성합니다."],
+          ["데스크톱 설치 패키지 미리보기", "Windows, macOS 및 Linux용 x64 및 ARM64 미리보기에는 Python이 포함됩니다. 설치할 때 저장소 하나를 선택하세요."],
           ["🔌 이중 백엔드 선택", "로컬 SQLite로 1분 만에 시작하거나 WeKnora로 Vector + BM25 하이브리드 검색을 사용하세요."],
           ["🛡️ 12종 민감 정보 게이트", "API 키, JWT, DB 접속 문자열, Slack/Stripe 토큰, 개인키 저장을 사전에 차단합니다."],
           ["변경 검토 및 병합", "같은 유형과 범위의 변경 내용을 확인한 뒤 병합합니다. 새 버전을 게시하고 이전 원문은 보관합니다."],
@@ -392,10 +536,26 @@
         nav: ["Возможности", "Хранилища", "Архитектура", "Клиенты"],
         pill: "OPEN SOURCE · ZERO DEPENDENCIES · PYTHON 3.9+",
         title: "OneMem — единая долговременная память для всех AI-клиентов",
-        sub: "Объедините память Claude, Cursor, Gemini и ChatGPT. Старт за 1 минуту на локальном SQLite или семантический поиск WeKnora.",
-        ctaGuide: "Руководство (на китайском)", ctaWiz: "🚀 Мастер установки", ctaGh: "Открыть на GitHub", copy: "Копировать", copied: "Скопировано",
+        sub: "Продолжайте проект в другом клиенте MCP с доступом к решениям и источникам. При установке выберите одно хранилище. SQLite работает локально, WeKnora подключается к вашей базе знаний.",
+        ctaGuide: "Руководство (на китайском)", ctaWiz: "Мастер установки", copy: "Копировать", copied: "Скопировано",
         fTitle: "Создано для долгосрочной чистоты памяти", fSub: "Читайте профиль частями, просматривайте каталог по страницам и управляйте памятью из чата.",
+        desktop: { note: "Версия 1.1.0 для тестирования · x64 и ARM64 для всех трёх ОС. Для загрузки сборок без подписи войдите в GitHub.", build: "Тестовые сборки ↗", guide: "Установка ↗" },
+        console: {
+          nav: "Панель управления", title: "Управляйте памятью на компьютере",
+          sub: "По умолчанию доступно только чтение. В режиме записи проверьте изменения перед подтверждением.",
+          note: "Пример данных · Нажмите для увеличения", help: "Руководство",
+          views: [
+            ["Поиск дубликатов", "Сравните записи и проверьте текст перед объединением."],
+            ["Граф связей", "Перейдите по явным связям к исходным записям."],
+            ["История решений", "Узнайте, какие решения заменили предыдущие."],
+            ["История чатов", "Проверьте данные до импорта и ищите сообщения отдельно."]
+          ]
+        },
         feats: [
+          ["Сводка проекта", "Вернитесь к решениям, следующим шагам и первоисточникам."],
+          ["Доступ к проектам", "Назначьте отдельные учётные данные и хранилище каждому проекту."],
+          ["Фоновые задачи", "Импортируйте переписку, планируйте напоминания и ставьте в очередь подготовку сводок."],
+          ["Установочные пакеты", "Предварительные сборки для Windows, macOS и Linux включают Python для x64 и ARM64. При установке выберите одно хранилище."],
           ["🔌 Два бэкенда хранения", "Локальный SQLite без настройки или WeKnora с гибридным поиском Vector + BM25."],
           ["🛡️ Фильтр из 12 паттернов", "Блокирует API-ключи, JWT, DB URI с паролями, токены Slack/Stripe и приватные ключи."],
           ["Проверка и объединение", "Проверьте изменения в записях одного типа и области. После подтверждения публикуется новая версия, а исходные записи архивируются."],
@@ -421,11 +581,27 @@
         nav: ["特徴", "ストレージ", "アーキテクチャ", "対応クライアント"],
         pill: "OPEN SOURCE · 外部依存ゼロ · PYTHON 3.9+",
         title: "OneMem — すべての AI クライアントで共有できる長期記憶",
-        sub: "Claude、Cursor、Gemini、ChatGPT 間で1つの長期記憶を共有。設定不要の SQLite で1分開始、または WeKnora 意味検索へ拡張できます。",
-        ctaGuide: "ユーザーマニュアル（中国語）", ctaWiz: "🚀 1分インストールウィザード", ctaGh: "GitHub で見る", copy: "コピー", copied: "コピー済み",
+        sub: "MCP クライアントを切り替えても、プロジェクトの決定と出典を確認できます。保存先はローカルの SQLite か既存の WeKnora のどちらか一つを選びます。",
+        ctaGuide: "ユーザーマニュアル（中国語）", ctaWiz: "設定ウィザード", copy: "コピー", copied: "コピー済み",
         fTitle: "長く使っても破綻しない設計", fSub: "プロフィールを分割して読み、一覧をページごとに閲覧し、会話から記憶を整理できます。",
+        desktop: { note: "1.1.0 プレビュー版 · 全 OS で x64 と ARM64 に対応。未署名のテスト版の取得には GitHub へのログインが必要です。", build: "プレビュー版 ↗", guide: "導入・更新 ↗" },
+        console: {
+          nav: "管理画面", title: "手元の端末で記憶を整理",
+          sub: "通常は読み取り専用です。編集モードで差分を確認してから変更を確定します。",
+          note: "サンプルデータ · 画像を拡大", help: "操作ガイド",
+          views: [
+            ["重複の確認と統合", "類似する記録を比較し、統合案を確認します。"],
+            ["関係図", "明示された関連をたどり原文を確認します。"],
+            ["決定の履歴", "どの決定が更新されたかを確認します。"],
+            ["会話履歴", "取り込み前に確認し、過去の会話を個別に検索します。"]
+          ]
+        },
         feats: [
-          ["🔌 選べる2つのバックエンド", "SQLite（設定不要・1分開始）と WeKnora（Vector + BM25 ハイブリッド意味検索）を環境変数で切替。"],
+          ["プロジェクト要約", "決定事項、次の作業、根拠を確認して再開できます。"],
+          ["アクセス制御", "プロジェクトごとに認証情報と保存先を分けます。"],
+          ["バックグラウンド処理", "会話の取り込み、定期的な整理通知、要約生成を設定できます。"],
+          ["デスクトップ版プレビュー", "Windows、macOS、Linux 向けの x64 版と ARM64 版には Python が含まれます。初回設定で保存先を一つ選択します。"],
+          ["🔌 選べる2つのバックエンド", "インストール時に SQLite または WeKnora を選びます。障害時の自動切替はありません。"],
           ["🛡️ 12種の機密情報ゲート", "APIキー、JWT、パスワード付き DB URI、Slack/Stripe トークン、秘密鍵の保存を事前ブロック。"],
           ["差分の確認と統合", "同じ種類とスコープの記憶の差分を表示します。確認後に新しい版を公開し、元の記憶をアーカイブします。"],
           ["プロジェクト記憶のレビュー", "プロジェクトを指定して読み取り専用レポートを作成します。90日以上未更新の記憶は確認候補になります。"],
@@ -457,16 +633,46 @@
       return I18N[n] ? n : "zh";
     })();
 
+    const views = ["review", "graph", "timeline", "history"];
+    let selectedView = 0;
+    function showView(index) {
+      selectedView = index;
+      const [title, description] = I18N[lang].console.views[index];
+      const file = "./assets/console-" + views[index] + ".png";
+      $("tour-image").src = file;
+      $("tour-image").alt = title + " · " + description;
+      $("tour-open").href = file;
+      Array.from($("tour-options").children).forEach((btn, i) =>
+        btn.setAttribute("aria-pressed", String(i === index)));
+    }
+
+    const renderDownloads = window.desktopDownloads?.();
     function render() {
+      renderDownloads?.(lang);
       const t = I18N[lang];
       document.documentElement.lang = HTML_LANG[lang];
+      document.title = t.title;
       ["n-feat", "n-back", "n-arch", "n-cli"].forEach((id, i) => ($(id).textContent = t.nav[i]));
       $("h-pill").textContent = t.pill;
       $("h-title").textContent = t.title;
       $("h-sub").textContent = t.sub;
       $("cta-wiz").textContent = t.ctaWiz;
       $("cta-wiz").href = "./install-wizard.html?lang=" + lang;
-      $("cta-gh").textContent = t.ctaGh;
+      $("preview-note").textContent = t.desktop.note;
+      $("preview-build").textContent = t.desktop.build;
+      $("desktop-guide").textContent = t.desktop.guide;
+      $("n-console").textContent = $("cta-console").textContent = t.console.nav;
+      ["title", "sub", "help", "note"].forEach(key => $("tour-" + key).textContent = t.console[key]);
+      $("tour-options").replaceChildren(...t.console.views.map(([title, description], i) => {
+        const button = document.createElement("button");
+        const hint = document.createElement("span");
+        button.type = "button";
+        hint.textContent = description;
+        button.append(title, hint);
+        button.onclick = () => showView(i);
+        return button;
+      }));
+      showView(selectedView);
       $("cta-guide").textContent = t.ctaGuide;
       $("copy-cmd").textContent = t.copy;
 

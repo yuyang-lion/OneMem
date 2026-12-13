@@ -1,8 +1,20 @@
 # OneMem（一忆 · 跨端 AI 长期记忆中枢） — 技术规格说明书（SPEC v2.2）
 
-更新于 2026 年 12 月 12 日。本文记录扩展工作树的接口。首版试点公开 16 个 MCP 工具，扩展工作树公开 21 个。真实环境覆盖和发布状态见 [项目验收矩阵](PROJECT_BRIEF_SPEC.md#54-扩展能力验收)。
+更新于 2026 年 12 月 13 日。本文记录扩展工作树的接口。首版试点公开 16 个 MCP 工具，扩展工作树公开 21 个。真实环境覆盖和发布状态见 [项目验收矩阵](PROJECT_BRIEF_SPEC.md#54-扩展能力验收)。
 
-## 1. 系统架构（可插拔存储后端：WeKnora 直连 / SQLite 本地）
+## 1. 系统架构
+
+### 单后端运行约束
+
+单个安装只运行一种后端。SQLite 使用本地文件、事务及本地文本检索，按需加载 Python 的 `sqlite3`。WeKnora 通过 API 读写知识库，运行时无需导入 `sqlite3`。两种安装共用 MCP 协议、记忆规则和项目授权代码。项目清单在顶层选择后端，所有项目使用同一种实现。worker 拒绝混合配置。后端故障不触发跨方案回退。
+
+SQLite 的操作记录与活跃记忆同库。WeKnora 用 `weknora_receipts.py` 将回执按服务地址、知识库及归档目标分开保存，沿用原有操作标识。文件锁保护写入，按键原子替换 JSON，多条合并占用在一次替换中生效。只保留预览元数据、版本摘要、占用和操作结果。回执目录需持久化。旧文件由独立的 [离线转换工具](USER_MANUAL.md#升级旧版-weknora-操作回执) 读取，服务发现未转换的旧文件会阻止依赖这些回执的操作。
+
+`tests/test_backend_isolation.py` 验证独立进程、错误配置、运行中配置变化、跨后端参数、并发占用和旧版回执转换。WeKnora 测试使用模拟接口。[管理页 P0、P1、P2](CONSOLE_PLAN.md) 已通过独立回环服务提供，原有 MCP HTTP 路由不变。
+
+**本地验收记录（2026 年 12 月 13 日）**。132 项单测和 30 个 MCP 证据回放用例通过。两种本地安装均在临时目录验证了配置生成和冲突拒绝。禁用 `sqlite3` 后，通过本机 HTTP 模拟 WeKnora，两个独立进程先后导入同一份合成对话，只产生一次写请求，未创建 SQLite 文件。Docker 集成通过托管 CI。真实 WeKnora 已验证连接、目录和关键词检索，混合检索返回 HTTP 500。管理页写入验证使用临时 SQLite 和模拟 WeKnora。
+
+下图为 WeKnora 部署示例。SQLite 部署中，MCP 服务直接读写所选本地文件。
 
 ```mermaid
 flowchart TB
@@ -17,18 +29,18 @@ flowchart TB
 
     subgraph Cloud["云主机（Linux · 7×24h）"]
         F["HTTPS 入口<br/>Tailscale Funnel (443) / Caddy"]
-        M["personal-memory-mcp (v1.0.2)<br/>systemd · 127.0.0.1:3789"]
+        M["personal-memory-mcp (v1.1.0)<br/>systemd · 127.0.0.1:3789"]
         W["WeKnora-app<br/>127.0.0.1:8080 · KB: mem"]
     end
 
-    Local -->|"stdio 直连 WeKnora<br/>或 HTTPS Remote MCP"| M
+    Local -->|"stdio 调用 OneMem<br/>或 HTTPS Remote MCP"| M
     Remote -->|"HTTPS POST + Bearer"| F --> M
     M -->|"内网 HTTP"| W
 ```
 
 ### 1.1 存储后端抽象
 
-当前服务公开 21 个 MCP 工具，通过统一后端接口访问存储，`get_backend(cfg)` 依据 `MEMORY_BACKEND` 选择实现（**未设置或为空时一律为 `weknora`**，保证既有部署零改动）：
+当前服务公开 21 个 MCP 工具，通过统一后端接口访问存储，`get_backend(cfg)` 依据 `MEMORY_BACKEND` 选择实现（**未设置或为空时一律为 `weknora`**，兼容既有后端选择）：
 
 | 接口方法 | 语义 | `WeKnoraBackend` | `SQLiteBackend` |
 | :--- | :--- | :--- | :--- |
@@ -85,7 +97,7 @@ flowchart TB
 ## 3. MCP 协议规范（JSON-RPC 2.0）
 
 - **协议版本**：`2024-11-05`
-- **Server Info**：`{"name": "personal-memory-mcp", "version": "1.0.2"}`。版本号与 Python 包一致。升级后通过 `tools/list` 和只读工具调用验证功能。
+- **Server Info**：`{"name": "personal-memory-mcp", "version": "1.1.0"}`。版本号与 Python 包一致。升级后通过 `tools/list` 和只读工具调用验证功能。
 - **支持方法**：
   - `initialize`
   - `notifications/initialized`（HTTP 返回 `202`）
@@ -96,7 +108,7 @@ flowchart TB
 ### 3.1 HTTP 传输层规格（`--http` 模式）
 | 路径 | 方法 | 鉴权 | 响应 |
 | :--- | :--- | :--- | :--- |
-| `/health` | `GET` | 无需鉴权 | `200 {"status":"ok","service":"personal-memory-mcp","version":"1.0.2"}` |
+| `/health` | `GET` | 无需鉴权 | `200 {"status":"ok","service":"personal-memory-mcp","version":"1.1.0"}` |
 | `/mcp` 或 `/memory-mcp` 或 `/` | `POST` | 共享模式使用配置的 `MEMORY_MCP_TOKEN`；启用 `--project-config` 后使用项目清单中的令牌 | `200 application/json`（JSON-RPC 2.0 响应）；缺失所需令牌或令牌错误返回 `401` |
 
 ### 3.2 MCP 工具输入与返回
@@ -110,7 +122,7 @@ flowchart TB
 
 2. **`memory_search`**
    - Input: `{query: string (required), type?: enum, top_k?: int (default 5)}`
-   - Behavior: 调用后端 `search()`（WeKnora：`GET /api/v1/knowledge-bases/{kb_id}/hybrid-search`；SQLite：FTS5 / `LIKE`），按 `type` 对应前缀过滤后截取 Top-K。
+   - Behavior: 调用后端 `search()`（WeKnora：`POST /api/v1/knowledge-bases/{kb_id}/hybrid-search`；SQLite：FTS5 / `LIKE`），按 `type` 对应前缀过滤后截取 Top-K。
    - Output: `{query, type_filter, results: [{doc_id, title, score, content}]}`
 
 3. **`memory_upsert`**
@@ -160,7 +172,7 @@ flowchart TB
 ### 定期整理提醒
 
 - `personal-memory-mcp --review-reminder SCOPE` 执行一次只读整理。复用同一后端与 `memory_review` 分页规则，默认最多 20 页，每页 50 条，可用 `--reminder-max-pages` 调整至 1–100 页。扫描使用 60 秒预算。目录读取失败、目录位置变化、页数上限或比较覆盖不完整会记录在报告的 `issues`，保留已经取得的结果并返回非零退出码。
-- `--reminder-dir` 指定最新 JSON 报告的目录，默认 `~/.config/memory-mcp/reviews`。同一目录按项目范围保留一个 `review-<范围摘要>.json`，以原子替换发布，文件仅当前用户可读写。不同安装若扫描同名范围，应各用独立的 `--reminder-dir`，否则后一轮会替换前一轮文件。报告包含候选、引用元数据及扫描情况。扫描只读取记忆，归档和合并沿用手动确认。
+- `--reminder-dir` 指定最新 JSON 报告的目录，默认 `~/.config/memory-mcp/reviews`。同一目录按后端目标和项目范围保留一个 `review-<目标及范围摘要>.json`，以原子替换发布，文件仅当前用户可读写。旧版按范围命名的文件会保留，固定文件名的外部脚本需改用新路径。报告包含候选、引用元数据及扫描情况。扫描只读取记忆，归档和合并沿用手动确认。
 - 有候选、待核对项或扫描不完整时才输出提醒。共享模式可用 `MEMORY_REVIEW_WEBHOOK_URL` 发送 HTTPS POST，正文只携带摘要 `{"text":"项目、统计和覆盖提示"}`。`Idempotency-Key` 随报告内容确定，连接采用 10 秒超时，拒绝重定向。发送失败时保留报告并返回非零退出码。当前项目清单模式支持本地报告与标准输出提醒。
 
 ### 3.3 图关系、历史对话与生成任务
@@ -187,7 +199,7 @@ flowchart TB
 | :--- | :--- | :--- |
 | 列举文档 | `GET /api/v1/knowledge-bases/{kb_id}/knowledge?page=1&page_size=100` | Header: `X-API-Key` |
 | 读取切片 | `GET /api/v1/chunks/{doc_id}?page=1&page_size=50` | 用于重建 `[L0-Profile]` 全文与灾备导出 |
-| 混合检索 | `GET /api/v1/knowledge-bases/{kb_id}/hybrid-search?query_text=...&match_count=...` | Vector + BM25 混合召回 |
+| 混合检索 | `POST /api/v1/knowledge-bases/{kb_id}/hybrid-search` | Vector + BM25 混合召回，兼容旧版 GET |
 | 手动写入 | `POST /api/v1/knowledge-bases/{kb_id}/knowledge/manual` | Body: `{title, content, status: "publish"}` |
 | 删除文档 | `DELETE /api/v1/knowledge/{doc_id}` | 同步清除关联切片与向量 |
 
@@ -212,7 +224,9 @@ flowchart TB
 - `-----BEGIN [A-Z ]*PRIVATE KEY-----`（私钥块）
 - `(password|passwd|secret_key|access_token|api_key|apikey|auth_token|client_secret)\s*[:=]\s*...`（明文密码/密钥赋值）
 
-### 5.2 环境变量配置（优先级：OS Env > `--env-file` > `./.env` > `~/.config/memory-mcp/.env`）
+### 5.2 环境变量配置
+
+每次启动只读取一个文件。优先使用 `--env-file` 或 `MEMORY_MCP_ENV_FILE` 指定的文件，找不到即报错。未指定时按工作目录、模块上级目录、模块目录、用户配置目录的顺序采用首个含 OneMem 设置的 `.env`。非空进程环境变量优先。所选文件与环境变量声明不同后端时拒绝启动。非空未知后端名会报错。过滤未选方案的专属参数，服务启动后固定配置，修改后重启相关进程。容器通过进程环境变量 `MEMORY_DATA_DIR=/app/data` 将默认数据、回执、报告和任务放在持久卷中。
 | 变量名 | 必填 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- |
 | `MEMORY_BACKEND` | 否 | `weknora` | 存储后端：`weknora` 或 `sqlite`；未设置 / 为空视为 `weknora` |
@@ -223,7 +237,8 @@ flowchart TB
 | `WEKNORA_KB_ID` | `weknora` 时必填 | - | 目标记忆知识库 UUID（如 `mem`） |
 | `WEKNORA_ARCHIVE_KB_ID` | WeKnora 的确认合并、主动归档与恢复需要 | 空 | 独立于活跃库的归档知识库 UUID，保存历史 Markdown 草稿 |
 | `WEKNORA_HISTORY_KB_ID` | WeKnora 历史对话导入需要 | 空 | 独立的对话历史知识库 UUID |
-| `MEMORY_ARCHIVE_STATE_PATH` | 否 | `~/.config/memory-mcp/archive-operations.db` | WeKnora 的预览与操作记录库，Docker 默认 `/app/data/archive-operations.db`。跨客户端确认和重试应进入同一个服务 |
+| `MEMORY_ARCHIVE_STATE_PATH` | 否 | `~/.config/memory-mcp/archive-operations.db` | 仅 WeKnora。兼容旧路径的前缀，JSON 回执目录为前缀加 `.d`。Docker 默认目录为 `/app/data/archive-operations.db.d/` |
+| `WEKNORA_CONSOLE_URL` | 否 | 空 | 仅 WeKnora 管理页的原生控制台入口，禁止嵌入凭据、查询参数和片段 |
 | `WEKNORA_VERIFY_SSL` | 否 | `true` | 是否校验 WeKnora 上游 TLS 证书（自签名证书可设 `false`） |
 | `MEMORY_MCP_HOST` | 否 | `127.0.0.1` | HTTP 监听地址（Docker 内自动设为 `0.0.0.0`） |
 | `MEMORY_MCP_PORT` | 否 | `3789` | HTTP 监听端口 |
@@ -252,6 +267,8 @@ flowchart TB
 | :--- | :--- |
 | `python3 src/server.py` | 默认本地 `stdio` 模式 |
 | `python3 src/server.py --http [--host ...] [--port ...]` | `Streamable HTTP` 服务端模式（支持 `SIGTERM` 优雅退出） |
+| `python3 src/server.py --console-write [--scope SCOPE] [--reminder-dir DIR]` | 可写管理页，沿用只读页的本机监听和项目授权。两种启动参数互斥。 |
+| `python3 src/server.py --console [--scope SCOPE] [--port PORT]` | 独立只读服务，仅监听 127.0.0.1，默认 3790。隔离模式要求 `--project-config FILE --project SCOPE` |
 | `python3 src/server.py --check` | 校验配置并实测后端：WeKnora 检查 API 连通性；SQLite 检查数据库可打开并显示检索模式（FTS5 trigram / LIKE 回退）与记忆条数 |
 | `python3 src/server.py --generate-token` | 生成高强度随机 `mmcp_` 前缀 Bearer Token |
 | `python3 src/server.py --http --project-config projects.json` | 启动项目令牌绑定的 HTTP 服务，本地 stdio 则改用 `--project-config projects.json --project SCOPE` |
@@ -262,3 +279,59 @@ flowchart TB
 | `docs/install-wizard.html` | 网页安装向导（五语言）：选后端与部署方式，生成 `bash <(curl ...) --backend ... --mode ...` 命令、`.env` 预览与客户端配置 |
 | `docker-compose.yml` + `deploy/Dockerfile` | 非 root 容器、`/health` 检查、可选 Caddy 及 `worker` profile；命名卷 `memory_data` 持久化数据库及本地任务状态 |
 | `render.yaml` / `railway.json` | 云平台一键托管部署清单 |
+
+## 7. 本机管理页接口
+
+`src/onemem_console/` 随 Python 包及容器镜像分发。服务只对 `/`、`/app.js`、`/manage.js`、`/explore.js`、`/style.css` 提供静态 GET。数据接口统一使用同源 POST 和 JSON，避免检索词进入 URL。每次启动生成独立的一小时 Bearer 凭据，以 URL 片段交付，校验精确 Host、Origin、有效期及参数白名单。请求体上限 16 KiB，普通变更预览上限 256 KiB，历史导入预览与确认上限均为 16 MiB。响应禁用缓存、嵌入和外部资源。前端以文本呈现所有记忆。
+
+| 只读路径 | 输入及边界 |
+| --- | --- |
+| `/api/session` | 空对象。返回本机方案标志、初始范围、锁定标志、剩余秒数和可选原生前端链接。 |
+| `/api/memories` | 范围、类型、关键词和签名游标。每页最多 24 条。SQLite 使用只读快照，WeKnora 在服务端核对知识库和原文，稀疏结果需续页。 |
+| `/api/source` | 范围、来源 ID、版本及可选偏移量。调用 `tool_read_active`，版本不一致时返回 `changed`。 |
+| `/api/brief` | 精确项目范围，复用 `tool_get_project_brief`。 |
+| `/api/review` | 精确范围和签名游标，复用 `tool_review`。记录和跨页引用带版本。分开展示目录完成状态和比较覆盖。 |
+| `/api/search` | 精确范围、查询、类型、返回条数。使用 MCP 同一范围检索实现。仅 WeKnora 接受语义和重排参数。 |
+| `/api/archives`、`/api/archived` | 同范围归档列表和版本绑定的原文。SQLite 使用只读快照，WeKnora 需要独立归档知识库。 |
+| `/api/operations`、`/api/job` | 最近整理报告的数量与覆盖状态、分页任务及同范围简报结果、最近 20 个导出文件的元数据。待核实操作仅对可写会话返回。 |
+
+项目清单在启动时只传入选定项目配置。服务端拒绝越权范围和未声明字段。游标绑定当前进程、操作、范围和筛选条件。临时链接过期返回 401，来源或范围不匹配返回 403，参数错误返回 400。页面没有通用 RPC 转发或后端切换接口。
+
+### 7.1 可写管理页
+
+仅 `--console-write` 会话从 `/api/session` 获得 `csrf`。下列接口还须携带同一会话的 `X-OneMem-CSRF`。权限不足返回 403，预览过大返回 413，版本冲突、过期预览等返回 409。浏览器不能提交存储配置或文件路径。
+
+| 路径 | 行为 |
+| --- | --- |
+| `/api/editor` | 核对项目、活跃 ID 和版本，读取完整标题、标签和正文，避免将截断的摘要写回。 |
+| `/api/prepare` | 按操作校验参数。新建查同名及相似候选。编辑、合并绑定 1–10 条同范围同类型的原文。归档单条，恢复时核对归档及当前同名版本。任务、报告、备份分别使用 `queue`、`report`、`backup`。 |
+| `/api/commit` | 提交范围、10 分钟有效的随机预览票据和 `confirm=true`。相似另存需 `keep_separate=true`。服务端保存原草稿，拒绝替换参数。同一有效票据不重复执行已完成的操作。 |
+| `/api/download` | 仅允许按本范围最近导出清单中的文件名下载，二进制附件流。 |
+
+SQLite 在事务内核对来源与目标。备份使用只读快照，筛选范围后重建新库、索引和归档，完成完整性检查并关闭 WAL。WeKnora 复用文件回执，确认后在回执目录下按范围暂存待核实计划，可能含草稿正文。索引延迟时保留原记录，使用 `resume` 再次预览和确认，沿用原操作编号。完成后清除暂存计划。远端备份逐条核验当前活跃原文并生成 ZIP，无法提供跨文档事务快照。
+
+两种备份按数据源、项目摘要分目录。报告复用定期整理的输出路径，页面更新不调用 webhook。任务使用现有生成队列，执行仍由独立 worker 负责。详见[使用手册](USER_MANUAL.md#在管理页修改记忆)。
+
+### 7.2 关系、决策时间线与历史对话
+
+| 同源 POST 路径 | 输入与边界 |
+| --- | --- |
+| `/api/graph` | 精确范围、1–5 个 `root_ids`、1–3 层深度。调用 `tool_graph_retrieve`，固定使用启动配置。页面一次选一个起点，最多 12 个节点、60 条关系。复核来源后只展示可从有效起点到达的节点。 |
+| `/api/timeline` | 精确范围和签名游标。活跃与归档各自翻页，服务端过滤项目和决策类型。使用会话与项目绑定的标识匹配 `Supersedes` 与原记录，页面仅为已加载且唯一匹配的前序记录提供跳转。 |
+| `/api/history` | 精确项目、可选关键词和签名游标。每页最多 24 个片段，匹配标题及原始消息文本。WeKnora 使用历史库目录逐页核对，可能出现稀疏页。首页附本项目最近一次页面导入计数。 |
+| `/api/history_source` | 精确项目、片段 ID、版本和偏移量。绑定历史存储，按版本续读，不回退到活跃库。 |
+| `/api/import_preview` | 可写会话及 CSRF。接收项目和对话导出 JSON，不接受磁盘路径。按与 CLI 一致的规则归一化、扫描疑似凭据并统计分片，预览票据只保存目标和内容摘要等元数据。 |
+| `/api/import_commit` | 可写会话及 CSRF。重新提交原导出数据、票据和 `confirm=true`，验证 10 分钟有效期、目标与内容摘要。复用已有 CLI 导入函数及幂等机制。 |
+
+页面仅允许具体项目导入，两个导入接口的 JSON 请求体各限 16 MiB，归一化后的消息合计限 64 MiB。CLI 不受这两个页面限额影响。临时预览不落盘。确认后在生成任务目录的独立 `history/` 子目录按历史数据源和范围保存最近一次页面导入的时间和统计，不含导入正文。SQLite 使用独立数据库，WeKnora 使用独立历史知识库和文件回执。历史库配置冲突时拒绝读写。
+
+## 8. 原生安装包
+
+发布构建从白名单复制 Python 模块、静态页面和独立运行时。启动器使用隔离模式和指定配置文件，用户数据与程序分离。Windows 使用 msvcrt 锁定生成任务文件，MCP 管道强制 UTF-8。macOS、Linux 保持 fcntl 文件锁。发版前校验包内解释器架构、资源、SHA-256、首次初始化、中文读写、worker 与升级保留。见[构建与验收清单](DESKTOP_INSTALL.md#构建及验证状态)。
+
+
+Windows 图形安装使用系统原生控件，API Key 在输入框中遮挡，安装过程与 CLI 共用校验逻辑。macOS 的 OneMem.app 通过 NSWorkspace 打开同目录的 OneMem.command。正式发布校验版本标签、六组产物和八个文件摘要，详见[签名与发布](DESKTOP_INSTALL.md#维护者发布步骤)。
+
+官网使用浏览器提供的系统与处理器信息做本地推荐。缺少可信架构信息时保留手选。下载地址限定在本仓库的稳定版及匹配文件名，缺少 SHA256SUMS 或相关包时隐藏直链。
+
+无 scope 的 WeKnora 普通检索遇到 500、502、503、504 时允许同库关键词重试一次。成功时返回 `search_mode=keyword` 和 `warning`，仍失败则报告错误。鉴权错误不重试，合并前的可检索性校验不使用该降级路径。SQLite 不会调用 WeKnora。

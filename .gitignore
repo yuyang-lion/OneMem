@@ -9,9 +9,14 @@ data/
 *.db
 *.db-wal
 *.db-shm
+*.db.d/
 .DS_Store
 ._*
 
 # Local WeChat drafts and cover variants
 /OneMem-WeChat-Draft.html
 /OneMem-WeChat-Cover*.png
+
+# Local release packages and standalone Python builds
+/dist/
+/build/

@@ -19,9 +19,13 @@
 [![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero%20(stdlib)-2ea44f)](#)
 [![MCP Protocol](https://img.shields.io/badge/MCP-2024--11--05-6f42c1)](https://modelcontextprotocol.io/)
 
-A **zero-dependency** (pure Python 3.9+ standard library) cross-client AI long-term memory MCP server backed by **WeKnora** as the Single Source of Truth (SSOT) and hybrid semantic search engine. Seamlessly share durable memory across **Antigravity / Claude Desktop / Cursor / OpenCode / WorkBuddy / Paseo (Codex & Claude Code) / Gemini / Muse AI / DeepSeek Harness (dsh) / ChatGPT (Web & iOS)**.
+**Save a decision in one MCP client and pick it up in another.** OneMem lets Claude, Cursor, Codex, ChatGPT and other MCP clients retrieve project briefs, check source revisions and review proposed changes.
 
-> **Note**: pick one storage backend — **SQLite** (zero setup, recommended for new users, no WeKnora needed) or **WeKnora** (hybrid semantic search; requires your own WeKnora server or one provided by your organization). Existing WeKnora deployments need no changes.
+Choose **one backend per installation**. SQLite runs offline without WeKnora or an API key. WeKnora connects to an existing knowledge base and supports optional semantic retrieval and model reranking. The service never switches backends on failure.
+
+**1.1.0 preview** · Windows, macOS and Linux installers for x64 and ARM64 include Python. Preview packages lack distribution signatures. For a source install, run `python3 src/server.py --console` after setup to inspect memories, relationships and decision history locally. Use `--console-write` for confirmed changes.
+
+[Desktop installation](docs/DESKTOP_INSTALL.md) · [Console preview](https://yuyang-lion.github.io/OneMem/?lang=en#console) · [Stable releases](https://github.com/yuyang-lion/OneMem/releases) · [Legacy WeKnora receipt migration](docs/USER_MANUAL.md#升级旧版-weknora-操作回执)
 
 ---
 
@@ -40,7 +44,7 @@ A **zero-dependency** (pure Python 3.9+ standard library) cross-client AI long-t
 | **1. Auto Read** | New session involving preferences or past projects | Browse or extend the profile on demand. Sessions load up to 1,500 profile characters and 30 recent catalog entries. | `memory_get_core_profile()` / `memory_search()` |
 | **2. Auto Write & Dedup** | New preference, ADR, SOP, or "remember this" | Review changes and similar records in the same type and scope before merging. | `memory_upsert(type, title, content)` |
 | **3. Conflict Supersede** | Preference change or outdated tech decision | Save the new decision with its Supersedes note, then remove the selected old active record. | `memory_supersede(old_doc_id, ...)` |
-| **4. Mobile 24/7 Access** | Mac powered off; using iPhone / ChatGPT Web | Remote client `HTTPS + Bearer Token` → Tailscale Funnel / Caddy (Let's Encrypt 443) → Cloud `:3789` → Local WeKnora `127.0.0.1:8080` | `POST /memory-mcp` (constant-time auth) |
+| **4. Mobile 24/7 Access** | Mac powered off; using iPhone / ChatGPT Web | Remote client `HTTPS + Bearer Token` → Tailscale Funnel / Caddy (Let's Encrypt 443) → Cloud OneMem → selected backend | `POST /memory-mcp` (constant-time auth) |
 
 ### AI Memory Decision & Routing Flow (What Gets Stored vs. Filtered)
 
@@ -68,7 +72,7 @@ A **zero-dependency** (pure Python 3.9+ standard library) cross-client AI long-t
 | | **SQLite (zero setup)** | **WeKnora (advanced)** |
 | :--- | :--- | :--- |
 | Best for | New users, single machine, 1-minute trial | Users who run (or will deploy) WeKnora |
-| Requires | Nothing | `WEKNORA_BASE_URL` / `API_KEY` / `KB_ID` |
+| Requires | Nothing | `WEKNORA_BASE_URL` / `WEKNORA_API_KEY` / `WEKNORA_KB_ID` |
 | Search | FTS5 trigram keyword / CJK substring (no semantic vectors) | Vector + BM25 hybrid semantic search |
 | Multi-device | Single machine by default; to share across devices run the HTTP service on one server and connect every client remotely | Point every client at the same WeKnora + MCP service to share one memory |
 
@@ -78,9 +82,9 @@ A **zero-dependency** (pure Python 3.9+ standard library) cross-client AI long-t
 **Not sure which to pick?** Open the [online install wizard](https://yuyang-lion.github.io/OneMem/install-wizard.html?lang=en): choose a backend and deployment mode to get the install command, a `.env` preview and the client config.
 
 ```bash
-# Non-interactive examples
-./install.sh --backend sqlite  --mode local
-./install.sh --backend weknora --mode docker --caddy
+# Run only one of the following commands
+bash ./install.sh --backend sqlite  --mode local
+bash ./install.sh --backend weknora --mode docker --caddy
 ```
 
 ## One-Click Deployment
@@ -90,7 +94,7 @@ A **zero-dependency** (pure Python 3.9+ standard library) cross-client AI long-t
 ```bash
 git clone https://github.com/yuyang-lion/OneMem.git
 cd OneMem
-./install.sh
+bash ./install.sh
 ```
 
 Or run directly via `curl`:
@@ -102,7 +106,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/yuyang-lion/OneMem/main/inst
 ### Option 2: Docker Compose (24/7 Cloud Server)
 
 ```bash
-cp .env.example .env && chmod 600 .env
+test -e .env || (umask 077 && cp .env.example .env)
 # Edit .env: for WeKnora set WEKNORA_BASE_URL / WEKNORA_API_KEY / WEKNORA_KB_ID;
 # for SQLite set MEMORY_BACKEND=sqlite and MEMORY_DB_PATH=/app/data/memory.db (persisted by the memory_data volume).
 # Also set MEMORY_MCP_TOKEN, MEMORY_MCP_LANG=en
@@ -120,14 +124,14 @@ docker compose --profile caddy up -d
 ### Option 4: Linux `systemd` + Tailscale Funnel
 
 ```bash
-./install.sh --mode systemd
+bash ./install.sh --mode systemd
 tailscale funnel --bg --https=443 --set-path /memory-mcp http://127.0.0.1:3789
 ```
 
 ### Option 5: Local `stdio` / `pip`
 
 ```bash
-cp .env.example .env && chmod 600 .env
+bash ./install.sh --mode local
 python3 src/server.py --check
 python3 src/server.py
 ```
@@ -144,7 +148,7 @@ See [client-configs/mcp-snippets.json](./client-configs/mcp-snippets.json).
   "mcpServers": {
     "personal-memory": {
       "command": "python3",
-      "args": ["/path/to/OneMem/src/server.py"]
+      "args": ["/path/to/OneMem/src/server.py", "--env-file", "/path/to/OneMem/.env"]
     }
   }
 }

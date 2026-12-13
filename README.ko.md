@@ -19,9 +19,13 @@
 [![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero%20(stdlib)-2ea44f)](#)
 [![MCP Protocol](https://img.shields.io/badge/MCP-2024--11--05-6f42c1)](https://modelcontextprotocol.io/)
 
-**외부 의존성이 전혀 없는**(순수 Python 3.9+ 표준 라이브러리) 멀티 클라이언트 AI 장기 기억 MCP 서버입니다. 클라우드 **WeKnora**를 단일 진실 공급원(SSOT)이자 하이브리드 시맨틱 검색 엔진으로 사용하여 **Antigravity / Claude Desktop / Cursor / OpenCode / WorkBuddy / Paseo (Codex & Claude Code) / Gemini / Muse AI / DeepSeek Harness (dsh) / ChatGPT (Web & iOS)** 전체에서 하나의 장기 기억을 공유합니다.
+**한 클라이언트에서 기록한 결정을 다른 클라이언트에서 이어서 확인하세요.** OneMem은 Claude, Cursor, Codex, ChatGPT 등 MCP 클라이언트에서 프로젝트 요약과 원문, 변경 이력을 확인할 수 있는 장기 기억 서버입니다.
 
-> **안내**: 저장소 백엔드는 둘 중 하나를 선택합니다 — **SQLite**(무설정, 신규 사용자 추천, WeKnora 불필요) 또는 **WeKnora**(하이브리드 시맨틱 검색, 직접 호스팅한 서버 또는 조직 제공 서버 필요). 기존 WeKnora 배포는 변경이 필요 없습니다.
+설치할 때 저장소를 하나만 선택합니다. **SQLite**는 WeKnora나 API 키 없이 오프라인으로 동작합니다. **WeKnora**는 기존 지식 베이스에 연결하며 설정에 따라 의미 검색과 모델 기반 재정렬을 지원합니다. 장애가 발생해도 저장소가 바뀌지 않습니다.
+
+**1.1.0 미리보기**는 Windows, macOS, Linux의 x64 및 ARM64용 미서명 패키지에 Python을 포함합니다. 소스 설치 후 `python3 src/server.py --console`으로 기억 관계와 결정 이력을 조회하세요. 편집은 `--console-write`로 시작해 변경 사항을 확인한 뒤 적용합니다.
+
+[설치 안내](docs/DESKTOP_INSTALL.md) · [관리 화면](https://yuyang-lion.github.io/OneMem/?lang=ko#console) · [정식 버전](https://github.com/yuyang-lion/OneMem/releases) · [이전 WeKnora 작업 기록 이전](docs/USER_MANUAL.md#升级旧版-weknora-操作回执)
 
 ---
 
@@ -40,7 +44,7 @@
 | **1. 자동 읽기** | 새 세션에서 선호나 과거 프로젝트 질문 | 새 대화에서 프로필 앞부분 최대 1,500자와 최근 목록 30개를 읽고 필요하면 다음 부분을 조회합니다. | `memory_get_core_profile()` / `memory_search()` |
 | **2. 자동 쓰기·중복 제거** | 새 선호, ADR, SOP 또는 "기억해줘" 요청 | 같은 유형과 범위의 변경 및 유사 기록을 검토한 뒤 병합합니다. | `memory_upsert(type, title, content)` |
 | **3. 충돌 폐기** | 선호 변경 또는 기존 기술 결정 철회 | Supersedes 설명을 포함한 새 결정을 먼저 저장하고 기존 기록을 활성 목록에서 제거합니다. | `memory_supersede(old_doc_id, ...)` |
-| **4. Mac 꺼져도 모바일 사용** | Mac 전원 꺼짐 / 외출 중 iOS·ChatGPT 사용 | 원격 `HTTPS + Bearer Token` → Tailscale Funnel / Caddy(Let's Encrypt 443) → 클라우드 `:3789` → WeKnora `127.0.0.1:8080` | `POST /memory-mcp` (상수 시간 인증) |
+| **4. Mac 꺼져도 모바일 사용** | Mac 전원 꺼짐 / 외출 중 iOS·ChatGPT 사용 | 원격 `HTTPS + Bearer Token` → Tailscale Funnel / Caddy(Let's Encrypt 443) → 클라우드 OneMem → 선택한 저장소 | `POST /memory-mcp` (상수 시간 인증) |
 
 ### AI 기억 문서 판별 및 라우팅 동적 아키텍처
 
@@ -67,7 +71,7 @@
 | | **SQLite (무설정)** | **WeKnora (고급)** |
 | :--- | :--- | :--- |
 | 적합 대상 | 신규 사용자, 단일 기기, 1분 체험 | WeKnora를 운영 중이거나 배포할 사용자 |
-| 필요 항목 | 없음 | `WEKNORA_BASE_URL` / `API_KEY` / `KB_ID` |
+| 필요 항목 | 없음 | `WEKNORA_BASE_URL` / `WEKNORA_API_KEY` / `WEKNORA_KB_ID` |
 | 검색 | FTS5 trigram 키워드 / CJK 부분 문자열 (시맨틱 벡터 없음) | Vector + BM25 하이브리드 시맨틱 검색 |
 | 다기기 공유 | 기본은 단일 기기. 기기 간 공유는 HTTP 서비스를 한 서버에 배포하고 각 클라이언트를 원격 연결 | 모든 클라이언트가 같은 WeKnora와 MCP 서비스를 사용하면 하나의 기억 공유 |
 
@@ -77,9 +81,9 @@
 **어떤 걸 고를지 모르겠다면?** [온라인 설치 마법사](https://yuyang-lion.github.io/OneMem/install-wizard.html?lang=ko)에서 백엔드와 배포 방식을 선택하면 설치 명령, `.env` 미리보기, 클라이언트 설정을 생성해 줍니다.
 
 ```bash
-# 비대화형 예시
-./install.sh --backend sqlite  --mode local
-./install.sh --backend weknora --mode docker --caddy
+# 아래 명령 중 하나만 실행
+bash ./install.sh --backend sqlite  --mode local
+bash ./install.sh --backend weknora --mode docker --caddy
 ```
 
 ## 원클릭 배포
@@ -89,7 +93,7 @@
 ```bash
 git clone https://github.com/yuyang-lion/OneMem.git
 cd OneMem
-./install.sh
+bash ./install.sh
 ```
 
 또는 한 줄 명령으로 원격 설치:
@@ -101,8 +105,10 @@ bash <(curl -fsSL https://raw.githubusercontent.com/yuyang-lion/OneMem/main/inst
 ### 방법 2: Docker Compose (24시간 서버)
 
 ```bash
-cp .env.example .env && chmod 600 .env
-# .env에 WEKNORA_BASE_URL, WEKNORA_API_KEY, WEKNORA_KB_ID, MEMORY_MCP_TOKEN, MEMORY_MCP_LANG=ko 입력
+test -e .env || (umask 077 && cp .env.example .env)
+# SQLite: MEMORY_BACKEND=sqlite, MEMORY_DB_PATH=/app/data/memory.db
+# WeKnora: MEMORY_BACKEND=weknora, WEKNORA_BASE_URL, WEKNORA_API_KEY, WEKNORA_KB_ID
+# HTTP: MEMORY_MCP_TOKEN, MEMORY_MCP_LANG=ko
 docker compose up -d
 # Caddy 자동 HTTPS 사용 시:
 docker compose --profile caddy up -d
@@ -116,14 +122,14 @@ docker compose --profile caddy up -d
 ### 방법 4: Linux `systemd` + Tailscale Funnel
 
 ```bash
-./install.sh --mode systemd
+bash ./install.sh --mode systemd
 tailscale funnel --bg --https=443 --set-path /memory-mcp http://127.0.0.1:3789
 ```
 
 ### 방법 5: 로컬 `stdio`
 
 ```bash
-cp .env.example .env && chmod 600 .env
+bash ./install.sh --mode local
 python3 src/server.py --check
 python3 src/server.py
 ```

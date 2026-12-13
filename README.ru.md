@@ -19,9 +19,13 @@
 [![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero%20(stdlib)-2ea44f)](#)
 [![MCP Protocol](https://img.shields.io/badge/MCP-2024--11--05-6f42c1)](https://modelcontextprotocol.io/)
 
-Кроссплатформенный MCP-сервер долговременной памяти для ИИ с **нулевыми внешними зависимостями** (только стандартная библиотека Python 3.9+). Использует облачный **WeKnora** как единый источник истины (SSOT) и гибридный поисковый движок (Vector + BM25), объединяя память между **Antigravity / Claude Desktop / Cursor / OpenCode / WorkBuddy / Paseo (Codex & Claude Code) / Gemini / Muse AI / DeepSeek Harness (dsh) / ChatGPT (Web и iOS)**.
+**Сохраните решение в одном клиенте MCP и продолжите работу в другом.** OneMem позволяет получать сводки проектов, проверять источники и историю решений в Claude, Cursor, Codex, ChatGPT и других клиентах MCP.
 
-> **Примечание**: выберите одно хранилище — **SQLite** (без настройки, рекомендуется новичкам, WeKnora не нужен) или **WeKnora** (гибридный семантический поиск; нужен собственный сервер WeKnora или сервер вашей организации). Существующие развёртывания WeKnora менять не нужно.
+При установке выберите **одно хранилище**. SQLite работает локально без WeKnora и ключей API. WeKnora подключается к существующей базе знаний и поддерживает семантический поиск и повторное ранжирование при наличии модели. При сбое хранилище не меняется.
+
+**Предварительная версия 1.1.0** включает пакеты без цифровой подписи со встроенным Python для Windows, macOS и Linux на x64 и ARM64. После установки из исходного кода запустите `python3 src/server.py --console` для просмотра связей и истории решений. Для редактирования с подтверждением запустите сервер с `--console-write`.
+
+[Установка](docs/DESKTOP_INSTALL.md) · [Панель управления](https://yuyang-lion.github.io/OneMem/?lang=ru#console) · [Стабильные версии](https://github.com/yuyang-lion/OneMem/releases) · [Перенос журнала операций WeKnora](docs/USER_MANUAL.md#升级旧版-weknora-操作回执)
 
 ---
 
@@ -40,7 +44,7 @@
 | **1. Авточтение** | Новая сессия с вопросом о предпочтениях или проектах | Новая сессия читает до 1 500 символов профиля и 30 недавних записей. Дальнейшее чтение выполняется по запросу. | `memory_get_core_profile()` / `memory_search()` |
 | **2. Автозапись и дедуп** | Новое предпочтение, ADR, SOP или «запомни это» | Проверьте изменения и похожие записи одного типа и области перед объединением. | `memory_upsert(type, title, content)` |
 | **3. Вытеснение конфликтов** | Смена предпочтений или пересмотр решения | Сохраните новое решение с пометкой Supersedes, затем удалите выбранную старую запись из активного списка. | `memory_supersede(old_doc_id, ...)` |
-| **4. Мобильный доступ 24/7** | Mac выключен; работа с iOS / ChatGPT Web | `HTTPS + Bearer Token` → Tailscale Funnel / Caddy (Let's Encrypt 443) → Облако `:3789` → WeKnora `127.0.0.1:8080` | `POST /memory-mcp` (constant-time auth) |
+| **4. Мобильный доступ 24/7** | Mac выключен; работа с iOS / ChatGPT Web | `HTTPS + Bearer Token` → Tailscale Funnel / Caddy (Let's Encrypt 443) → Облако OneMem → выбранное хранилище | `POST /memory-mcp` (constant-time auth) |
 
 ### Динамическая схема принятия решений и маршрутизации памяти AI
 
@@ -53,7 +57,7 @@
 ## Ключевые возможности
 
 - **Единый источник истины (SSOT)**: одно хранилище отвечает и за запись, и за поиск — **WeKnora** (гибридный Vector + BM25, для продвинутых) или локальный **SQLite** (FTS5: ключевые слова / подстроки CJK, без настройки).
-- **Два бэкенда хранения (`MEMORY_BACKEND`)**: `sqlite` (без настройки) / `weknora` (по умолчанию, существующие установки не меняются). Оба бэкенда предоставляют 21 инструментов MCP.
+- **Два бэкенда хранения (`MEMORY_BACKEND`)**: `sqlite` (без настройки) / `weknora` (по умолчанию, существующие установки не меняются). Оба бэкенда предоставляют 21 инструмент MCP.
 - Перед объединением проверьте изменения и похожие записи одного типа и области.
 - **5-уровневая структура памяти**: автоматические префиксы `[L0-Profile]`, `[L1-Pref]`, `[L2-ADR]`, `[L3-Project]`, `[L4-SOP]`.
 - **Проверка секретов** выявляет распространённые форматы ключей API, токенов, закрытых ключей и паролей до записи.
@@ -67,7 +71,7 @@
 | | **SQLite (без настройки)** | **WeKnora (продвинутый)** |
 | :--- | :--- | :--- |
 | Подходит | Новичкам, один компьютер, проба за минуту | Тем, у кого есть или будет WeKnora |
-| Требуется | Ничего | `WEKNORA_BASE_URL` / `API_KEY` / `KB_ID` |
+| Требуется | Ничего | `WEKNORA_BASE_URL` / `WEKNORA_API_KEY` / `WEKNORA_KB_ID` |
 | Поиск | FTS5 trigram: ключевые слова / подстроки CJK (без семантических векторов) | Гибридный семантический поиск Vector + BM25 |
 | Несколько устройств | По умолчанию один компьютер; для общей памяти разверните HTTP-сервис на одном сервере и подключайте клиентов удалённо | Направьте всех клиентов на один WeKnora и один MCP-сервис |
 
@@ -77,9 +81,9 @@
 **Не уверены, что выбрать?** Откройте [онлайн-мастер установки](https://yuyang-lion.github.io/OneMem/install-wizard.html?lang=ru): выберите хранилище и способ развёртывания — получите команду установки, предпросмотр `.env` и конфигурацию клиента.
 
 ```bash
-# Неинтерактивные примеры
-./install.sh --backend sqlite  --mode local
-./install.sh --backend weknora --mode docker --caddy
+# Выполните одну из команд
+bash ./install.sh --backend sqlite  --mode local
+bash ./install.sh --backend weknora --mode docker --caddy
 ```
 
 ## Развёртывание в один клик
@@ -89,7 +93,7 @@
 ```bash
 git clone https://github.com/yuyang-lion/OneMem.git
 cd OneMem
-./install.sh
+bash ./install.sh
 ```
 
 Или одной командой через `curl`:
@@ -101,8 +105,10 @@ bash <(curl -fsSL https://raw.githubusercontent.com/yuyang-lion/OneMem/main/inst
 ### Способ 2: Docker Compose (сервер 24/7)
 
 ```bash
-cp .env.example .env && chmod 600 .env
-# Заполните WEKNORA_BASE_URL, WEKNORA_API_KEY, WEKNORA_KB_ID, MEMORY_MCP_TOKEN, MEMORY_MCP_LANG=ru
+test -e .env || (umask 077 && cp .env.example .env)
+# SQLite: MEMORY_BACKEND=sqlite, MEMORY_DB_PATH=/app/data/memory.db
+# WeKnora: MEMORY_BACKEND=weknora, WEKNORA_BASE_URL, WEKNORA_API_KEY, WEKNORA_KB_ID
+# HTTP: MEMORY_MCP_TOKEN, MEMORY_MCP_LANG=ru
 docker compose up -d
 # Или с автоматическим HTTPS через Caddy:
 docker compose --profile caddy up -d
@@ -116,21 +122,21 @@ docker compose --profile caddy up -d
 ### Способ 4: Linux `systemd` + Tailscale Funnel
 
 ```bash
-./install.sh --mode systemd
+bash ./install.sh --mode systemd
 tailscale funnel --bg --https=443 --set-path /memory-mcp http://127.0.0.1:3789
 ```
 
 ### Способ 5: Локальный `stdio`
 
 ```bash
-cp .env.example .env && chmod 600 .env
+bash ./install.sh --mode local
 python3 src/server.py --check
 python3 src/server.py
 ```
 
 ---
 
-## 21 инструментов MCP
+## 21 инструмент MCP
 
 | Инструменты | Назначение |
 | :--- | :--- |
@@ -146,7 +152,7 @@ python3 src/server.py
 
 Создайте отчёт через `memory_review({"scope":"project-A"})`. Записи без изменений не менее 90 дней отмечаются для проверки. Используйте `next_cursor`, чтобы найти кандидатов на объединение среди записей одного проекта и типа на разных страницах. При каждом сравнении проверяется до 1 000 предыдущих записей каталога. Перед архивацией или объединением выберите записи и подтвердите предпросмотр.
 
-После обновления переподключите MCP и проверьте, что `tools/list` возвращает 21 инструментов. Для подтверждённого объединения, архивации и восстановления в WeKnora требуется отдельная база знаний для архива.
+После обновления переподключите MCP и проверьте, что `tools/list` возвращает 21 инструмент. Для подтверждённого объединения, архивации и восстановления в WeKnora требуется отдельная база знаний для архива.
 
 ---
 

@@ -20,9 +20,28 @@
 [![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero%20(stdlib)-2ea44f)](#)
 [![MCP Protocol](https://img.shields.io/badge/MCP-2024--11--05-6f42c1)](https://modelcontextprotocol.io/)
 
-**零外部依赖**（纯 Python 3.9+ 标准库）的跨多端 AI 长期记忆 MCP 服务。安装时选择 **SQLite** 或 **WeKnora** 作为唯一的记忆存储和检索后端，一套记忆无缝服务 **Antigravity / Claude Desktop / Cursor / OpenCode / WorkBuddy / Paseo (Codex & Claude Code) / Gemini / Muse AI / DeepSeek Harness (dsh) / ChatGPT（含 iOS / Web）** 等全部 AI 客户端。
+**在一个客户端记录决定，在另一个客户端接着做。** OneMem 把项目决策、偏好和操作经验保存到你选择的存储中。切换 Claude、Cursor、Codex 或 ChatGPT 等支持 MCP 的客户端后，可以按项目检索、核对原文和版本，再决定是否更新记忆。
 
-> **说明**：存储后端二选一 —— **SQLite**（零部署，新用户推荐，无需 WeKnora）或 **WeKnora**（语义混合检索，需自备 WeKnora 服务器或由公司提供）。每次安装只使用一种方案。旧版 WeKnora 用户如已有操作回执文件，请阅读[升级说明](docs/USER_MANUAL.md#升级旧版-weknora-操作回执)。
+[安装向导](https://yuyang-lion.github.io/OneMem/install-wizard.html?lang=zh) · [管理页预览](https://yuyang-lion.github.io/OneMem/#console) · [客户端配置](#客户端接入配置) · [21 个 MCP 工具](#mcp-工具一览) · [使用手册](docs/USER_MANUAL.md)
+
+## 快速开始
+
+1. **选一种存储**。SQLite 在本机离线运行，无需 WeKnora 或 API Key。已有 WeKnora 的用户可接入自己的知识库，按需配置语义召回和模型重排。一个安装只连接一个后端，故障时不会切到另一套存储。
+2. **选安装方式**。Windows、macOS 和 Linux 的 x64、ARM64 [桌面安装包](#桌面离线安装包)目前属于 **1.1.0 预览版**。正式版本见 [GitHub Releases](https://github.com/yuyang-lion/OneMem/releases)。使用源码可按下方命令启动。
+3. **连接客户端**。使用安装脚本输出的配置或桌面向导生成的 `onemem-client.json`，将 OneMem 条目合并到客户端。重新连接后，用 `tools/list` 核对工具清单。
+
+在装有 Git 和 Python 3.9+ 的 macOS 或 Linux 上，首次体验 SQLite 可运行以下命令。启动后，在本机浏览器打开终端打印的临时链接。
+
+```bash
+git clone https://github.com/yuyang-lion/OneMem.git
+cd OneMem
+bash ./install.sh --backend sqlite --mode local
+python3 src/server.py --console
+```
+
+[本机管理页](#本地记忆管理页)默认只读。可查看项目简报、查重建议、关系图和决策时间线。需要修改时，停止只读会话，再用 `--console-write` 启动并核对变更预览。
+
+> 升级前请备份用户配置和数据。旧版 WeKnora 用户请先检查[操作回执迁移说明](docs/USER_MANUAL.md#升级旧版-weknora-操作回执)。
 
 ---
 
@@ -34,14 +53,14 @@
 
 > **在线动态交互演示（GitHub Pages）**：[记忆流转 4 场景（五语言）](https://yuyang-lion.github.io/OneMem/memory-flow-interactive.html) ｜ [AI 记忆判定与路由（五语言）](https://yuyang-lion.github.io/OneMem/memory-decision-flow.html)（本地文件：[docs/memory-flow-interactive.html](./docs/memory-flow-interactive.html)）
 >
-> **安装向导**：[选择 SQLite（零部署）或 WeKnora，一键生成安装命令](https://yuyang-lion.github.io/OneMem/install-wizard.html?lang=zh)
+> **安装向导** [选择 SQLite（零部署）或 WeKnora，一键生成安装命令](https://yuyang-lion.github.io/OneMem/install-wizard.html?lang=zh)
 
 | 场景 | 触发条件 | 核心链路与安全机制 | 关键调用 |
 | :--- | :--- | :--- | :--- |
 | **1. 自动读取** | 新会话涉及偏好/历史项目 | 读取核心画像前 1,500 字及最近最多 30 条目录，按需续读、分页和搜索 | `memory_get_core_profile()` / `memory_search()` |
 | **2. 自动写入查重** | 产生新偏好、ADR、SOP 或口头“记住这个” | 写前检查凭据与相似记忆。相同范围的同名变更先展示差异，等待确认 | `memory_upsert(type, title, content)` / `memory_merge_commit` |
 | **3. 冲突淘汰** | 偏好变更或旧技术选型被推翻 | `memory_list` 定位旧 `doc_id` → **先写入**带 `Supersedes` 演进说明的新版 → 成功后再移出旧记录 | `memory_supersede(old_doc_id, ...)` |
-| **4. Mac 关机手机用** | Mac 关机或外出使用 iOS / ChatGPT Web | 手机端 `HTTPS + Bearer Token` → Tailscale Funnel / Caddy（Let's Encrypt 443）→ 云端 `:3789` → 同机 WeKnora `127.0.0.1:8080` | `POST /memory-mcp`（恒定时间鉴权） |
+| **4. Mac 关机手机用** | Mac 关机或外出使用 iOS / ChatGPT Web | 手机端 `HTTPS + Bearer Token` → Tailscale Funnel / Caddy（Let's Encrypt 443）→ 常驻 OneMem 服务 → 所选存储 | `POST /memory-mcp`（恒定时间鉴权） |
 
 ### AI 记忆文档判定与路由动态架构图（什么存、什么不存）
 
@@ -56,8 +75,10 @@
 
 ## 核心特性
 
-- **单一真相源（SSOT）**：单一存储后端同时承担持久化与检索——**WeKnora**（Vector + BM25 混合语义检索，进阶）或本地 **SQLite**（FTS5 关键词 / 中文子串检索，零部署），彻底消除多端同步漂移。
-- **安装时二选一（`MEMORY_BACKEND`）**：`sqlite`（零部署）/ `weknora`（旧配置缺省值）；两个后端均提供 21 个 MCP 工具，支持项目整理、确认式合并、批量归档和恢复。
+- **接续项目**。简报列出决定和未完成事项。可沿来源 ID 和版本核对原文，再从关系图和时间线追溯变更。
+- **隔离项目**。用独立凭据和存储位置限定每个项目的访问范围。普通查询的 `scope` 只用来筛选。
+- **管理历史与任务**。先预览再导入历史对话，原始消息独立保存。可安排整理提醒，并用 worker 异步生成简报。[项目配置指南](docs/PROJECT_FEATURES.md)
+- **两种存储各自独立**。SQLite 和 WeKnora 都提供 21 个 MCP 工具。只有 WeKnora 支持可选的向量召回和模型重排。
 - **归档后再合并**。确认后先保存原文并验证新记录，再移出旧记录。新记录仍在索引中时，可以重试同一个预览。
 - **5 层结构化记忆模型**：自动规范化前缀（`[L0-Profile]` / `[L1-Pref]` / `[L2-ADR]` / `[L3-Project]` / `[L4-SOP]`），单知识库清晰分层。
 - **写前安全门控**。内置敏感凭据扫描、按类型和范围查重，以及支持超过 1000 条记忆的动态分页。
@@ -71,8 +92,8 @@
 
 | | **SQLite（零部署）** | **WeKnora（进阶）** |
 | :--- | :--- | :--- |
-| 适合 | 新用户、单机、1 分钟体验 | 已有或愿意部署 WeKnora 的用户 |
-| 需要 | 什么都不需要 | `WEKNORA_BASE_URL` / `API_KEY` / `KB_ID` |
+| 适合 | 新用户、单机、离线使用 | 已有或愿意部署 WeKnora 的用户 |
+| 需要 | Python 自带的 sqlite3，桌面包已内置 | `WEKNORA_BASE_URL` / `WEKNORA_API_KEY` / `WEKNORA_KB_ID` |
 | 检索 | FTS5 trigram 关键词 / 中文子串（无语义向量） | Vector + BM25 混合语义检索 |
 | 多设备共享 | 默认单机；跨设备请把 HTTP 服务部署到一台服务器，各端远程连接 | 所有端连同一个 WeKnora 与 MCP 服务即共用一份记忆 |
 
@@ -82,14 +103,23 @@
 **不确定怎么选？** 打开 [在线安装向导](https://yuyang-lion.github.io/OneMem/install-wizard.html?lang=zh)：选后端与部署方式，自动生成安装命令、`.env` 预览与客户端配置。
 
 ```bash
-# 非交互示例
-./install.sh --backend sqlite  --mode local
-./install.sh --backend weknora --mode docker --caddy
+# 只运行与你所选方案对应的一行
+bash ./install.sh --backend sqlite  --mode local
+bash ./install.sh --backend weknora --mode docker --caddy
 ```
 
-## 桌面离线安装包（预览）
+## 桌面离线安装包
 
-Windows 提供图形安装向导，macOS 通过 PKG 安装 OneMem.app，Linux 提供 DEB 及普通用户安装包。三个平台都有 x64 和 ARM64 版本，内置 Python。首次安装从 SQLite 和 WeKnora 中选择一种。当前为未签名的本地预览构建，尚未发布到 Releases。
+1.1.0 预览包均内置 Python。按操作系统和处理器选择一份安装包。
+
+| 系统 | 安装包 | 首次启动 |
+| --- | --- | --- |
+| Windows x64 / ARM64 | `Setup.exe` | 运行图形向导，完成后从开始菜单打开 OneMem |
+| macOS Intel / Apple 芯片 | `.pkg` | 安装后在「应用程序 → OneMem」打开 OneMem.app |
+| Debian / Ubuntu x64 / ARM64 | `.deb` | 安装后以日常账户运行 `onemem --setup` |
+| 其他 glibc Linux x64 / ARM64 | `.tar.gz` | 解压后运行 `./OneMem/install.sh` |
+
+首次安装从 SQLite 和 WeKnora 中选择一种。预览包尚未完成发行签名和 macOS 公证。[六个平台的安装验证](https://github.com/yuyang-lion/OneMem/actions/runs/49096667333)覆盖首次安装、中文读写、后台任务和同版本重装。登录 GitHub 后可在该次运行的 Artifacts 区域下载测试包，查看包内的 `SHA256SUMS`。
 
 [选择安装包、配置客户端及升级](docs/DESKTOP_INSTALL.md) · [各平台构建与验证](.github/workflows/desktop.yml)
 
@@ -100,7 +130,7 @@ Windows 提供图形安装向导，macOS 通过 PKG 安装 OneMem.app，Linux �
 ```bash
 git clone https://github.com/yuyang-lion/OneMem.git
 cd OneMem
-./install.sh
+bash ./install.sh
 ```
 
 或直接一行命令远程安装：
@@ -120,7 +150,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/yuyang-lion/OneMem/main/inst
 ### 方式 2：Docker Compose 一键启动（云主机 7×24）
 
 ```bash
-cp .env.example .env && chmod 600 .env
+test -e .env || (umask 077 && cp .env.example .env)
 # 编辑 .env：WeKnora 后端填 WEKNORA_BASE_URL / WEKNORA_API_KEY / WEKNORA_KB_ID；
 # SQLite 后端设 MEMORY_BACKEND=sqlite、MEMORY_DB_PATH=/app/data/memory.db（命名卷 memory_data 持久化）；另需 MEMORY_MCP_TOKEN
 
@@ -142,7 +172,7 @@ docker compose --profile caddy up -d
 ### 方式 4：Linux 裸机 `systemd` + Tailscale Funnel（零 Docker）
 
 ```bash
-./install.sh --mode systemd
+bash ./install.sh --mode systemd
 # 一键通过 Tailscale Funnel 获得正式 Let's Encrypt HTTPS 公网端点：
 tailscale funnel --bg --https=443 --set-path /memory-mcp http://127.0.0.1:3789
 ```
@@ -151,7 +181,7 @@ tailscale funnel --bg --https=443 --set-path /memory-mcp http://127.0.0.1:3789
 
 ```bash
 # 直接运行（零依赖）
-cp .env.example .env && chmod 600 .env
+bash ./install.sh --mode local
 python3 src/server.py --check   # 诊断连通性
 python3 src/server.py           # stdio 模式
 
@@ -173,7 +203,7 @@ personal-memory-mcp --check
   "mcpServers": {
     "personal-memory": {
       "command": "python3",
-      "args": ["/path/to/OneMem/src/server.py"]
+      "args": ["/path/to/OneMem/src/server.py", "--env-file", "/path/to/OneMem/.env"]
     }
   }
 }
@@ -263,7 +293,7 @@ SQLite 把主动归档和恢复的操作记录保存在记忆数据库内。WeKn
 
 ## 升级与检查
 
-用 `tools/list` 核对部署版本。首版试点有 16 个工具，扩展工作树有 21 个。可调用 `memory_review({"scope":"project-A","scan_limit":3})` 验证只读报告。WeKnora 归档使用独立归档知识库和持久化操作记录。 [使用手册](./docs/USER_MANUAL.md) · [技术规格](./docs/SPEC.md) · [Hindsight 能力与验收进度](./docs/PROJECT_BRIEF_PRD.md#当前完成率)
+用 `tools/list` 核对部署版本。1.1.0 预览版提供 21 个工具。可调用 `memory_review({"scope":"project-A","scan_limit":3})` 验证只读报告。WeKnora 归档使用独立归档知识库和持久化操作记录。 [使用手册](./docs/USER_MANUAL.md) · [技术规格](./docs/SPEC.md) · [Hindsight 能力与验收进度](./docs/PROJECT_BRIEF_PRD.md#当前完成率)
 
 ## 常用运维命令（Makefile）
 
@@ -327,6 +357,7 @@ OneMem/
 ├── tests/
 │   └── test_server.py                 # 零依赖单元测试
 ├── deploy/
+│   ├── desktop/                        # 三平台安装包、启动器和校验脚本
 │   ├── Dockerfile                     # 非 root 多端通用镜像 + HEALTHCHECK
 │   ├── Caddyfile                      # Caddy 自动 HTTPS 反代配置
 │   ├── personal-memory-mcp.service    # Linux systemd 模板
@@ -334,6 +365,7 @@ OneMem/
 ├── client-configs/
 │   └── mcp-snippets.json              # 多端通用脱敏 MCP 接入模板
 ├── docs/
+│   ├── DESKTOP_INSTALL.md                   # 桌面安装、升级及校验
 │   ├── install-wizard.html                   # 网页安装向导（选 SQLite / WeKnora，五语言）
 │   ├── USER_MANUAL.md                        # 产品使用手册（Markdown）
 │   ├── Personal-Memory-MCP-User-Manual.docx  # 产品使用手册（Word）
@@ -343,7 +375,7 @@ OneMem/
 │   ├── SPEC.md                               # 技术规格说明书（Markdown）
 │   ├── Personal-Memory-MCP-PRD.docx          # 产品需求文档（Word）
 │   └── Personal-Memory-MCP-SPEC.docx         # 技术规格说明书（Word）
-└── .github/workflows/ci.yml           # GitHub Actions 自动化测试与镜像构建 CI
+└── .github/workflows/                 # 跨平台验证、镜像构建与标签发布
 ```
 
 ## License

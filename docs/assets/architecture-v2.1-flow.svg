@@ -1,10 +1,16 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 390" width="980" height="390">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 560" width="1080" height="560">
   <defs>
     <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
       <path d="M 0 1 L 10 5 L 0 9 z" fill="#3b82f6"/>
     </marker>
+    <marker id="arr-cyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/>
+    </marker>
     <marker id="arr-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
       <path d="M 0 1 L 10 5 L 0 9 z" fill="#22c55e"/>
+    </marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#f59e0b"/>
     </marker>
     <marker id="arr-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
       <path d="M 0 1 L 10 5 L 0 9 z" fill="#ef4444"/>
@@ -12,80 +18,183 @@
     <style>
       .t { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif; }
       .m { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-      .flow-blue { fill: none; stroke: #3b82f6; stroke-width: 2.5; stroke-dasharray: 8 5; animation: dash 1s linear infinite; }
-      .flow-green { fill: none; stroke: #22c55e; stroke-width: 2.5; stroke-dasharray: 8 5; animation: dash 1s linear infinite; }
+      .flow-blue { fill: none; stroke: #3b82f6; stroke-width: 2.6; stroke-dasharray: 8 5; animation: dash 0.95s linear infinite; }
+      .flow-cyan { fill: none; stroke: #38bdf8; stroke-width: 2.2; stroke-dasharray: 7 5; animation: dash 1.1s linear infinite; }
+      .flow-green { fill: none; stroke: #22c55e; stroke-width: 2.4; stroke-dasharray: 8 5; animation: dash 1s linear infinite; }
+      .flow-amber { fill: none; stroke: #f59e0b; stroke-width: 2; stroke-dasharray: 6 5; animation: dash 1.2s linear infinite; }
       .flow-red { fill: none; stroke: #ef4444; stroke-width: 2; stroke-dasharray: 6 5; animation: dash 1.2s linear infinite; }
+      .pulse { animation: pulseOpacity 1.8s ease-in-out infinite; }
       @keyframes dash { from { stroke-dashoffset: 26; } to { stroke-dashoffset: 0; } }
+      @keyframes pulseOpacity { 0%, 100% { opacity: 0.45; } 50% { opacity: 1; } }
     </style>
   </defs>
 
-  <!-- Canvas Background -->
-  <rect width="980" height="390" rx="14" fill="#0d1119" stroke="#263043" stroke-width="1.5"/>
+  <!-- Outer Frame -->
+  <rect width="1080" height="560" rx="16" fill="#0b0f17" stroke="#263043" stroke-width="1.5"/>
 
-  <!-- Top Title Bar -->
-  <rect x="20" y="16" width="940" height="38" rx="8" fill="#121722" stroke="#222c3e"/>
-  <circle cx="38" cy="35" r="5" fill="#3b82f6"/>
-  <text x="52" y="40" fill="#f8fafc" font-size="13.5" font-weight="700" class="t">OneMem 架构全景（可插拔双后端 · 确认式合并 · 归档与恢复）</text>
-  <text x="944" y="39" text-anchor="end" fill="#64748b" font-size="12" class="m">Python · Zero Dependencies</text>
+  <!-- Top Header Strip -->
+  <text x="20" y="34" fill="#f8fafc" font-size="17" font-weight="700" class="t">OneMem（一忆）动态产品架构图</text>
+  <rect x="276" y="16" width="212" height="24" rx="12" fill="#121a2b" stroke="#26344c"/>
+  <text x="382" y="32" text-anchor="middle" fill="#60a5fa" font-size="11.5" font-weight="600" class="t">21 MCP Tools · 零依赖 Python 3.9+</text>
 
-  <!-- Column 1: Clients -->
-  <rect x="20" y="72" width="188" height="106" rx="12" fill="#141b28" stroke="#3b82f6" stroke-width="2"/>
-  <text x="34" y="98" fill="#f8fafc" font-size="13.5" font-weight="700" class="t">💻 本地 AI 客户端</text>
-  <text x="34" y="122" fill="#94a3b8" font-size="12" class="t">Antigravity · Cursor · Claude</text>
-  <text x="34" y="142" fill="#94a3b8" font-size="12" class="t">Gemini CLI · WorkBuddy</text>
-  <text x="34" y="162" fill="#60a5fa" font-size="11.5" class="m">stdio / Local HTTP</text>
+  <!-- Backend Pills (top right) -->
+  <rect x="816" y="14" width="244" height="30" rx="8" fill="#121826" stroke="#263043"/>
+  <rect x="820" y="18" width="118" height="22" rx="6" fill="#2563eb"/>
+  <text x="879" y="33" text-anchor="middle" fill="#ffffff" font-size="11.5" font-weight="600" class="t">☁️ WeKnora 语义</text>
+  <text x="998" y="33" text-anchor="middle" fill="#4ade80" font-size="11.5" font-weight="600" class="t">💾 SQLite 零部署</text>
 
-  <rect x="20" y="198" width="188" height="96" rx="12" fill="#141b28" stroke="#334155" stroke-width="1.5"/>
-  <text x="34" y="224" fill="#f8fafc" font-size="13.5" font-weight="700" class="t">📱 远程 / 移动端</text>
-  <text x="34" y="248" fill="#94a3b8" font-size="12" class="t">ChatGPT Web / iOS</text>
-  <text x="34" y="268" fill="#94a3b8" font-size="12" class="t">HTTPS (Caddy / Tailscale)</text>
-  <text x="34" y="284" fill="#38bdf8" font-size="11.5" class="m">Bearer Token Auth</text>
+  <!-- 5 Scenario Tabs -->
+  <rect x="20" y="54" width="124" height="26" rx="7" fill="#2563eb"/>
+  <text x="82" y="71" text-anchor="middle" fill="#ffffff" font-size="11.5" font-weight="600" class="t">1. 启动与项目简报</text>
+  <rect x="152" y="54" width="124" height="26" rx="7" fill="#141c2b" stroke="#263043"/>
+  <text x="214" y="71" text-anchor="middle" fill="#94a3b8" font-size="11.5" class="t">2. 写入查重与合并</text>
+  <rect x="284" y="54" width="124" height="26" rx="7" fill="#141c2b" stroke="#263043"/>
+  <text x="346" y="71" text-anchor="middle" fill="#94a3b8" font-size="11.5" class="t">3. 图谱历史与整理</text>
+  <rect x="416" y="54" width="124" height="26" rx="7" fill="#141c2b" stroke="#263043"/>
+  <text x="478" y="71" text-anchor="middle" fill="#94a3b8" font-size="11.5" class="t">4. 批归档与幂等恢复</text>
+  <rect x="548" y="54" width="128" height="26" rx="7" fill="#141c2b" stroke="#263043"/>
+  <text x="612" y="71" text-anchor="middle" fill="#94a3b8" font-size="11.5" class="t">5. 移动端 7×24 直连</text>
+  <text x="1058" y="71" text-anchor="end" fill="#64748b" font-size="11.5" class="t">在线交互版：yuyang-lion.github.io/OneMem/#architecture</text>
 
-  <!-- Column 2: Gateway -->
-  <rect x="248" y="96" width="184" height="168" rx="12" fill="#141b28" stroke="#3b82f6" stroke-width="1.8"/>
-  <text x="262" y="124" fill="#f8fafc" font-size="13.5" font-weight="700" class="t">🌐 MCP 网关 (:3789)</text>
-  <text x="262" y="150" fill="#94a3b8" font-size="12" class="t">• stdio + Streamable HTTP</text>
-  <text x="262" y="172" fill="#94a3b8" font-size="12" class="t">• hmac 恒定时间鉴权</text>
-  <text x="262" y="194" fill="#94a3b8" font-size="12" class="t">• SIGTERM 线程安全退出</text>
-  <text x="262" y="216" fill="#94a3b8" font-size="12" class="t">• 5 种语言标签 (zh/en/ko/ru/ja)</text>
-  <text x="262" y="244" fill="#60a5fa" font-size="11.5" font-weight="600" class="m">14 Tools (JSON-RPC 2.0)</text>
+  <!-- Inner Diagram Panel -->
+  <rect x="16" y="90" width="1048" height="456" rx="14" fill="#101520" stroke="#243044"/>
 
-  <!-- Column 3: Security Gate & Engine -->
-  <rect x="472" y="72" width="218" height="122" rx="12" fill="#141b28" stroke="#22c55e" stroke-width="2"/>
-  <text x="486" y="98" fill="#f8fafc" font-size="13.5" font-weight="700" class="t">🛡️ 三道门控 &amp; 原子引擎</text>
-  <text x="486" y="122" fill="#94a3b8" font-size="12" class="t">① SECRET_PATTERNS (12 类)</text>
-  <text x="486" y="142" fill="#94a3b8" font-size="12" class="t">② L0–L4 分层前缀路由</text>
-  <text x="486" y="162" fill="#4ade80" font-size="12" font-weight="600" class="t">③ 核对差异后确认合并</text>
-  <text x="486" y="182" fill="#94a3b8" font-size="12" class="t">动态翻页突破千条上限</text>
+  <!-- 4 Column Guides -->
+  <rect x="28" y="104" width="190" height="390" rx="11" fill="#0d121d" stroke="#1e293b" stroke-dasharray="4 4"/>
+  <text x="40" y="124" fill="#94a3b8" font-size="11.5" font-weight="600" class="t">1. 多端 AI 客户端 &amp; 管理页</text>
 
-  <rect x="472" y="228" width="218" height="80" rx="12" fill="#1f1215" stroke="#ef4444" stroke-width="1.8"/>
-  <text x="486" y="254" fill="#f87171" font-size="13.5" font-weight="700" class="t">🛑 硬拦截 Refused</text>
-  <text x="486" y="276" fill="#fca5a5" font-size="12" class="t">JWT / DB URI / sk-* / xox*- / 私钥</text>
-  <text x="486" y="295" fill="#94a3b8" font-size="11.5" class="t">脱敏前绝不写入存储后端</text>
+  <rect x="232" y="104" width="184" height="390" rx="11" fill="#0d121d" stroke="#1e293b" stroke-dasharray="4 4"/>
+  <text x="244" y="124" fill="#94a3b8" font-size="11.5" font-weight="600" class="t">2. 双传输协议网关</text>
 
-  <!-- Column 4: Pluggable StorageBackends -->
-  <rect x="734" y="72" width="226" height="112" rx="12" fill="#141b28" stroke="#3b82f6" stroke-width="2"/>
-  <text x="748" y="98" fill="#60a5fa" font-size="13.5" font-weight="700" class="t">☁️ WeKnoraBackend</text>
-  <text x="748" y="120" fill="#f8fafc" font-size="12" font-weight="600" class="t">缺省后端（多端共享首选）</text>
-  <text x="748" y="142" fill="#94a3b8" font-size="12" class="t">Vector + BM25 混合语义检索</text>
-  <text x="748" y="162" fill="#94a3b8" font-size="12" class="t">单一真相源 KB: mem</text>
+  <rect x="430" y="104" width="388" height="390" rx="11" fill="#0d121d" stroke="#1e293b" stroke-dasharray="4 4"/>
+  <text x="442" y="124" fill="#94a3b8" font-size="11.5" font-weight="600" class="t">3. OneMem 核心引擎（21 MCP Tools + 安全门控）</text>
 
-  <rect x="734" y="204" width="226" height="112" rx="12" fill="#141b28" stroke="#22c55e" stroke-width="2"/>
-  <text x="748" y="230" fill="#4ade80" font-size="13.5" font-weight="700" class="t">💾 SQLiteBackend</text>
-  <text x="748" y="252" fill="#f8fafc" font-size="12" font-weight="600" class="t">零部署单文件 (memory.db)</text>
-  <text x="748" y="274" fill="#94a3b8" font-size="12" class="t">WAL 并发 + FTS5 trigram</text>
-  <text x="748" y="294" fill="#94a3b8" font-size="12" class="t">中文短词自动 LIKE 回退</text>
-
-  <!-- Footer Strip -->
-  <rect x="20" y="336" width="940" height="36" rx="8" fill="#121722" stroke="#222c3e"/>
-  <text x="36" y="359" fill="#94a3b8" font-size="12" class="m">StorageBackend: list_docs() · read_doc() · create_doc() · delete_doc() · search()</text>
+  <rect x="832" y="104" width="220" height="390" rx="11" fill="#0d121d" stroke="#1e293b" stroke-dasharray="4 4"/>
+  <text x="844" y="124" fill="#94a3b8" font-size="11.5" font-weight="600" class="t">4. 独立双后端 &amp; 灾备</text>
 
   <!-- Animated Flow Paths -->
-  <path class="flow-blue" d="M 208 125 L 244 150" marker-end="url(#arr-blue)"/>
-  <path class="flow-blue" d="M 208 245 L 244 210" marker-end="url(#arr-blue)"/>
-  <path class="flow-blue" d="M 432 162 L 468 134" marker-end="url(#arr-blue)"/>
-  <path class="flow-red" d="M 581 194 L 581 224" marker-end="url(#arr-red)"/>
-  <text x="590" y="214" fill="#f87171" font-size="11.5" class="t">命中敏感词</text>
-  <path class="flow-blue" d="M 690 118 L 730 118" marker-end="url(#arr-blue)"/>
-  <path class="flow-green" d="M 690 152 L 730 250" marker-end="url(#arr-green)"/>
+  <path class="flow-blue" d="M 206 206 L 242 206" marker-end="url(#arr-blue)"/>
+  <path class="flow-cyan" d="M 206 384 L 242 384" marker-end="url(#arr-cyan)"/>
+  <path class="flow-blue" d="M 404 192 L 440 176" marker-end="url(#arr-blue)"/>
+  <path class="flow-green" d="M 404 218 L 440 264" marker-end="url(#arr-green)"/>
+  <path class="flow-amber" d="M 404 242 L 440 434" marker-end="url(#arr-amber)"/>
+  <path class="flow-cyan" d="M 404 374 L 440 188" marker-end="url(#arr-cyan)"/>
+  <path class="flow-red" d="M 622 258 L 650 198" marker-end="url(#arr-red)"/>
+  <path class="flow-green" d="M 622 280 L 650 324" marker-end="url(#arr-green)"/>
+  <path class="flow-amber" d="M 622 430 L 650 374" marker-end="url(#arr-amber)"/>
+  <path class="flow-blue" d="M 622 162 C 722 162, 774 172, 842 172" marker-end="url(#arr-blue)"/>
+  <path class="flow-blue" d="M 806 330 C 824 330, 824 220, 842 220" marker-end="url(#arr-blue)"/>
+  <path class="flow-green" d="M 806 364 L 842 364" marker-end="url(#arr-green)"/>
+
+  <!-- Column 1: Clients -->
+  <rect x="38" y="138" width="168" height="146" rx="10" fill="#141c2b" stroke="#3b82f6" stroke-width="2"/>
+  <text x="50" y="162" fill="#f8fafc" font-size="13" font-weight="700" class="t">💻 本地 AI 客户端</text>
+  <text x="50" y="183" fill="#94a3b8" font-size="11.5" class="t">Antigravity · Cursor</text>
+  <text x="50" y="201" fill="#94a3b8" font-size="11.5" class="t">Claude Desktop · Codex</text>
+  <text x="50" y="219" fill="#94a3b8" font-size="11.5" class="t">WorkBuddy · Paseo · dsh</text>
+  <text x="50" y="237" fill="#94a3b8" font-size="11.5" class="t">Gemini CLI · 本机管理页</text>
+  <rect x="50" y="250" width="144" height="22" rx="6" fill="#0d1320" stroke="#243044"/>
+  <text x="122" y="265" text-anchor="middle" fill="#60a5fa" font-size="11.5" font-weight="600" class="t">stdio · --console</text>
+
+  <rect x="38" y="304" width="168" height="156" rx="10" fill="#141c2b" stroke="#38bdf8" stroke-width="1.6"/>
+  <text x="50" y="328" fill="#f8fafc" font-size="13" font-weight="700" class="t">📱 远程 / 移动端</text>
+  <text x="50" y="349" fill="#94a3b8" font-size="11.5" class="t">ChatGPT Web / iOS</text>
+  <text x="50" y="367" fill="#94a3b8" font-size="11.5" class="t">任意 Remote MCP 客户端</text>
+  <text x="50" y="385" fill="#94a3b8" font-size="11.5" class="t">Mac 关机仍 7×24 可用</text>
+  <rect x="50" y="420" width="144" height="22" rx="6" fill="#0d1320" stroke="#243044"/>
+  <text x="122" y="435" text-anchor="middle" fill="#38bdf8" font-size="11.5" font-weight="600" class="m">HTTPS + Bearer Token</text>
+
+  <!-- Column 2: Dual Transport -->
+  <rect x="242" y="138" width="162" height="146" rx="10" fill="#141c2b" stroke="#3b82f6" stroke-width="2"/>
+  <text x="254" y="162" fill="#f8fafc" font-size="13" font-weight="700" class="t">⚡ Local stdio &amp; 桌面</text>
+  <text x="254" y="183" fill="#94a3b8" font-size="11.5" class="t">JSON-RPC 2.0 (MCP)</text>
+  <text x="254" y="201" fill="#94a3b8" font-size="11.5" class="m">--console / --check</text>
+  <text x="254" y="219" fill="#94a3b8" font-size="11.5" class="t">Win/macOS/Linux 1.1.0</text>
+  <text x="254" y="237" fill="#94a3b8" font-size="11.5" class="t">5 语言 zh/en/ko/ru/ja</text>
+  <rect x="254" y="250" width="138" height="22" rx="6" fill="#0d1320" stroke="#243044"/>
+  <text x="323" y="265" text-anchor="middle" fill="#cbd5e1" font-size="11.5" class="m">handle_rpc()</text>
+
+  <rect x="242" y="304" width="162" height="156" rx="10" fill="#141c2b" stroke="#38bdf8" stroke-width="1.6"/>
+  <text x="254" y="328" fill="#f8fafc" font-size="13" font-weight="700" class="t">🌐 Streamable HTTP</text>
+  <text x="254" y="349" fill="#94a3b8" font-size="11.5" class="t">Caddy / Tailscale Funnel</text>
+  <text x="254" y="367" fill="#94a3b8" font-size="11.5" class="m">POST /memory-mcp :3789</text>
+  <text x="254" y="385" fill="#94a3b8" font-size="11.5" class="t">hmac 恒定时间鉴权</text>
+  <text x="254" y="403" fill="#94a3b8" font-size="11.5" class="t">GET /health + SIGTERM</text>
+  <rect x="254" y="420" width="138" height="22" rx="6" fill="#0d1320" stroke="#243044"/>
+  <text x="323" y="435" text-anchor="middle" fill="#cbd5e1" font-size="11" class="m">Docker / Render / systemd</text>
+
+  <!-- Column 3 Left: 4 Tool Families (21 Tools) -->
+  <rect x="440" y="138" width="182" height="78" rx="10" fill="#141c2b" stroke="#3b82f6" stroke-width="2"/>
+  <text x="452" y="159" fill="#f8fafc" font-size="12.5" font-weight="700" class="t">🔎 启动读取与简报 (7)</text>
+  <text x="452" y="177" fill="#94a3b8" font-size="11.5" class="m">profile · project_brief</text>
+  <text x="452" y="194" fill="#94a3b8" font-size="11.5" class="m">read_active · search/list</text>
+  <text x="452" y="209" fill="#60a5fa" font-size="11" class="t">首屏 1500 字 + 游标分页</text>
+
+  <rect x="440" y="226" width="182" height="80" rx="10" fill="#141c2b" stroke="#22c55e" stroke-width="1.8"/>
+  <text x="452" y="247" fill="#f8fafc" font-size="12.5" font-weight="700" class="t">✍️ 写入、查重与合并 (4)</text>
+  <text x="452" y="265" fill="#94a3b8" font-size="11.5" class="m">upsert · supersede</text>
+  <text x="452" y="282" fill="#94a3b8" font-size="11.5" class="m">merge_preview / commit</text>
+  <text x="452" y="297" fill="#4ade80" font-size="11" class="t">同 scope 查重 · 确认后发布</text>
+
+  <rect x="440" y="316" width="182" height="72" rx="10" fill="#141c2b" stroke="#a855f7" stroke-width="1.8"/>
+  <text x="452" y="337" fill="#f8fafc" font-size="12.5" font-weight="700" class="t">📋 图谱、历史与整理 (6)</text>
+  <text x="452" y="355" fill="#94a3b8" font-size="11.5" class="m">review · graph · history</text>
+  <text x="452" y="372" fill="#c084fc" font-size="11" class="t">关系图 · 时间线 · 异步简报</text>
+
+  <rect x="440" y="398" width="182" height="82" rx="10" fill="#141c2b" stroke="#f59e0b" stroke-width="1.8"/>
+  <text x="452" y="419" fill="#f8fafc" font-size="12.5" font-weight="700" class="t">📦 归档与幂等恢复 (4)</text>
+  <text x="452" y="437" fill="#94a3b8" font-size="11.5" class="m">archive_preview / commit</text>
+  <text x="452" y="454" fill="#94a3b8" font-size="11.5" class="m">archive_list · restore</text>
+  <text x="452" y="470" fill="#fbbf24" font-size="11" class="t">批归档 ≤30 · pending 重试</text>
+
+  <!-- Column 3 Right: Secret Gate & ArchiveLog -->
+  <rect x="650" y="144" width="156" height="122" rx="10" fill="#1e1318" stroke="#ef4444" stroke-width="1.8"/>
+  <text x="662" y="167" fill="#f87171" font-size="12.5" font-weight="700" class="t">🛡️ 15 类凭据门控</text>
+  <text x="662" y="188" fill="#fca5a5" font-size="11.5" class="m">sk-* / ghp_* / AIza*</text>
+  <text x="662" y="206" fill="#fca5a5" font-size="11.5" class="m">AKIA / JWT / DB URI</text>
+  <text x="662" y="224" fill="#fca5a5" font-size="11.5" class="m">cfut / vc* / 私钥 / 密码</text>
+  <rect x="662" y="236" width="132" height="20" rx="5" fill="#31161c" stroke="#ef4444"/>
+  <text x="728" y="250" text-anchor="middle" fill="#fca5a5" font-size="11" font-weight="600" class="t">命中即 Refused</text>
+
+  <rect x="650" y="286" width="156" height="174" rx="10" fill="#141c2b" stroke="#22c55e" stroke-width="1.8"/>
+  <text x="662" y="309" fill="#f8fafc" font-size="12.5" font-weight="700" class="t">🔒 原子台账与分层</text>
+  <text x="662" y="331" fill="#4ade80" font-size="11.5" font-weight="600" class="t">先归档校验 → 再发布</text>
+  <text x="662" y="350" fill="#94a3b8" font-size="11.5" class="t">ArchiveLog 幂等重放</text>
+  <text x="662" y="369" fill="#94a3b8" font-size="11.5" class="t">revision 乐观锁防并发</text>
+  <text x="662" y="394" fill="#60a5fa" font-size="11.5" font-weight="600" class="t">L0–L4 自动前缀路由</text>
+  <text x="662" y="414" fill="#94a3b8" font-size="11.5" class="m">Profile · Pref · ADR</text>
+  <text x="662" y="432" fill="#94a3b8" font-size="11.5" class="m">Project · SOP</text>
+
+  <!-- Column 4: Dual Backends + Backup -->
+  <rect x="842" y="138" width="200" height="136" rx="10" fill="#141c2b" stroke="#3b82f6" stroke-width="2"/>
+  <circle cx="1028" cy="154" r="4.5" fill="#3b82f6" class="pulse"/>
+  <text x="854" y="162" fill="#60a5fa" font-size="13" font-weight="700" class="t">☁️ WeKnoraBackend</text>
+  <text x="854" y="182" fill="#f8fafc" font-size="11.5" font-weight="600" class="t">Vector + BM25 + 可选重排</text>
+  <text x="854" y="201" fill="#94a3b8" font-size="11.5" class="t">• 活跃库 WEKNORA_KB_ID</text>
+  <text x="854" y="219" fill="#94a3b8" font-size="11.5" class="t">• 归档库 ARCHIVE_KB_ID</text>
+  <text x="854" y="237" fill="#94a3b8" font-size="11.5" class="t">• 独立操作回执台账</text>
+  <text x="854" y="261" fill="#60a5fa" font-size="11" class="t">动态翻页 · 多端实时共享</text>
+
+  <rect x="842" y="286" width="200" height="130" rx="10" fill="#141c2b" stroke="#22c55e" stroke-width="2"/>
+  <circle cx="1028" cy="302" r="4.5" fill="#22c55e" class="pulse"/>
+  <text x="854" y="310" fill="#4ade80" font-size="13" font-weight="700" class="t">💾 SQLiteBackend</text>
+  <text x="854" y="330" fill="#f8fafc" font-size="11.5" font-weight="600" class="t">零部署单文件 (memory.db)</text>
+  <text x="854" y="349" fill="#94a3b8" font-size="11.5" class="t">• WAL 并发 + FTS5 trigram</text>
+  <text x="854" y="367" fill="#94a3b8" font-size="11.5" class="t">• 中文短词自动 LIKE 回退</text>
+  <text x="854" y="385" fill="#94a3b8" font-size="11.5" class="t">• 内置历史归档、图谱与台账</text>
+  <text x="854" y="405" fill="#4ade80" font-size="11" class="t">1 分钟本地零配置起步</text>
+
+  <rect x="842" y="428" width="200" height="52" rx="10" fill="#141c2b" stroke="#334155" stroke-width="1.5"/>
+  <text x="854" y="450" fill="#e2e8f0" font-size="12.5" font-weight="700" class="t">📄 Markdown 灾备导出</text>
+  <text x="854" y="468" fill="#94a3b8" font-size="11" class="m">backup_to_markdown.py / .backup</text>
+
+  <!-- Bottom Taxonomy Strip -->
+  <rect x="28" y="504" width="1024" height="32" rx="8" fill="#0d121d" stroke="#243044"/>
+  <text x="42" y="524" fill="#94a3b8" font-size="11.5" font-weight="600" class="t">5 层记忆体系：</text>
+  <text x="130" y="524" fill="#60a5fa" font-size="11.5" font-weight="600" class="t">[L0-Profile] 画像</text>
+  <text x="256" y="524" fill="#fbbf24" font-size="11.5" font-weight="600" class="t">[L1-Pref] 偏好</text>
+  <text x="366" y="524" fill="#4ade80" font-size="11.5" font-weight="600" class="t">[L2-ADR] 决策</text>
+  <text x="476" y="524" fill="#c084fc" font-size="11.5" font-weight="600" class="t">[L3-Project] 项目</text>
+  <text x="604" y="524" fill="#f472b6" font-size="11.5" font-weight="600" class="t">[L4-SOP] 排障</text>
+  <text x="716" y="524" fill="#94a3b8" font-size="11.5" class="t">｜ [OneMem-Archive] 独立归档隔离检索</text>
 </svg>

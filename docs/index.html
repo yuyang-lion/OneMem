@@ -178,12 +178,95 @@
       color: #cbd5e1; overflow-x: auto;
     }
 
-    /* Diagram Frame */
+    /* Diagram Frame & Interactive Architecture */
     .diagram-frame {
       background: var(--surface); border: 1px solid var(--border); border-radius: 16px;
-      padding: 16px; overflow-x: auto; margin-bottom: 18px;
+      padding: 18px; margin-bottom: 18px;
     }
-    .diagram-frame img { width: 100%; min-width: 720px; height: auto; display: block; border-radius: 8px; }
+    .arch-toolbar {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 10px; margin-bottom: 12px;
+    }
+    .arch-scenarios {
+      display: flex; gap: 6px; overflow-x: auto; white-space: nowrap; padding-bottom: 2px;
+    }
+    .arch-scenarios button {
+      background: var(--surface-2); color: var(--muted); border: 1px solid var(--border);
+      border-radius: 8px; padding: 6px 12px; font-size: 12.5px; font-weight: 600; cursor: pointer;
+    }
+    .arch-scenarios button[aria-selected="true"] {
+      background: var(--blue); color: #fff; border-color: var(--blue);
+    }
+    .arch-controls {
+      display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+    }
+    .arch-seg {
+      display: inline-flex; background: #0b0e14; border: 1px solid var(--border);
+      border-radius: 8px; padding: 3px; gap: 3px;
+    }
+    .arch-seg button {
+      background: transparent; color: var(--muted); border: none; border-radius: 6px;
+      padding: 4px 10px; font-size: 12px; font-weight: 600; cursor: pointer;
+    }
+    .arch-seg button[aria-pressed="true"] { background: var(--blue); color: #fff; }
+    .arch-ctrl-btn {
+      background: var(--surface-2); color: var(--muted); border: 1px solid var(--border);
+      border-radius: 8px; padding: 5px 10px; font-size: 12px; cursor: pointer;
+    }
+    .arch-ctrl-btn:hover { color: var(--text); border-color: #475569; }
+    .arch-banner {
+      display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px;
+    }
+    .arch-canvas-wrap {
+      overflow-x: auto; border-radius: 12px; background: #0a0e17;
+      border: 1px solid #1e293b; padding: 10px;
+    }
+    .arch-svg { width: 100%; min-width: 820px; height: auto; display: block; user-select: none; }
+    .arch-edge { fill: none; stroke: #263043; stroke-width: 1.8; opacity: 0.3; transition: stroke 0.25s ease, opacity 0.25s ease; }
+    .arch-edge.active { stroke-width: 2.8; stroke-dasharray: 8 6; opacity: 1; }
+    .arch-node { cursor: pointer; transition: opacity 0.25s ease, filter 0.2s ease; }
+    .arch-node:hover { filter: brightness(1.08); }
+    .arch-node.dimmed { opacity: 0.34; }
+    .arch-node.selected rect.nbox { stroke-width: 2.8; }
+    @media (prefers-reduced-motion: no-preference) {
+      .arch-edge.active.anim { animation: archFlow 0.95s linear infinite; }
+      .arch-pulse { animation: archPulse 1.8s ease-in-out infinite; }
+    }
+    @keyframes archFlow { from { stroke-dashoffset: 28; } to { stroke-dashoffset: 0; } }
+    @keyframes archPulse { 0%, 100% { opacity: 0.45; } 50% { opacity: 1; } }
+    .arch-inspector {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+      gap: 12px; margin-top: 14px;
+    }
+    .arch-panel {
+      background: #0d121d; border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px;
+    }
+    .arch-panel-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px;
+    }
+    .arch-panel-head h3 { font-size: 14px; font-weight: 700; }
+    .arch-tag {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11.5px; color: var(--cyan); background: rgba(56,189,248,0.1);
+      border: 1px solid rgba(56,189,248,0.28); padding: 2px 8px; border-radius: 6px;
+    }
+    .arch-panel p { font-size: 13px; color: var(--muted); line-height: 1.55; }
+    .arch-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+    .arch-chip {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11.5px; color: var(--text); background: var(--surface-2);
+      border: 1px solid var(--border); padding: 3px 8px; border-radius: 6px;
+    }
+    .arch-steps { list-style: none; display: flex; flex-direction: column; gap: 6px; }
+    .arch-steps li {
+      display: flex; align-items: flex-start; gap: 8px; font-size: 12.5px; color: var(--muted); line-height: 1.5;
+    }
+    .arch-step-num {
+      width: 19px; height: 19px; border-radius: 999px; flex-shrink: 0; margin-top: 1px;
+      display: inline-flex; align-items: center; justify-content: center;
+      font-size: 11px; font-weight: 700; color: var(--cyan);
+      background: var(--surface-2); border: 1px solid var(--border);
+    }
 
     .demo-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
     .demo-card {
@@ -356,7 +439,238 @@
           <p id="a-sub"></p>
         </div>
         <div class="diagram-frame">
-          <img src="./assets/architecture-v2.1-flow.svg" alt="OneMem v2.1 Architecture Flow" loading="lazy" />
+          <div class="arch-toolbar">
+            <div class="arch-scenarios" id="arch-scenarios" role="tablist" aria-label="Architecture Scenarios"></div>
+            <div class="arch-controls">
+              <div class="arch-seg" role="group" aria-label="Backend">
+                <button type="button" id="arch-bk-weknora" aria-pressed="true">☁️ WeKnora</button>
+                <button type="button" id="arch-bk-sqlite" aria-pressed="false">💾 SQLite</button>
+              </div>
+              <button type="button" class="arch-ctrl-btn" id="arch-toggle-anim">⏸</button>
+              <button type="button" class="arch-ctrl-btn" id="arch-reset">↺</button>
+            </div>
+          </div>
+          <div class="arch-banner">
+            <span class="arch-tag" id="arch-sc-badge" style="background:rgba(59,130,246,0.18);color:#93c5fd;border-color:rgba(59,130,246,0.4);font-weight:700;"></span>
+            <span id="arch-sc-summary" style="font-size:12.5px;color:var(--muted);"></span>
+          </div>
+
+          <div class="arch-canvas-wrap">
+            <svg class="arch-svg" viewBox="0 0 1080 486" role="img" aria-label="OneMem Interactive Product Architecture">
+              <defs>
+                <marker id="a-arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#3b82f6"/>
+                </marker>
+                <marker id="a-arr-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#22c55e"/>
+                </marker>
+                <marker id="a-arr-purple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#a855f7"/>
+                </marker>
+                <marker id="a-arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#f59e0b"/>
+                </marker>
+                <marker id="a-arr-cyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/>
+                </marker>
+                <marker id="a-arr-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#334155"/>
+                </marker>
+              </defs>
+
+              <!-- Column Guides -->
+              <rect x="10" y="10" width="194" height="422" rx="12" fill="#0f1522" stroke="#1e293b" stroke-dasharray="4 4"/>
+              <text x="22" y="30" fill="#94a3b8" font-size="11.5" font-weight="600" id="svg-col-1">1. 多端 AI 客户端 &amp; 管理页</text>
+
+              <rect x="218" y="10" width="188" height="422" rx="12" fill="#0f1522" stroke="#1e293b" stroke-dasharray="4 4"/>
+              <text x="230" y="30" fill="#94a3b8" font-size="11.5" font-weight="600" id="svg-col-2">2. 双传输协议网关</text>
+
+              <rect x="420" y="10" width="400" height="422" rx="12" fill="#0f1522" stroke="#1e293b" stroke-dasharray="4 4"/>
+              <text x="432" y="30" fill="#94a3b8" font-size="11.5" font-weight="600" id="svg-col-3">3. OneMem 核心引擎（21 MCP Tools + 安全门控）</text>
+
+              <rect x="834" y="10" width="236" height="422" rx="12" fill="#0f1522" stroke="#1e293b" stroke-dasharray="4 4"/>
+              <text x="846" y="30" fill="#94a3b8" font-size="11.5" font-weight="600" id="svg-col-4">4. 独立双后端 &amp; 灾备</text>
+
+              <!-- Animated Flow Edges -->
+              <g id="arch-edges">
+                <path id="ae-local-gw" class="arch-edge" d="M 192 122 L 230 122" marker-end="url(#a-arr-muted)"/>
+                <path id="ae-mobile-gw" class="arch-edge" d="M 192 310 L 230 310" marker-end="url(#a-arr-muted)"/>
+                <path id="ae-gw-read" class="arch-edge" d="M 394 114 L 432 88" marker-end="url(#a-arr-muted)"/>
+                <path id="ae-gw-write" class="arch-edge" d="M 394 142 L 432 184" marker-end="url(#a-arr-muted)"/>
+                <path id="ae-gw-review" class="arch-edge" d="M 394 166 L 432 276" marker-end="url(#a-arr-muted)"/>
+                <path id="ae-gw-archive" class="arch-edge" d="M 394 184 L 432 368" marker-end="url(#a-arr-muted)"/>
+                <path id="ae-http-read" class="arch-edge" d="M 394 294 L 432 102" marker-end="url(#a-arr-muted)"/>
+                <path id="ae-http-write" class="arch-edge" d="M 394 316 L 432 200" marker-end="url(#a-arr-muted)"/>
+                <path id="ae-write-gate" class="arch-edge" d="M 616 184 L 644 128" marker-end="url(#a-arr-muted)"/>
+                <path id="ae-gate-log" class="arch-edge" d="M 724 192 L 724 220" marker-end="url(#a-arr-muted)"/>
+                <path id="ae-archive-log" class="arch-edge" d="M 616 368 L 644 308" marker-end="url(#a-arr-muted)"/>
+                <path id="ae-read-weknora" class="arch-edge" d="M 616 88 C 722 88, 768 102, 846 102" marker-end="url(#a-arr-muted)"/>
+                <path id="ae-read-sqlite" class="arch-edge" d="M 616 102 C 632 102, 632 206, 724 206 C 792 206, 816 258, 846 258" marker-end="url(#a-arr-muted)"/>
+                <path id="ae-review-weknora" class="arch-edge" d="M 616 276 C 634 276, 634 206, 724 206 C 792 206, 816 140, 846 140" marker-end="url(#a-arr-muted)"/>
+                <path id="ae-review-sqlite" class="arch-edge" d="M 616 288 C 690 288, 768 282, 846 282" marker-end="url(#a-arr-muted)"/>
+                <path id="ae-log-weknora" class="arch-edge" d="M 804 268 C 824 268, 824 162, 846 162" marker-end="url(#a-arr-muted)"/>
+                <path id="ae-log-sqlite" class="arch-edge" d="M 804 294 L 846 304" marker-end="url(#a-arr-muted)"/>
+                <path id="ae-store-backup" class="arch-edge" d="M 952 346 L 952 368" marker-end="url(#a-arr-muted)"/>
+              </g>
+
+              <!-- Nodes: Column 1 -->
+              <g class="arch-node" data-anode="clients-local">
+                <rect class="nbox" x="22" y="46" width="170" height="156" rx="10" fill="#141c2b" stroke="#3b82f6" stroke-width="1.8"/>
+                <text x="34" y="70" fill="#f8fafc" font-size="13" font-weight="700" id="sn-local">💻 本地 AI 客户端</text>
+                <text x="34" y="92" fill="#94a3b8" font-size="11.5">Antigravity · Cursor</text>
+                <text x="34" y="110" fill="#94a3b8" font-size="11.5">Claude · Codex · OpenCode</text>
+                <text x="34" y="128" fill="#94a3b8" font-size="11.5">WorkBuddy · Paseo · dsh</text>
+                <text x="34" y="146" fill="#94a3b8" font-size="11.5">Gemini · 本机管理页</text>
+                <rect x="34" y="164" width="146" height="24" rx="6" fill="#0d1320" stroke="#243044"/>
+                <text x="107" y="180" text-anchor="middle" fill="#60a5fa" font-size="11.5" font-weight="600">stdio · --console</text>
+              </g>
+
+              <g class="arch-node" data-anode="clients-remote">
+                <rect class="nbox" x="22" y="230" width="170" height="158" rx="10" fill="#141c2b" stroke="#38bdf8" stroke-width="1.7"/>
+                <text x="34" y="254" fill="#f8fafc" font-size="13" font-weight="700" id="sn-remote">📱 远程 / 移动端</text>
+                <text x="34" y="276" fill="#94a3b8" font-size="11.5">ChatGPT Web / iOS</text>
+                <text x="34" y="294" fill="#94a3b8" font-size="11.5">Remote MCP Clients</text>
+                <text x="34" y="312" fill="#94a3b8" font-size="11.5">7×24 Cloud Access</text>
+                <rect x="34" y="346" width="146" height="24" rx="6" fill="#0d1320" stroke="#243044"/>
+                <text x="107" y="362" text-anchor="middle" fill="#38bdf8" font-size="11.5" font-weight="600">HTTPS + Bearer</text>
+              </g>
+
+              <!-- Nodes: Column 2 -->
+              <g class="arch-node" data-anode="gw-stdio">
+                <rect class="nbox" x="230" y="46" width="164" height="156" rx="10" fill="#141c2b" stroke="#3b82f6" stroke-width="1.8"/>
+                <text x="242" y="70" fill="#f8fafc" font-size="13" font-weight="700">⚡ Local stdio &amp; 桌面</text>
+                <text x="242" y="92" fill="#94a3b8" font-size="11.5">JSON-RPC 2.0 (MCP)</text>
+                <text x="242" y="110" fill="#94a3b8" font-size="11.5">--console / --check</text>
+                <text x="242" y="128" fill="#94a3b8" font-size="11.5">Win/macOS/Linux 1.1.0</text>
+                <text x="242" y="146" fill="#94a3b8" font-size="11.5">5-Lang zh/en/ko/ru/ja</text>
+                <rect x="242" y="164" width="140" height="24" rx="6" fill="#0d1320" stroke="#243044"/>
+                <text x="312" y="180" text-anchor="middle" fill="#cbd5e1" font-size="11.5">handle_rpc()</text>
+              </g>
+
+              <g class="arch-node" data-anode="gw-http">
+                <rect class="nbox" x="230" y="230" width="164" height="158" rx="10" fill="#141c2b" stroke="#38bdf8" stroke-width="1.7"/>
+                <text x="242" y="254" fill="#f8fafc" font-size="13" font-weight="700">🌐 Streamable HTTP</text>
+                <text x="242" y="276" fill="#94a3b8" font-size="11.5">Caddy / Tailscale 443</text>
+                <text x="242" y="294" fill="#94a3b8" font-size="11.5">POST /memory-mcp</text>
+                <text x="242" y="312" fill="#94a3b8" font-size="11.5">hmac Constant-Time</text>
+                <text x="242" y="330" fill="#94a3b8" font-size="11.5">/health + SIGTERM</text>
+                <rect x="242" y="346" width="140" height="24" rx="6" fill="#0d1320" stroke="#243044"/>
+                <text x="312" y="362" text-anchor="middle" fill="#cbd5e1" font-size="11.5">Docker / Render :3789</text>
+              </g>
+
+              <!-- Nodes: Column 3 Left (21 Tools) -->
+              <g class="arch-node" data-anode="tools-read">
+                <rect class="nbox" x="432" y="46" width="184" height="82" rx="10" fill="#141c2b" stroke="#3b82f6" stroke-width="1.7"/>
+                <text x="444" y="68" fill="#f8fafc" font-size="12.5" font-weight="700" id="sn-read">🔎 启动读取与简报 (7)</text>
+                <text x="444" y="87" fill="#94a3b8" font-size="11.5">profile · project_brief</text>
+                <text x="444" y="104" fill="#94a3b8" font-size="11.5">read_active · search/list</text>
+                <text x="444" y="120" fill="#60a5fa" font-size="11">1.5k chars + cursor</text>
+              </g>
+
+              <g class="arch-node" data-anode="tools-write">
+                <rect class="nbox" x="432" y="138" width="184" height="86" rx="10" fill="#141c2b" stroke="#22c55e" stroke-width="1.7"/>
+                <text x="444" y="160" fill="#f8fafc" font-size="12.5" font-weight="700" id="sn-write">✍️ 写入、查重与合并 (4)</text>
+                <text x="444" y="179" fill="#94a3b8" font-size="11.5">upsert · supersede</text>
+                <text x="444" y="196" fill="#94a3b8" font-size="11.5">merge_preview / commit</text>
+                <text x="444" y="213" fill="#4ade80" font-size="11">Scoped dedup &amp; diff</text>
+              </g>
+
+              <g class="arch-node" data-anode="tools-review">
+                <rect class="nbox" x="432" y="234" width="184" height="78" rx="10" fill="#141c2b" stroke="#a855f7" stroke-width="1.7"/>
+                <text x="444" y="256" fill="#f8fafc" font-size="12.5" font-weight="700" id="sn-review">📋 图谱、历史与整理 (6)</text>
+                <text x="444" y="275" fill="#94a3b8" font-size="11.5">review · graph · history</text>
+                <text x="444" y="292" fill="#94a3b8" font-size="11.5">queue/status async worker</text>
+                <text x="444" y="306" fill="#c084fc" font-size="11">Graph · Timeline · 90d</text>
+              </g>
+
+              <g class="arch-node" data-anode="tools-archive">
+                <rect class="nbox" x="432" y="322" width="184" height="86" rx="10" fill="#141c2b" stroke="#f59e0b" stroke-width="1.7"/>
+                <text x="444" y="344" fill="#f8fafc" font-size="12.5" font-weight="700" id="sn-archive">📦 归档与幂等恢复 (4)</text>
+                <text x="444" y="363" fill="#94a3b8" font-size="11.5">archive_preview / commit</text>
+                <text x="444" y="380" fill="#94a3b8" font-size="11.5">archive_list · restore</text>
+                <text x="444" y="397" fill="#fbbf24" font-size="11">Batch ≤30 · Replay-safe</text>
+              </g>
+
+              <!-- Nodes: Column 3 Right (Gates) -->
+              <g class="arch-node" data-anode="gate-secret">
+                <rect class="nbox" x="644" y="64" width="160" height="128" rx="10" fill="#1e1318" stroke="#ef4444" stroke-width="1.8"/>
+                <text x="656" y="88" fill="#f87171" font-size="12.5" font-weight="700" id="sn-gate">🛡️ 15 类凭据门控</text>
+                <text x="656" y="109" fill="#fca5a5" font-size="11.5">sk-* / ghp_* / AIza*</text>
+                <text x="656" y="127" fill="#fca5a5" font-size="11.5">AKIA / JWT / DB URI</text>
+                <text x="656" y="145" fill="#fca5a5" font-size="11.5">cfut / vc* / Private Key</text>
+                <rect x="656" y="158" width="136" height="22" rx="5" fill="#31161c" stroke="#ef4444"/>
+                <text x="724" y="173" text-anchor="middle" fill="#fca5a5" font-size="11" font-weight="600">命中即 Refused</text>
+              </g>
+
+              <g class="arch-node" data-anode="gate-log">
+                <rect class="nbox" x="644" y="220" width="160" height="168" rx="10" fill="#141c2b" stroke="#22c55e" stroke-width="1.8"/>
+                <text x="656" y="244" fill="#f8fafc" font-size="12.5" font-weight="700" id="sn-log">🔒 原子台账与分层</text>
+                <text x="656" y="266" fill="#4ade80" font-size="11.5" font-weight="600">Archive Before Mutate</text>
+                <text x="656" y="285" fill="#94a3b8" font-size="11.5">ArchiveLog 幂等重放</text>
+                <text x="656" y="304" fill="#94a3b8" font-size="11.5">revision Optimistic Lock</text>
+                <text x="656" y="330" fill="#60a5fa" font-size="11.5" font-weight="600">L0–L4 Auto Prefix</text>
+                <text x="656" y="349" fill="#94a3b8" font-size="11.5">Profile · Pref · ADR</text>
+                <text x="656" y="368" fill="#94a3b8" font-size="11.5">Project · SOP</text>
+              </g>
+
+              <!-- Nodes: Column 4 (Backends + Backup) -->
+              <g class="arch-node" data-anode="store-weknora">
+                <rect class="nbox" x="846" y="46" width="212" height="146" rx="10" fill="#141c2b" stroke="#3b82f6" stroke-width="2"/>
+                <circle cx="1042" cy="62" r="4.5" fill="#3b82f6" class="arch-pulse" id="a-dot-weknora"/>
+                <text x="858" y="70" fill="#60a5fa" font-size="13" font-weight="700">☁️ WeKnoraBackend</text>
+                <text x="858" y="90" fill="#f8fafc" font-size="11.5" font-weight="600">Vector + BM25 + Rerank</text>
+                <text x="858" y="110" fill="#94a3b8" font-size="11.5">• Active WEKNORA_KB_ID</text>
+                <text x="858" y="128" fill="#94a3b8" font-size="11.5">• Archive KB Isolated</text>
+                <text x="858" y="146" fill="#94a3b8" font-size="11.5">• Receipt &amp; ArchiveLog</text>
+                <text x="858" y="172" fill="#60a5fa" font-size="11">Dynamic Pagination &gt;1k</text>
+              </g>
+
+              <g class="arch-node" data-anode="store-sqlite">
+                <rect class="nbox" x="846" y="206" width="212" height="140" rx="10" fill="#141c2b" stroke="#22c55e" stroke-width="2"/>
+                <circle cx="1042" cy="222" r="4.5" fill="#22c55e" class="arch-pulse" id="a-dot-sqlite"/>
+                <text x="858" y="230" fill="#4ade80" font-size="13" font-weight="700">💾 SQLiteBackend</text>
+                <text x="858" y="250" fill="#f8fafc" font-size="11.5" font-weight="600">Zero-Setup memory.db</text>
+                <text x="858" y="270" fill="#94a3b8" font-size="11.5">• WAL + FTS5 trigram</text>
+                <text x="858" y="288" fill="#94a3b8" font-size="11.5">• CJK LIKE Auto-Fallback</text>
+                <text x="858" y="306" fill="#94a3b8" font-size="11.5">• Built-in Archive &amp; Graph</text>
+                <text x="858" y="330" fill="#4ade80" font-size="11">1-Min Offline Setup</text>
+              </g>
+
+              <g class="arch-node" data-anode="store-backup">
+                <rect class="nbox" x="846" y="368" width="212" height="52" rx="10" fill="#141c2b" stroke="#334155" stroke-width="1.5"/>
+                <text x="858" y="390" fill="#e2e8f0" font-size="12.5" font-weight="700" id="sn-backup">📄 Markdown 灾备导出</text>
+                <text x="858" y="408" fill="#94a3b8" font-size="11">backup_to_markdown.py</text>
+              </g>
+
+              <!-- Bottom Taxonomy Strip -->
+              <rect x="10" y="442" width="1060" height="34" rx="8" fill="#121826" stroke="#243044"/>
+              <text x="24" y="463" fill="#94a3b8" font-size="11.5" font-weight="600">L0–L4 Taxonomy:</text>
+              <text x="142" y="463" fill="#60a5fa" font-size="11.5" font-weight="600">[L0-Profile]</text>
+              <text x="240" y="463" fill="#fbbf24" font-size="11.5" font-weight="600">[L1-Pref]</text>
+              <text x="320" y="463" fill="#4ade80" font-size="11.5" font-weight="600">[L2-ADR]</text>
+              <text x="404" y="463" fill="#c084fc" font-size="11.5" font-weight="600">[L3-Project]</text>
+              <text x="506" y="463" fill="#f472b6" font-size="11.5" font-weight="600">[L4-SOP]</text>
+              <text x="596" y="463" fill="#94a3b8" font-size="11.5">· [OneMem-Archive] Isolated History</text>
+            </svg>
+          </div>
+
+          <div class="arch-inspector">
+            <div class="arch-panel">
+              <div class="arch-panel-head">
+                <h3 id="arch-node-title"></h3>
+                <span class="arch-tag" id="arch-node-tag"></span>
+              </div>
+              <p id="arch-node-desc"></p>
+              <div class="arch-chips" id="arch-node-chips"></div>
+            </div>
+            <div class="arch-panel">
+              <div class="arch-panel-head">
+                <h3 id="arch-flow-title"></h3>
+                <span class="arch-tag" id="arch-flow-backend"></span>
+              </div>
+              <ol class="arch-steps" id="arch-flow-steps"></ol>
+            </div>
+          </div>
         </div>
         <div class="demo-cards" id="demo-cards"></div>
       </div>
@@ -744,6 +1058,180 @@
         navigator.clipboard.writeText(text).then(ok, () => { if (copyFallback(text)) ok(); });
       } else if (copyFallback(text)) ok();
     });
+
+    // Interactive Product Architecture State & Logic (21 MCP Tools)
+    const ARCH_SCENARIOS = [
+      {
+        id: "startup", badge: "BOUNDED READ & BRIEF", color: "#3b82f6", marker: "url(#a-arr-blue)", defaultNode: "tools-read",
+        nodes: ["clients-local", "gw-stdio", "tools-read"],
+        edges: ["ae-local-gw", "ae-gw-read"],
+        backendEdge: { weknora: "ae-read-weknora", sqlite: "ae-read-sqlite" },
+        i18n: {
+          zh: { label: "1. 启动与项目简报", summary: "首屏受控加载核心画像前 1,500 字与项目简报，按来源 ID 与版本核对原文", steps: ["客户端经 stdio 调用 memory_get_core_profile({}) 或 memory_get_project_brief(scope)。", "返回核心画像前 1,500 字、项目决定/待办简报及最近 30 条活跃目录。", "需要核对原文时调用 memory_read_core_profile 或 memory_read_active 按版本精确读取。", "按需使用 memory_search（语义/FTS5）或 memory_list(prefix, limit, cursor) 游标分页。"] },
+          en: { label: "1. Startup & Project Brief", summary: "Loads bounded core profile (1,500 chars) and project briefs with source-ID verification", steps: ["Client calls memory_get_core_profile({}) or memory_get_project_brief(scope) over stdio.", "Returns first 1,500 chars of core profile, project brief, and up to 30 recent catalog entries.", "Verifies original text by source ID & revision via memory_read_core_profile / memory_read_active.", "Queries deeper context via memory_search or cursor-paginated memory_list."] }
+        }
+      },
+      {
+        id: "write", badge: "SAFE WRITE & MERGE", color: "#22c55e", marker: "url(#a-arr-green)", defaultNode: "tools-write",
+        nodes: ["clients-local", "gw-stdio", "tools-write", "gate-secret", "gate-log"],
+        edges: ["ae-local-gw", "ae-gw-write", "ae-write-gate", "ae-gate-log"],
+        backendEdge: { weknora: "ae-log-weknora", sqlite: "ae-log-sqlite" },
+        i18n: {
+          zh: { label: "2. 写入查重与合并", summary: "15 类凭据硬拦截 → 同 scope 查重预览差异 → 用户确认后先归档再发布", steps: ["memory_upsert 先经 15 类 SECRET_PATTERNS 正则硬拦截。", "自动补齐 L0–L4 前缀，并在同类型、同 scope 内查重。", "同名变更或疑似重复返回差异预览，等待用户选择合并、保留新标题或取消。", "确认后 memory_merge_commit 先归档原文并记录 ArchiveLog，再发布新稿。"] },
+          en: { label: "2. Safe Write & Merge", summary: "15-pattern secret gate → scoped diff preview → archive originals before publishing", steps: ["memory_upsert runs 15-pattern SECRET_PATTERNS hard gate before persistence.", "Normalizes L0–L4 prefix and deduplicates within the same type and scope.", "Returns a diff preview on same-title edits or similar memories for user confirmation.", "memory_merge_commit archives originals into ArchiveLog first, then publishes safely."] }
+        }
+      },
+      {
+        id: "review", badge: "GRAPH, HISTORY & REVIEW", color: "#a855f7", marker: "url(#a-arr-purple)", defaultNode: "tools-review",
+        nodes: ["clients-local", "gw-stdio", "tools-review"],
+        edges: ["ae-local-gw", "ae-gw-review"],
+        backendEdge: { weknora: "ae-review-weknora", sqlite: "ae-review-sqlite" },
+        i18n: {
+          zh: { label: "3. 图谱历史与整理", summary: "支持关系图检索、历史对话搜索、只读整理报告与异步简报生成", steps: ["memory_review(scope) 按页扫描输出归档、合并与 ≥90 天未更新待核对建议。", "memory_graph_retrieve 沿记忆引用与演进关系追溯决策脉络。", "memory_history_search / memory_read_history 检索独立保存的历史对话原文。", "memory_queue_generation / memory_generation_status 调度 worker 异步生成简报。"] },
+          en: { label: "3. Graph, History & Review", summary: "Combines relation-graph retrieval, history search, read-only review, and async brief generation", steps: ["memory_review(scope) scans page by page for archive, merge, and 90-day-stale suggestions.", "memory_graph_retrieve traces decision links and evolution across memories.", "memory_history_search / memory_read_history queries isolated imported conversation history.", "memory_queue_generation / memory_generation_status runs async worker brief generation."] }
+        }
+      },
+      {
+        id: "archive", badge: "ARCHIVE & RESTORE", color: "#f59e0b", marker: "url(#a-arr-amber)", defaultNode: "tools-archive",
+        nodes: ["clients-local", "gw-stdio", "tools-archive", "gate-log"],
+        edges: ["ae-local-gw", "ae-gw-archive", "ae-archive-log"],
+        backendEdge: { weknora: "ae-log-weknora", sqlite: "ae-log-sqlite" },
+        i18n: {
+          zh: { label: "4. 批归档与幂等恢复", summary: "批量预览 ≤30 条 → 逐条校验版本归档 → 支持随时列出原文与幂等恢复", steps: ["memory_archive_preview(doc_ids) 生成带编号的归档预览（≤30 条）。", "用户确认后 memory_archive_commit 核对版本，先验证原文入归档区再移出活跃区。", "遇到 pending 或归档库暂不可用时，用同一 preview_id 幂等重试。", "随时通过 memory_archive_list 查阅原文，或 memory_restore(archive_id) 安全恢复。"] },
+          en: { label: "4. Archive & Restore", summary: "Batch-preview ≤30 records → verified archive with replay-safe restore anytime", steps: ["memory_archive_preview(doc_ids) builds a numbered preview (up to 30 records).", "memory_archive_commit verifies revisions, archives raw Markdown, then removes active docs.", "Idempotent retry with the same preview_id reconciles pending results safely.", "Inspect history via memory_archive_list or restore via replay-safe memory_restore."] }
+        }
+      },
+      {
+        id: "mobile", badge: "24/7 REMOTE HTTP", color: "#38bdf8", marker: "url(#a-arr-cyan)", defaultNode: "gw-http",
+        nodes: ["clients-remote", "gw-http", "tools-read", "tools-write", "gate-secret", "gate-log", "store-backup"],
+        edges: ["ae-mobile-gw", "ae-http-read", "ae-http-write", "ae-write-gate", "ae-gate-log", "ae-store-backup"],
+        backendEdge: { weknora: "ae-read-weknora", sqlite: "ae-read-sqlite" },
+        i18n: {
+          zh: { label: "5. 移动端 7×24 直连", summary: "Mac 关机时，ChatGPT Web / iOS 经 HTTPS + Bearer Token 直连云端共享记忆", steps: ["Mac 关机时，ChatGPT Web / iOS 经 Caddy HTTPS 或 Tailscale Funnel 访问。", "Streamable HTTP (:3789) 使用 hmac 恒定时间校验 Bearer Token。", "与本地 stdio 共享同一套 21 个 MCP 工具与 15 类凭据拦截门控。", "随时通过 SQLite .backup 或 backup_to_markdown.py 备份数据主权。"] },
+          en: { label: "5. 24/7 Mobile HTTP", summary: "Access shared cloud memory 24/7 from ChatGPT Web/iOS via HTTPS + Bearer Token", steps: ["ChatGPT Web / iOS connects via Caddy auto-HTTPS or Tailscale Funnel anytime.", "Streamable HTTP (:3789) validates Bearer Token in constant time via hmac.", "Reuses the exact same 21 MCP tools and 15-pattern secret gate as local stdio.", "Back up anytime via SQLite .backup or backup_to_markdown.py."] }
+        }
+      }
+    ];
+
+    const ARCH_NODES = {
+      "clients-local": { tag: "10+ Clients + Console", chips: ["stdio", "--console", "onemem-client.json"], zh: ["本地 AI 客户端与本机管理页", "一套配置接入 Antigravity、Claude Desktop、Cursor、Codex、OpenCode、WorkBuddy、Paseo、Gemini 与 dsh；搭配 --console 只读管理页直观查看简报、关系图与时间线。"], en: ["Local AI Clients & Console", "Connects Antigravity, Claude Desktop, Cursor, Codex, OpenCode, WorkBuddy, Paseo, Gemini & dsh; pair with --console to inspect briefs, graph, and timeline locally."] },
+      "clients-remote": { tag: "Remote MCP", chips: ["ChatGPT Web/iOS", "HTTPS 443", "Bearer Auth"], zh: ["远程 / 移动端客户端", "外出或电脑关机时，通过 ChatGPT Web / iOS 或任意 Remote MCP 客户端 7×24 访问同一份记忆。"], en: ["Remote & Mobile Clients", "Access your shared memory 24/7 from ChatGPT Web/iOS or any Streamable HTTP MCP client even when your laptop is off."] },
+      "gw-stdio": { tag: "run_stdio() + Desktop", chips: ["src/server.py", "--console", "--check", "Desktop 1.1.0"], zh: ["Local stdio 与桌面安装包", "纯 Python 3.9+ 标准库实现 JSON-RPC 2.0，提供 Windows/macOS/Linux 1.1.0 桌面安装包、--console 本地管理页与 --check 自检。"], en: ["Local stdio & Desktop 1.1.0", "Pure Python 3.9+ stdlib JSON-RPC 2.0 server with Windows/macOS/Linux 1.1.0 desktop packages, --console UI, and --check diagnostics."] },
+      "gw-http": { tag: "run_http() :3789", chips: ["POST /memory-mcp", "GET /health", "Caddy / Tailscale"], zh: ["Streamable HTTP 7×24 网关", "提供 /memory-mcp 与 /health 探活，恒定时间 Bearer Token 鉴权与 SIGTERM 线程安全优雅退出。"], en: ["Streamable HTTP Gateway", "Serves POST /memory-mcp and GET /health with constant-time Bearer auth and graceful SIGTERM shutdown."] },
+      "tools-read": { tag: "7 Read & Brief Tools", chips: ["memory_get_core_profile", "memory_read_core_profile", "memory_get_project_brief", "memory_read_active", "memory_search", "memory_list", "memory_stats"], zh: ["启动读取、项目简报与检索", "首屏受控加载核心画像前 1,500 字、项目简报与最近 30 条目录，支持按来源 ID/版本核对原文与游标分页。"], en: ["Startup Read, Brief & Search", "Loads first 1,500 chars of core profile, project briefs, and 30 recent entries with source-ID verification and cursor pagination."] },
+      "tools-write": { tag: "4 Write & Merge Tools", chips: ["memory_upsert", "memory_merge_preview", "memory_merge_commit", "memory_supersede"], zh: ["写入、查重与确认合并", "同 scope 查重与差异预览，用户确认后先归档原文再发布新稿，杜绝静默覆盖。"], en: ["Safe Write, Dedup & Merge", "Scoped deduplication and diff preview; archives verified sources before publishing user-confirmed merges or supersedes."] },
+      "tools-review": { tag: "6 Graph & History Tools", chips: ["memory_review", "memory_graph_retrieve", "memory_history_search", "memory_read_history", "memory_queue_generation", "memory_generation_status"], zh: ["关系图、历史检索与异步整理", "提供只读项目整理报告、关系图与时间线追溯、历史对话原文检索以及 worker 异步简报生成。"], en: ["Graph, History & Review", "Provides read-only project review reports, relation-graph retrieval, isolated history search, and async worker brief generation."] },
+      "tools-archive": { tag: "4 Archive Tools", chips: ["memory_archive_preview", "memory_archive_commit", "memory_archive_list", "memory_restore"], zh: ["批量归档与幂等恢复", "支持单批最多 30 条预览归档、pending 幂等重试、历史原文查阅与 replay-safe 恢复。"], en: ["Batch Archive & Restore", "Batch-archive up to 30 memories with preview confirmation, idempotent retry, raw Markdown browsing, and replay-safe restore."] },
+      "gate-secret": { tag: "SECRET_PATTERNS", chips: ["sk-* / ghp_*", "AIza* / AKIA*", "cfut_ / vc*_", "JWT / Private Key"], zh: ["15 类敏感凭据硬拦截", "所有写入与合并前强制正则扫描，命中 API Key、JWT、DB URI、云凭据或私钥直接 Refused。"], en: ["15-Pattern Secret Gate", "Hard-blocks API keys, JWTs, DB URIs with credentials, cloud tokens, private keys, and plaintext passwords before write."] },
+      "gate-log": { tag: "ArchiveLog + L0–L4", chips: ["Archive-Before-Mutate", "revision Lock", "L0–L4 Prefix"], zh: ["原子台账与 L0–L4 分层路由", "持久化归档/合并/恢复操作回执，支持乐观锁与幂等重放，并自动规范化 L0–L4 标题前缀。"], en: ["ArchiveLog & L0–L4 Routing", "Persists operation receipts for replay-safe retries, enforces revision checks, and auto-normalizes L0–L4 taxonomy prefixes."] },
+      "store-weknora": { tag: "MEMORY_BACKEND=weknora", chips: ["Vector + BM25", "Optional Rerank", "WEKNORA_ARCHIVE_KB_ID"], zh: ["WeKnoraBackend（语义混合检索）", "与 SQLite 严格隔离，支持可选向量召回与模型重排，活跃库与归档库分离且支持多端实时共享。"], en: ["WeKnoraBackend (Hybrid Semantic)", "Isolated from SQLite with optional vector recall & reranking; separates active and archive KBs for multi-device sharing."] },
+      "store-sqlite": { tag: "MEMORY_BACKEND=sqlite", chips: ["memory.db", "WAL + FTS5", "LIKE Fallback"], zh: ["SQLiteBackend（零部署单文件）", "本机离线零配置起步，单文件内置 WAL 并发、FTS5 trigram 中文检索、历史归档与操作台账。"], en: ["SQLiteBackend (Zero Setup)", "Offline single-file memory.db on Python stdlib sqlite3 with WAL concurrency, FTS5 trigram + LIKE fallback, and built-in archive tables."] },
+      "store-backup": { tag: "Data Sovereignty", chips: ["sqlite3 .backup", "backup_to_markdown.py"], zh: ["灾备导出与数据主权", "SQLite 支持数据库 .backup；WeKnora 支持 backup_to_markdown.py 单向只读导出为本地 Markdown。"], en: ["Backup & Data Sovereignty", "Use SQLite .backup or export active WeKnora memories to local Markdown anytime via backup_to_markdown.py."] }
+    };
+
+    let archScenario = "startup";
+    let archBackend = "weknora";
+    let archNode = "tools-read";
+    let archAnim = true;
+
+    function renderArchitecture() {
+      const loc = lang === "zh" ? "zh" : "en";
+      const sc = ARCH_SCENARIOS.find((s) => s.id === archScenario) || ARCH_SCENARIOS[0];
+
+      const scWrap = $("arch-scenarios");
+      scWrap.replaceChildren();
+      ARCH_SCENARIOS.forEach((item) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.role = "tab";
+        b.textContent = item.i18n[loc].label;
+        b.setAttribute("aria-selected", item.id === archScenario ? "true" : "false");
+        b.onclick = () => { archScenario = item.id; archNode = item.defaultNode; renderArchitecture(); };
+        scWrap.appendChild(b);
+      });
+
+      $("arch-bk-weknora").setAttribute("aria-pressed", archBackend === "weknora" ? "true" : "false");
+      $("arch-bk-sqlite").setAttribute("aria-pressed", archBackend === "sqlite" ? "true" : "false");
+      $("arch-toggle-anim").textContent = archAnim ? (loc === "zh" ? "⏸ 暂停动画" : "⏸ Pause") : (loc === "zh" ? "▶ 继续动画" : "▶ Play");
+      $("arch-reset").textContent = loc === "zh" ? "↺ 重置视角" : "↺ Reset";
+      $("arch-sc-badge").textContent = sc.badge;
+      $("arch-sc-summary").textContent = sc.i18n[loc].summary;
+      $("svg-col-1").textContent = loc === "zh" ? "1. 多端 AI 客户端 & 管理页" : "1. AI Clients & Console";
+      $("svg-col-2").textContent = loc === "zh" ? "2. 双传输协议网关" : "2. Dual Transport";
+      $("svg-col-3").textContent = loc === "zh" ? "3. OneMem 核心引擎（21 MCP Tools + 安全门控）" : "3. OneMem Core (21 MCP Tools + Safety Gates)";
+      $("svg-col-4").textContent = loc === "zh" ? "4. 独立双后端 & 灾备" : "4. Isolated Backends";
+      $("sn-local").textContent = loc === "zh" ? "💻 本地 AI 客户端" : "💻 Local Clients";
+      $("sn-remote").textContent = loc === "zh" ? "📱 远程 / 移动端" : "📱 Remote / Mobile";
+      $("sn-read").textContent = loc === "zh" ? "🔎 启动读取与简报 (7)" : "🔎 Read & Brief (7)";
+      $("sn-write").textContent = loc === "zh" ? "✍️ 写入、查重与合并 (4)" : "✍️ Write & Merge (4)";
+      $("sn-review").textContent = loc === "zh" ? "📋 图谱、历史与整理 (6)" : "📋 Graph & Review (6)";
+      $("sn-archive").textContent = loc === "zh" ? "📦 归档与幂等恢复 (4)" : "📦 Archive & Restore (4)";
+      $("sn-gate").textContent = loc === "zh" ? "🛡️ 15 类凭据门控" : "🛡️ 15-Pattern Gate";
+      $("sn-log").textContent = loc === "zh" ? "🔒 原子台账与分层" : "🔒 ArchiveLog & L0–L4";
+      $("sn-backup").textContent = loc === "zh" ? "📄 Markdown 灾备导出" : "📄 Markdown Export";
+
+      const activeStore = archBackend === "weknora" ? "store-weknora" : "store-sqlite";
+      const activeNodes = new Set([...sc.nodes, activeStore]);
+      const activeEdges = new Set(sc.edges);
+      if (sc.backendEdge && sc.backendEdge[archBackend]) activeEdges.add(sc.backendEdge[archBackend]);
+      if (sc.id === "mobile") activeEdges.add(archBackend === "weknora" ? "ae-log-weknora" : "ae-log-sqlite");
+
+      document.querySelectorAll(".arch-node").forEach((el) => {
+        const id = el.getAttribute("data-anode");
+        el.classList.toggle("dimmed", !activeNodes.has(id));
+        el.classList.toggle("selected", id === archNode);
+      });
+
+      document.querySelectorAll(".arch-edge").forEach((edge) => {
+        const isOn = activeEdges.has(edge.id);
+        edge.classList.toggle("active", isOn);
+        edge.classList.toggle("anim", isOn && archAnim);
+        edge.style.stroke = isOn ? sc.color : "#263043";
+        edge.setAttribute("marker-end", isOn ? sc.marker : "url(#a-arr-muted)");
+      });
+
+      $("a-dot-weknora").style.display = archBackend === "weknora" ? "inline" : "none";
+      $("a-dot-sqlite").style.display = archBackend === "sqlite" ? "inline" : "none";
+
+      const info = ARCH_NODES[archNode] || ARCH_NODES["tools-read"];
+      $("arch-node-title").textContent = info[loc][0];
+      $("arch-node-tag").textContent = info.tag;
+      $("arch-node-desc").textContent = info[loc][1];
+      const chipsWrap = $("arch-node-chips");
+      chipsWrap.replaceChildren();
+      info.chips.forEach((c) => {
+        const sp = document.createElement("span");
+        sp.className = "arch-chip";
+        sp.textContent = c;
+        chipsWrap.appendChild(sp);
+      });
+
+      $("arch-flow-title").textContent = loc === "zh" ? "当前场景执行链路" : "Active Flow Execution";
+      $("arch-flow-backend").textContent = archBackend === "weknora" ? "MEMORY_BACKEND=weknora" : "MEMORY_BACKEND=sqlite";
+      const stepsWrap = $("arch-flow-steps");
+      stepsWrap.replaceChildren();
+      sc.i18n[loc].steps.forEach((stepTxt, i) => {
+        const li = document.createElement("li");
+        const num = document.createElement("span");
+        num.className = "arch-step-num";
+        num.textContent = String(i + 1);
+        const span = document.createElement("span");
+        span.textContent = stepTxt;
+        li.append(num, span);
+        stepsWrap.appendChild(li);
+      });
+    }
+
+    $("arch-bk-weknora").addEventListener("click", () => { archBackend = "weknora"; renderArchitecture(); });
+    $("arch-bk-sqlite").addEventListener("click", () => { archBackend = "sqlite"; renderArchitecture(); });
+    $("arch-toggle-anim").addEventListener("click", () => { archAnim = !archAnim; renderArchitecture(); });
+    $("arch-reset").addEventListener("click", () => { archScenario = "startup"; archBackend = "weknora"; archNode = "tools-read"; archAnim = true; renderArchitecture(); });
+    document.querySelectorAll(".arch-node").forEach((el) => {
+      el.addEventListener("click", () => { archNode = el.getAttribute("data-anode"); renderArchitecture(); });
+    });
+
+    const _origRender = render;
+    render = function () { _origRender(); renderArchitecture(); };
 
     render();
   </script>

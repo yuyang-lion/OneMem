@@ -45,13 +45,13 @@ python3 src/server.py --console
 
 ---
 
-## 动态架构图与四大记忆流转场景
+## 动态产品架构图与核心记忆流转
 
-![Memory Flow Interactive 架构全景图](./docs/assets/architecture-flow.svg)
+![OneMem 全生命周期记忆流转动态图](./docs/assets/architecture-flow.svg)
 
-![OneMem v2.1 可插拔双后端动态架构图](./docs/assets/architecture-v2.1-flow.svg)
+![OneMem 独立双后端与 21 MCP 工具动态架构图](./docs/assets/architecture-v2.1-flow.svg)
 
-> **在线动态交互演示（GitHub Pages）**：[记忆流转 4 场景（五语言）](https://yuyang-lion.github.io/OneMem/memory-flow-interactive.html) ｜ [AI 记忆判定与路由（五语言）](https://yuyang-lion.github.io/OneMem/memory-decision-flow.html)（本地文件：[docs/memory-flow-interactive.html](./docs/memory-flow-interactive.html)）
+> **在线动态交互演示（GitHub Pages）**：[动态产品架构图（支持 5 场景与双后端切换）](https://yuyang-lion.github.io/OneMem/#architecture) ｜ [记忆流转演示（五语言）](https://yuyang-lion.github.io/OneMem/memory-flow-interactive.html) ｜ [AI 记忆判定与路由（五语言）](https://yuyang-lion.github.io/OneMem/memory-decision-flow.html)
 >
 > **安装向导** [选择 SQLite（零部署）或 WeKnora，一键生成安装命令](https://yuyang-lion.github.io/OneMem/install-wizard.html?lang=zh)
 

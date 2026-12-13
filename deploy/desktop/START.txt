@@ -1,0 +1,33 @@
+OneMem · 离线安装与升级
+
+只需选择一种方案。SQLite 在本机存储，WeKnora 连接您已有的服务器。
+两者均使用随包提供的 Python 运行时，不需要安装 Python、Node.js 或 Docker。
+
+Windows
+  运行 Setup.exe，按提示完成配置。在开始菜单打开 OneMem，选择只读查看或可写管理。
+  命令行入口为 %LOCALAPPDATA%\Programs\OneMem\onemem-cli.cmd
+
+macOS
+  打开对应处理器的 pkg，在「应用程序 → OneMem」双击 OneMem.app 完成首次设置。
+  终端入口为 /Applications/OneMem/onemem
+
+Linux
+  解压 tar.gz 后在 OneMem 目录运行 ./install.sh
+  终端入口为 ~/.local/bin/onemem
+  如果使用 deb 安装，首次运行 onemem --setup，终端入口为 /usr/bin/onemem
+
+使用方法
+  终端入口加 --check 检查配置，加 --menu 进入菜单，加 --worker 启动后台生成任务。
+  选择管理页面后，请在同一台电脑打开终端打印的完整链接。链接有效期一小时，请勿分享。
+  按 Ctrl+C 停止页面。程序不会自动开启公网监听或创建开机任务。
+  将用户目录 .config/memory-mcp/onemem-client.json 中的配置合并到 MCP 客户端。
+  不要覆盖客户端已有的其他服务。此示例由本安装程序自动生成，重新设置时会更新。
+  不要分享 .config/memory-mcp/.env，里面含有凭据。
+
+升级及卸载
+  先停止管理页、MCP 与 worker，备份配置和数据。重新安装同一系统和架构的包。
+  升级会保留 .config/memory-mcp 下的配置与记忆。使用自定义路径时请另行备份。
+  卸载仅移除上述程序目录和入口。deb 请用系统包管理器卸载。保留用户数据目录。
+  Windows 和 Linux 用户安装升级后会在程序旁保留旧版本目录，可在确认新版正常后自行移除。
+
+预览包未签名或公证。请核对来源和 SHA-256，遵守设备的安全策略。

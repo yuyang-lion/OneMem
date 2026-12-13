@@ -17,7 +17,7 @@ services:
       MEMORY_MCP_PORT: "${MEMORY_MCP_PORT:-3789}"
     volumes:
       - ./backups:/app/backups
-      - memory_data:/app/data   # SQLite backend database (MEMORY_DB_PATH=/app/data/memory.db)
+      - memory_data:/app/data   # Selected backend state, reports and worker jobs
     healthcheck:
       test:
         [

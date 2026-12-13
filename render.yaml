@@ -7,6 +7,8 @@ services:
     plan: free
     healthCheckPath: /health
     envVars:
+      - key: MEMORY_BACKEND
+        value: "weknora"
       - key: WEKNORA_BASE_URL
         sync: false
       - key: WEKNORA_API_KEY

@@ -20,9 +20,9 @@
 [![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero%20(stdlib)-2ea44f)](#)
 [![MCP Protocol](https://img.shields.io/badge/MCP-2024--11--05-6f42c1)](https://modelcontextprotocol.io/)
 
-**零外部依赖**（纯 Python 3.9+ 标准库）的跨多端 AI 长期记忆 MCP 服务。以云端 **WeKnora** 作为单一真相源（SSOT）与混合语义检索引擎，一套记忆无缝服务 **Antigravity / Claude Desktop / Cursor / OpenCode / WorkBuddy / Paseo (Codex & Claude Code) / Gemini / Muse AI / DeepSeek Harness (dsh) / ChatGPT（含 iOS / Web）** 等全部 AI 客户端。
+**零外部依赖**（纯 Python 3.9+ 标准库）的跨多端 AI 长期记忆 MCP 服务。安装时选择 **SQLite** 或 **WeKnora** 作为唯一的记忆存储和检索后端，一套记忆无缝服务 **Antigravity / Claude Desktop / Cursor / OpenCode / WorkBuddy / Paseo (Codex & Claude Code) / Gemini / Muse AI / DeepSeek Harness (dsh) / ChatGPT（含 iOS / Web）** 等全部 AI 客户端。
 
-> **说明**：存储后端二选一 —— **SQLite**（零部署，新用户推荐，无需 WeKnora）或 **WeKnora**（语义混合检索，需自备 WeKnora 服务器或由公司提供）。既有 WeKnora 部署无需任何改动。
+> **说明**：存储后端二选一 —— **SQLite**（零部署，新用户推荐，无需 WeKnora）或 **WeKnora**（语义混合检索，需自备 WeKnora 服务器或由公司提供）。每次安装只使用一种方案。旧版 WeKnora 用户如已有操作回执文件，请阅读[升级说明](docs/USER_MANUAL.md#升级旧版-weknora-操作回执)。
 
 ---
 
@@ -57,13 +57,13 @@
 ## 核心特性
 
 - **单一真相源（SSOT）**：单一存储后端同时承担持久化与检索——**WeKnora**（Vector + BM25 混合语义检索，进阶）或本地 **SQLite**（FTS5 关键词 / 中文子串检索，零部署），彻底消除多端同步漂移。
-- **双存储后端（`MEMORY_BACKEND`）**：`sqlite`（零部署）/ `weknora`（缺省，既有部署零改动）；两个后端均提供 21 个 MCP 工具，支持项目整理、确认式合并、批量归档和恢复。
+- **安装时二选一（`MEMORY_BACKEND`）**：`sqlite`（零部署）/ `weknora`（旧配置缺省值）；两个后端均提供 21 个 MCP 工具，支持项目整理、确认式合并、批量归档和恢复。
 - **归档后再合并**。确认后先保存原文并验证新记录，再移出旧记录。新记录仍在索引中时，可以重试同一个预览。
 - **5 层结构化记忆模型**：自动规范化前缀（`[L0-Profile]` / `[L1-Pref]` / `[L2-ADR]` / `[L3-Project]` / `[L4-SOP]`），单知识库清晰分层。
 - **写前安全门控**。内置敏感凭据扫描、按类型和范围查重，以及支持超过 1000 条记忆的动态分页。
 - **双协议传输**：同时支持本地 `stdio` 与云端 7×24 `Streamable HTTP`（恒定时间 Bearer Token 鉴权 + `/health` 探活）。
 - **零依赖 & 一键部署**：提供交互式 `install.sh`、Docker Compose（含可选 Caddy 自动 HTTPS）、Linux `systemd`、Render / Railway 云平台一键部署与 `pip` 安装。
-- **数据主权兜底**：内置 `backup_to_markdown.py` 单向只读导出，随时将全部记忆导出为本地 Markdown，无供应商锁定。
+- **数据主权兜底**：SQLite 可使用数据库 `.backup`。WeKnora 可用 `backup_to_markdown.py` 导出活跃记忆，另行备份知识库及操作回执。
 
 ---
 
@@ -87,7 +87,13 @@
 ./install.sh --backend weknora --mode docker --caddy
 ```
 
-## 一键部署（5 种方式任选）
+## 桌面离线安装包（预览）
+
+Windows 提供图形安装向导，macOS 通过 PKG 安装 OneMem.app，Linux 提供 DEB 及普通用户安装包。三个平台都有 x64 和 ARM64 版本，内置 Python。首次安装从 SQLite 和 WeKnora 中选择一种。当前为未签名的本地预览构建，尚未发布到 Releases。
+
+[选择安装包、配置客户端及升级](docs/DESKTOP_INSTALL.md) · [各平台构建与验证](.github/workflows/desktop.yml)
+
+## 其他部署方式
 
 ### 方式 1：交互式一键脚本（推荐 — 支持 Docker / systemd / 本地 stdio）
 
@@ -233,7 +239,7 @@ SQLite 自动保存被替换的历史版本。WeKnora 使用独立知识库，�
 
 恢复异常时用相同参数重试。只有用户明确要求再次恢复同一个历史版本时，才传入新的 `request_id`。WeKnora 的恢复记录可能正在建立索引，可通过 `parse_status` 查看写回时的状态。
 
-SQLite 把主动归档和恢复的操作记录保存在记忆数据库内。WeKnora 使用本机的 `MEMORY_ARCHIVE_STATE_PATH`，Docker 默认写入持久卷。备份记忆时一并备份该文件。各客户端通过同一个 OneMem 服务执行预览、确认和重试，可共享操作结果。在 WeKnora 外部直接修改记录时，归档的版本检查与上游删除之间仍可能发生并发变更。WeKnora 导入文档若无法取得原始 Markdown，预览会把该条标记为不可归档。
+SQLite 把主动归档和恢复的操作记录保存在记忆数据库内。WeKnora 使用本机的 `MEMORY_ARCHIVE_STATE_PATH`，Docker 默认写入持久卷。备份记忆时一并备份该路径加 `.d` 的 JSON 回执目录。各客户端通过同一个 OneMem 服务执行预览、确认和重试，可共享操作结果。在 WeKnora 外部直接修改记录时，归档的版本检查与上游删除之间仍可能发生并发变更。WeKnora 导入文档若无法取得原始 Markdown，预览会把该条标记为不可归档。
 
 ### 在 AI 对话里查重与合并
 
@@ -265,17 +271,29 @@ SQLite 把主动归档和恢复的操作记录保存在记忆数据库内。WeKn
 make install    # 运行交互式一键安装向导
 make up         # Docker Compose 启动 HTTP MCP
 make up-caddy   # Docker Compose 启动 HTTP MCP + Caddy HTTPS
-make check      # 校验 .env 配置与 WeKnora 连通性
+make check      # 校验 .env 配置与所选后端
 make test       # 运行全部零依赖单元测试
 make token      # 生成新的随机 Bearer Token
-make backup     # 单向只读导出全部记忆为本地 Markdown
+make backup     # 仅 WeKnora，导出活跃记忆为本地 Markdown
 ```
 
 ---
 
+## 本地记忆管理页
+
+运行 `make console` 或 `python3 src/server.py --console`，在同一台电脑上打开终端打印的完整链接。可按项目核对原文、并排查看整理建议、用 MCP 相同的参数测试检索。此命令提供只读页面，单独启动，默认不会随 MCP 开启。链接有效期一小时，请勿分享。
+
+要修改记忆，运行 `make console-write` 或 `python3 src/server.py --console-write --scope OneMem`，将 OneMem 换成项目名。变更先预览，再确认。可新建、编辑、合并、归档和恢复记忆，也能查看整理报告、排队生成项目简报、按范围导出备份。WeKnora 安装需要配置独立归档库才能编辑、合并、归档和恢复。
+
+「关系图」可沿明确记录的关联查看来源，「决策时间线」可回看被替代的决策。「历史对话」独立浏览和搜索原始消息，可写模式支持导入前预览和导入结果核对。
+
+[关系图、决策和历史导入](docs/USER_MANUAL.md#查看关系决策和历史对话) · [可写管理页使用说明](docs/USER_MANUAL.md#在管理页修改记忆) · [启动及项目权限](docs/USER_MANUAL.md#本机只读管理页面) · [功能与验收进度](docs/CONSOLE_PLAN.md)
+
+![OneMem 本地记忆页，使用合成数据](docs/assets/console-memories.png)
+
 ## 版本发布
 
-当前版本为 `1.0.2`。每次发版都使用 `vX.Y.Z` 标签，并在 GitHub Release 的标题中写明版本号，在正文中附上本次发布摘要。打标签前核对 `pyproject.toml` 和 `python3 src/server.py --version` 与标签一致。摘要说明主要变化、升级影响和已完成的验证。 [GitHub Releases](https://github.com/yuyang-lion/OneMem/releases)
+候选版本为 `1.1.0`。每次发版都使用 `vX.Y.Z` 标签，并在 GitHub Release 的标题中写明版本号，在正文中附上本次发布摘要。打标签前核对 `pyproject.toml` 和 `python3 src/server.py --version` 与标签一致。摘要说明主要变化、升级影响和已完成的验证。 [GitHub Releases](https://github.com/yuyang-lion/OneMem/releases)
 
 ## 项目文档
 
@@ -301,6 +319,10 @@ OneMem/
 ├── LICENSE                            # MIT 开源协议
 ├── src/
 │   ├── server.py                      # 核心 MCP 服务（stdio + HTTP + --check）
+│   ├── onemem_console/                # 本机管理页及静态资源
+│   ├── history_import.py              # 历史对话解析
+│   ├── weknora_receipts.py            # WeKnora 操作回执
+│   ├── migrate_weknora_receipts.py    # 旧版回执离线转换
 │   └── backup_to_markdown.py          # 单向只读 Markdown 灾备导出
 ├── tests/
 │   └── test_server.py                 # 零依赖单元测试

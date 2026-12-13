@@ -258,7 +258,7 @@ MCP 初始化响应通过 `instructions` 提供接续规则。客户端可在模
 
 复跑 `python3 -B -m unittest discover -s tests` 通过 96/96 项；与 `8231d06` 对照的 MCP 证据回放通过 20 个正例和 10 个边界题，跨范围命中 0/20，SQLite 回退与再升级通过。本地合成数据复现了同名范围共享目录时的报告覆盖行为，并确认项目清单模式使用本地报告及标准输出。 [核心测试](../tests/test_server.py) · [项目扩展测试](../tests/test_project_features.py)
 
-Docker Compose worker 清单已解析，容器运行仍待验证。当前工作树尚未触发 GitHub 托管 CI。 [首版 CI 记录](https://github.com/yuyang-lion/OneMem/actions/runs/48934631738)
+[1.1.0 候选版 CI](https://github.com/yuyang-lion/OneMem/actions/runs/49096667365) 已通过 Python 3.10–3.13 和 Docker 集成。worker 容器连续运行仍待专项验证。 [首版 CI 记录](https://github.com/yuyang-lion/OneMem/actions/runs/48934631738)
 
 ### 5.5 发布判断
 

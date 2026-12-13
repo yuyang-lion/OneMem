@@ -87,6 +87,17 @@
       .btn:hover { transform: translateY(-1px); }
     }
 
+    #downloads { max-width: 720px; margin: 0 auto 16px; padding: 16px; background: var(--surface);
+      border: 1px solid var(--border); border-radius: 12px; text-align: left; }
+    #downloads [hidden] { display: none; }
+    .dl-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 14px; }
+    .dl-row select { padding: 9px; background: var(--surface-2); color: var(--text);
+      border-radius: 7px; border: 1px solid #475569; font: inherit; max-width: 100%; }
+    .dl-row .btn { padding: 9px 13px; }
+    .dl-row a:not(.btn) { color: var(--cyan); font-size: 13px; }
+    #dl-title { margin-right: auto; }
+    #dl-status { font-size: 13px; color: var(--muted); margin-right: auto; overflow-wrap: anywhere; }
+    #downloads .dl-row + .dl-row { margin-top: 12px; }
     .cmd-box {
       max-width: 720px; margin: 0 auto; background: #070a0f; border: 1px solid var(--border);
       border-radius: 12px; padding: 10px 14px; display: flex; align-items: center; justify-content: space-between; gap: 12px;
@@ -202,6 +213,22 @@
           <a class="btn" id="cta-guide" href="https://github.com/yuyang-lion/OneMem/blob/main/docs/USER_MANUAL.md"></a>
           <a class="btn" id="cta-gh" href="https://github.com/yuyang-lion/OneMem" target="_blank" rel="noopener"></a>
         </div>
+        <div id="downloads" role="group" aria-labelledby="dl-title">
+          <div class="dl-row">
+            <strong id="dl-title"></strong>
+            <select id="dl-system">
+              <option value=""></option><option value="windows">Windows</option><option value="macos">macOS</option>
+              <option value="linux">Linux · glibc</option><option value="deb">Debian / Ubuntu</option>
+            </select>
+            <select id="dl-cpu"><option value=""></option><option value="arm64">ARM64</option><option value="x64">x64</option></select>
+            <a class="btn btn-primary" id="dl-asset" hidden></a>
+          </div>
+          <div class="dl-row">
+            <span id="dl-status" role="status"></span>
+            <a id="dl-sums" hidden>SHA256SUMS</a>
+            <a id="dl-releases" href="https://github.com/yuyang-lion/OneMem/releases">GitHub Releases</a>
+          </div>
+        </div>
         <div class="cmd-box">
           <code id="install-cmd">bash &lt;(curl -fsSL https://raw.githubusercontent.com/yuyang-lion/OneMem/main/install.sh)</code>
           <button type="button" class="copy-btn" id="copy-cmd"></button>
@@ -299,6 +326,7 @@
     </div>
   </footer>
 
+  <script src="./downloads.js"></script>
   <script>
     const I18N = {
       zh: {
@@ -309,6 +337,7 @@
         ctaGuide: "产品使用手册", ctaWiz: "🚀 1 分钟安装向导", ctaGh: "查看 GitHub 源码", copy: "复制", copied: "已复制",
         fTitle: "为“真正长期可用”而设计", fSub: "分段读取画像、按页浏览目录，并在对话中整理和恢复记忆。",
         feats: [
+          ["桌面安装包预览", "Windows、macOS 和 Linux 均提供 x64 和 ARM64 预览构建。内置 Python，首次使用只选一种存储。"],
           ["🔌 可插拔双后端", "新用户选 SQLite 零配置 1 分钟起步；进阶用户直连 WeKnora 开启 Vector + BM25 混合语义检索。"],
           ["🛡️ 12 类凭据硬拦截", "写入前强制正则拦截 API Key、JWT、带凭据 DB URI、Slack/Stripe Token 与私钥的常见格式。"],
           ["写入查重与确认式合并", "同类型、同范围的变更先展示差异。确认后发布新稿，保留旧版本。"],
@@ -338,6 +367,7 @@
         ctaGuide: "User manual (Chinese)", ctaWiz: "🚀 1-Min Install Wizard", ctaGh: "View on GitHub", copy: "Copy", copied: "Copied",
         fTitle: "Built to Stay Clean Over Years", fSub: "Load the profile in sections, browse the catalog by page, and manage memory from a chat.",
         feats: [
+          ["Desktop installer preview", "Preview builds for Windows, macOS and Linux include Python for x64 or ARM64. Choose one storage backend during setup."],
           ["🔌 Pluggable Dual Backends", "Start in 1 minute with local SQLite (zero setup) or connect WeKnora for hybrid Vector + BM25 semantic search."],
           ["🛡️ 12-Pattern Secret Gate", "Blocks API keys, JWTs, DB URIs with passwords, Slack/Stripe tokens, and private keys before anything is stored."],
           ["Review changes before merging", "OneMem shows changes within the same type and scope. Confirm the draft to publish it and archive the sources."],
@@ -367,6 +397,7 @@
         ctaGuide: "사용자 안내서 (중국어)", ctaWiz: "🚀 1분 설치 마법사", ctaGh: "GitHub 저장소", copy: "복사", copied: "복사됨",
         fTitle: "오래 써도 깔끔하게 유지되는 기억", fSub: "프로필을 나누어 읽고 목록을 페이지별로 확인하며 대화에서 기억을 관리하세요.",
         feats: [
+          ["데스크톱 설치 패키지 미리보기", "Windows, macOS 및 Linux용 x64 및 ARM64 미리보기에는 Python이 포함됩니다. 설치할 때 저장소 하나를 선택하세요."],
           ["🔌 이중 백엔드 선택", "로컬 SQLite로 1분 만에 시작하거나 WeKnora로 Vector + BM25 하이브리드 검색을 사용하세요."],
           ["🛡️ 12종 민감 정보 게이트", "API 키, JWT, DB 접속 문자열, Slack/Stripe 토큰, 개인키 저장을 사전에 차단합니다."],
           ["변경 검토 및 병합", "같은 유형과 범위의 변경 내용을 확인한 뒤 병합합니다. 새 버전을 게시하고 이전 원문은 보관합니다."],
@@ -396,6 +427,7 @@
         ctaGuide: "Руководство (на китайском)", ctaWiz: "🚀 Мастер установки", ctaGh: "Открыть на GitHub", copy: "Копировать", copied: "Скопировано",
         fTitle: "Создано для долгосрочной чистоты памяти", fSub: "Читайте профиль частями, просматривайте каталог по страницам и управляйте памятью из чата.",
         feats: [
+          ["Установочные пакеты", "Предварительные сборки для Windows, macOS и Linux включают Python для x64 и ARM64. При установке выберите одно хранилище."],
           ["🔌 Два бэкенда хранения", "Локальный SQLite без настройки или WeKnora с гибридным поиском Vector + BM25."],
           ["🛡️ Фильтр из 12 паттернов", "Блокирует API-ключи, JWT, DB URI с паролями, токены Slack/Stripe и приватные ключи."],
           ["Проверка и объединение", "Проверьте изменения в записях одного типа и области. После подтверждения публикуется новая версия, а исходные записи архивируются."],
@@ -425,6 +457,7 @@
         ctaGuide: "ユーザーマニュアル（中国語）", ctaWiz: "🚀 1分インストールウィザード", ctaGh: "GitHub で見る", copy: "コピー", copied: "コピー済み",
         fTitle: "長く使っても破綻しない設計", fSub: "プロフィールを分割して読み、一覧をページごとに閲覧し、会話から記憶を整理できます。",
         feats: [
+          ["デスクトップ版プレビュー", "Windows、macOS、Linux 向けの x64 版と ARM64 版には Python が含まれます。初回設定で保存先を一つ選択します。"],
           ["🔌 選べる2つのバックエンド", "SQLite（設定不要・1分開始）と WeKnora（Vector + BM25 ハイブリッド意味検索）を環境変数で切替。"],
           ["🛡️ 12種の機密情報ゲート", "APIキー、JWT、パスワード付き DB URI、Slack/Stripe トークン、秘密鍵の保存を事前ブロック。"],
           ["差分の確認と統合", "同じ種類とスコープの記憶の差分を表示します。確認後に新しい版を公開し、元の記憶をアーカイブします。"],
@@ -457,7 +490,9 @@
       return I18N[n] ? n : "zh";
     })();
 
+    const renderDownloads = window.desktopDownloads?.();
     function render() {
+      renderDownloads?.(lang);
       const t = I18N[lang];
       document.documentElement.lang = HTML_LANG[lang];
       ["n-feat", "n-back", "n-arch", "n-cli"].forEach((id, i) => ($(id).textContent = t.nav[i]));

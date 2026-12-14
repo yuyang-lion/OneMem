@@ -104,4 +104,6 @@ tar -xzf OneMem-1.1.0-preview-linux-x64.tar.gz
 
 ### 2026 年 12 月 14 日启动模式回归
 
-在 9d84cb2 基础上的本地改动重新生成了 8 个预览文件，均通过架构、资源及 SHA-256 检查。macOS ARM64 原生和 x64 经 Rosetta 使用临时目录完成安装包解包、SQLite 初始化、启动器自检、只读到可写再回到只读、退出、中文记忆读写和后台任务测试。Windows 和 Linux 已核对入口与包内容，新版原生桌面和浏览器交互待复测。此前托管安装记录仅适用于当时的提交。
+在 9d84cb2 基础上的本地改动重新生成了 8 个预览文件，均通过架构、资源及 SHA-256 检查。macOS ARM64 原生和 x64 经 Rosetta 使用临时目录完成安装包解包、SQLite 初始化、启动器自检、只读到可写再回到只读、退出、中文记忆读写和后台任务测试。
+
+提交 `ea2a90a` 的 [六平台安装测试](https://github.com/yuyang-lion/OneMem/actions/runs/49218290631) 及 [常规 CI](https://github.com/yuyang-lion/OneMem/actions/runs/49218290689) 已通过。Windows、macOS 和 Linux 的 x64 与 ARM64 均在对应托管环境中验证了安装、模式切换接口、退出、中文记忆读写、后台任务及同版本重装。模式接口测试使用 `--no-open`，Windows 和 Linux 实际桌面菜单与默认浏览器交互仍需单独验证。

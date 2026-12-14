@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
 import getpass
 import json
 import os
@@ -45,7 +46,7 @@ def new_config(backend, fields=None):
            "MEMORY_MCP_HOST":"127.0.0.1", "MEMORY_MCP_TOKEN":"mmcp_" + secrets.token_urlsafe(32)}
     if backend == "sqlite":
         import sqlite3
-        with sqlite3.connect(":memory:") as db:
+        with closing(sqlite3.connect(":memory:")) as db:
             db.execute("SELECT 1")
     else:
         base = (fields["URL"] if fields is not None else input("WeKnora API 地址 > ")).strip().rstrip("/")

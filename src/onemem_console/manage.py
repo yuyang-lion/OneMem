@@ -19,7 +19,10 @@ READ = {
     "operations": {"scope", "cursor"}, "job": {"scope", "job_id"},
 }
 WRITE = {
-    "import_preview": {"scope", "export"}, "import_commit": {"scope", "export", "ticket", "confirm"},
+    "connect_preview": {"scope","client"}, "connect_commit": {"scope","ticket","confirm"},
+    "local_sessions": {"scope","client"},
+    "extract": {"scope","export","sessions"},
+    "import_preview": {"scope", "export", "sessions"}, "import_commit": {"scope", "export", "sessions", "ticket", "confirm"},
     "editor": {"scope", "doc_id", "revision"}, "download": {"scope", "filename"},
     "prepare": {"scope", "resume_id", "operation", "sources", "archive_id", "revision", "draft", "task"},
     "commit": {"scope", "ticket", "confirm", "keep_separate"},
@@ -211,7 +214,7 @@ class Management:
             display = dict(scope=scope, operation=op, originals=plan["titles"], draft=plan.get("draft"))
             return self.issue_ticket({**plan, "resume_id": resume_id}, display)
         fields = {"create": {"draft"}, "edit": {"draft", "sources"}, "merge": {"draft", "sources"},
-                  "archive": {"sources"}, "restore": {"archive_id", "revision"}, "queue": {"task"},
+                  "archive": {"sources"}, "delete": {"sources"}, "restore": {"archive_id", "revision"}, "queue": {"task"},
                   "report": set(), "backup": set()}
         if not isinstance(op, str) or op not in fields or args.keys() - {"scope","operation"} != fields[op]:
             raise ValueError()
@@ -221,11 +224,18 @@ class Management:
         display = {"scope": scope, "operation": op}
         if "draft" in args:
             raw = args["draft"]
+            agent = "OneMem Console"
+            if op == "create" and isinstance(raw, dict) and "extracted_from" in raw:
+                from .clients import LABELS
+                raw = raw.copy()
+                agent = raw.pop("extracted_from")
+                if agent not in (*LABELS.values(), "对话导入"):
+                    raise ValueError()
             if (not isinstance(raw, dict) or raw.keys() != {"title", "type", "tags", "content"}
                     or not all(isinstance(raw[k], str) for k in ("title", "type", "content"))
                     or not isinstance(raw["tags"], list) or len(raw["tags"]) > 64 or len(raw["title"]) > 512):
                 raise ValueError()
-            draft = core._draft({**raw, "scope": scope, "source_agent": "OneMem Console"},
+            draft = core._draft({**raw, "scope": scope, "source_agent": agent},
                                 core._normalize_lang(self.cfg.get("MEMORY_MCP_LANG")))
             body = core._draft_body(draft, datetime.date.today().isoformat())
             if core.has_secret(body):
@@ -239,6 +249,10 @@ class Management:
             view = core.ProjectMemoryRead(self.cfg)
             originals = [_snapshot(core, view.read_source(_id(key)), scope, rev) for key, rev in revisions.items()]
             display["originals"] = [r["title"] for r in originals]
+            if op == "delete":
+                plan["sources"] = revisions.copy()
+                display["type"] = core._identity(originals[0])[0]
+                return self.issue_ticket(plan, display)
             if op == "archive":
                 plan["sources"] = revisions.copy()
                 result = _check(core.tool_archive_preview({"doc_ids": list(revisions)}))
@@ -303,7 +317,7 @@ class Management:
         plan = self.plans.get(key)
         if not plan or plan["until"] <= time.monotonic() or plan["scope"] != scope:
             raise Issue("预览已失效，请重新预览。")
-        if plan["operation"] == "import":
+        if plan["operation"] in ("import", "connect"):
             raise ValueError()
         if args.get("confirm") is not True or (plan.get("similar") and args.get("keep_separate") is not True):
             raise ValueError()
@@ -344,6 +358,20 @@ class Management:
         core, scope, op = self.core, plan["scope"], plan["operation"]
         if op == "create":
             result = self.create(key, plan)
+        elif op == "delete":
+            # The checked revision covers the full Markdown, including its project.
+            doc_id, revision = next(iter(plan["sources"].items()))
+            if plan.get("submitted"):
+                raise Issue("已提交删除，请刷新列表核对结果。")
+            plan["submitted"] = True
+            status = core.get_backend(self.cfg).delete_active(doc_id, revision)
+            if status in ("missing", "changed"):
+                raise Issue(CHANGED)
+            if status == "failed":
+                raise Issue("删除被拒绝，请检查写入权限。")
+            if status != "deleted":
+                raise Issue("暂时无法确认删除结果，请刷新列表核对。")
+            result = {"action": "deleted"}
         elif op in ("edit", "merge"):
             result = core.tool_merge_commit({"preview_id":plan["preview_id"],"draft":plan["draft"],"confirm":True})
         elif op == "archive":
@@ -370,7 +398,7 @@ class Management:
         else:
             raise ValueError()
         _check(result)
-        if result.get("action") not in ("pending", "created", "updated", "merged", "archived", "restored",
+        if result.get("action") not in ("pending", "created", "updated", "merged", "archived", "deleted", "restored",
                                        "queued", "reported", "backed_up"):
             if result.get("doc_id"):
                 raise Issue("已保存新版本，但原记录发生变化。请先核对活跃记忆和归档。")

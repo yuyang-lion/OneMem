@@ -8,15 +8,19 @@
 <link rel="stylesheet" href="/style.css">
 <script src="/manage.js" defer></script>
 <script src="/explore.js" defer></script>
+<script src="/capture.js" defer></script>
+<script src="/projects.js" defer></script>
 <script src="/app.js" defer></script>
 </head>
 <body>
 <div id="gate" class="center" role="status">正在连接 OneMem…</div>
 <div id="app" hidden>
 <aside>
-<div class="brand"><svg width="34" height="34" viewBox="0 0 36 36" fill="none" aria-hidden="true"><rect width="36" height="36" rx="11" fill="#12695b"/><path d="M7 13l11-6 11 6-11 6z" fill="#f3fff9"/><path d="M7 18l11 6 11-6M7 23l11 6 11-6" stroke="#bbf4d6" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.4"/></svg>OneMem</div>
+<div class="brand"><svg width="34" height="34" viewBox="0 0 36 36" fill="none" aria-hidden="true"><rect width="36" height="36" rx="11" fill="var(--logo)"/><path d="M7 13l11-6 11 6-11 6z" fill="var(--logo-top)"/><path d="M7 18l11 6 11-6M7 23l11 6 11-6" stroke="var(--logo-lines)" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.4"/></svg>OneMem</div>
+<div id="switch"><button id="pick" aria-expanded="false" aria-controls="popover" aria-haspopup="dialog" title="选择项目"><span>选择项目</span></button><button id="add" aria-label="新建项目" aria-expanded="false" aria-controls="popover" aria-haspopup="dialog" title="新建项目" data-icon="plus"></button></div>
 <nav aria-label="工作区">
 <button data-page="memories" data-icon="stack">记忆</button>
+<button data-page="capture" data-icon="plug">接入与采集</button>
 <button data-page="review" data-icon="spark">整理</button>
 <button data-page="search" data-icon="scan">检索测试</button>
 <button data-page="graph" data-icon="graph">关系图</button>
@@ -33,23 +37,23 @@
 <a id="external" hidden rel="noopener noreferrer" target="_blank">WeKnora 控制台 ↗</a>
 <svg class="landscape" viewBox="0 0 224 138" aria-hidden="true">
 <defs>
-<linearGradient id="mist" x2="0" y2="1"><stop stop-color="#d6e6db"/><stop offset="1" stop-color="#eff5f0"/></linearGradient>
-<pattern id="pines" width="16" height="26" patternUnits="userSpaceOnUse"><path d="M3 6L0 18h2l-2 4h6l-2-4h2zM11 0L7 15h2l-3 7h10l-3-7h2z" fill="#8cb5a5"/></pattern>
+<linearGradient id="mist" x2="0" y2="1"><stop stop-color="var(--mist-start)"/><stop offset="1" stop-color="var(--mist-end)"/></linearGradient>
+<pattern id="pines" width="16" height="26" patternUnits="userSpaceOnUse"><path d="M3 6L0 18h2l-2 4h6l-2-4h2zM11 0L7 15h2l-3 7h10l-3-7h2z" fill="var(--pines)"/></pattern>
 </defs>
 <circle cx="162" cy="45" r="18" fill="#f2c890"/>
 <path fill="url(#mist)" d="M0 36L14 42 22 40 39 51 49 49 73 64 100 58 116 48 142 59 162 67 193 51 224 42V138H0Z"/>
-<path fill="#cbdfd4" d="M0 54C40 43 74 80 108 81S193 52 224 63V138H0Z"/>
-<path fill="#afcebf" d="M0 113Q54 91 112 88T224 68V138H0Z"/>
+<path fill="var(--hills-far)" d="M0 54C40 43 74 80 108 81S193 52 224 63V138H0Z"/>
+<path fill="var(--hills-mid)" d="M0 113Q54 91 112 88T224 68V138H0Z"/>
 <path fill="url(#pines)" d="M0 71L26 68 39 79 60 79 76 94 119 109 0 116Z"/>
-<path fill="#8cb5a5" d="M0 87C80 81 95 123 224 114V138H0Z"/>
-<path fill="#689887" d="M0 110Q93 135 165 108T224 100V138H0Z"/>
-<path d="M79 36q4-2 8 3 2-6 7-6m7-9q3-1 6 2 1-4 5-4" fill="none" stroke="#6e9689" stroke-linecap="round"/>
+<path fill="var(--pines)" d="M0 87C80 81 95 123 224 114V138H0Z"/>
+<path fill="var(--hills-near)" d="M0 110Q93 135 165 108T224 100V138H0Z"/>
+<path d="M79 36q4-2 8 3 2-6 7-6m7-9q3-1 6 2 1-4 5-4" fill="none" stroke="var(--birds)" stroke-linecap="round"/>
 </svg>
 <footer><i></i><span id="backend"></span><button id="exit" data-icon="exit" aria-label="退出会话" title="退出会话"></button></footer>
 </aside>
 <main>
-<header><button id="project" data-icon="folder"><span></span></button>
-<div class="grow"></div><span class="readonly" data-icon="lock">只读模式</span>
+<header><span data-icon="folder" class="row"></span><span id="crumb"></span><span>/</span><span id="pageLabel"></span>
+<div class="grow"></div><button class="readonly" data-icon="lock" aria-haspopup="dialog" title="管理模式">只读模式</button>
 <button data-icon="refresh" id="refresh" title="重新加载" aria-label="重新加载"></button></header>
 <section id="workspace">
 <div class="hero"><h1></h1><div class="row"><button id="brief" class="outline" data-icon="book">项目简报</button><button id="importHistory" class="primary" data-icon="upload" hidden>导入对话</button><button id="create" class="primary" data-icon="plus" hidden>新建记忆</button></div></div>
@@ -74,12 +78,33 @@
 </section>
 </main>
 </div>
-<dialog id="chooser"><form id="scopeForm">
-<div class="hero"><h2>选择项目范围</h2><button type="button" id="cancel" aria-label="关闭" data-icon="close"></button></div>
-<p>输入完整项目名，或从已加载的范围中选择。</p>
-<div class="field" data-icon="folder"><input id="scope" maxlength="128" placeholder="项目名称" required aria-label="项目名称"></div>
-<div id="scopes"></div><button class="primary">进入项目</button>
-</form></dialog>
+<section id="popover" hidden role="dialog" aria-label="切换项目">
+<div id="picker"><label class="field" data-icon="search"><input id="find" type="search" autocomplete="off" placeholder="搜索项目" aria-label="搜索项目"></label>
+<p id="projectStatus" class="note" role="status"></p><div id="buckets"></div><button id="modeHint" hidden type="button" data-icon="lock">新建项目需要可写模式</button><div id="projectFoot"><div class="sep"></div><button id="new" data-icon="plus">新建项目</button></div></div>
+<form id="maker" hidden><div class="hero"><h3 id="formTitle">新建项目</h3><button id="close" aria-label="关闭" type="button" data-icon="close"></button></div>
+<label>项目名称<input id="name" autocomplete="off" maxlength="128" placeholder="例如，产品官网"></label>
+<div id="note" aria-live="polite"></div><div class="row"><button type="button" class="outline" id="cancel">取消</button><button type="submit" class="primary" id="enter">创建并进入</button></div></form>
+</section>
+<dialog id="modes" aria-labelledby="modeTitle" aria-describedby="modeNote">
+<div class="mode-banner">
+<div class="row"><b id="modeBrand">OneMem</b><span id="modeBackend"></span></div>
+<svg viewBox="0 0 260 90" preserveAspectRatio="xMaxYMax meet" aria-hidden="true">
+<circle cx="184" cy="33" r="17" fill="#f2c890"/>
+<path d="M0 90Q55 86 110 50L136 63 162 53 196 64 236 33 260 44V90Z" fill="var(--hills-far)"/>
+<path d="M0 90Q80 84 137 66T260 58V90Z" fill="var(--hills-mid)"/>
+<path d="M38 90Q113 61 176 73T260 65V90Z" fill="var(--pines)"/>
+<path d="M82 90Q162 89 195 77T260 74V90Z" fill="var(--hills-near)"/>
+<path d="M109 31q4-2 8 3 2-6 7-6m8-9q3-1 6 2 1-4 5-4" stroke="var(--birds)" fill="none" stroke-linecap="round"/>
+</svg>
+</div>
+<div class="mode-body">
+<h2 id="modeTitle">选择管理模式</h2>
+<p id="modeNote"></p>
+<button class="mode-choice" id="modeRead" data-icon="lock" autofocus><span><strong>只读查看</strong><small>浏览、搜索记忆，查看项目简报</small></span></button>
+<button class="mode-choice" id="modeWrite" data-icon="edit"><span><strong>可写管理</strong><small id="writeHint"></small></span></button>
+<div class="mode-end"><span class="note" id="modeStatus" role="status"></span><button class="outline" id="modeCancel">取消</button></div>
+</div>
+</dialog>
 <dialog id="manage" aria-labelledby="dialogTitle"></dialog>
 <div id="toast" role="status" hidden></div>
 </body></html>

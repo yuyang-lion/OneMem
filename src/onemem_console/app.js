@@ -1,6 +1,10 @@
 "use strict";
 const $ = q => document.querySelector(q);
 const paths = {
+  edit:"M14 5l5 5M4 16L17 3l4 4L8 20l-5 1z",
+  right:"M9 5l7 7-7 7",
+  more:"M5 12h.5m6.25 0h.5m6.25 0h.5",
+  plug:"M8 3v5m8-5v5M5 8h14v3a7 7 0 0 1-14 0zM12 18v4",
   graph:"M8 6a3 3 0 1 1-6 0 3 3 0 1 1 6 0M22 6a3 3 0 1 1-6 0 3 3 0 1 1 6 0M15 18a3 3 0 1 1-6 0 3 3 0 1 1 6 0M8 6h8M6.5 9l4 6m3 0 4-6",
   timeline:"M6 3v2m0 4v6m0 4v2M8 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M8 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0M12 7h9m-9 10h6",
   chat:"M6 4h12q3 0 3 3v8q0 3-3 3H9l-6 4V7q0-3 3-3M8 9h8m-8 4h5",
@@ -42,25 +46,108 @@ function empty(title,subtitle="",symbol="stack"){
 document.querySelectorAll("[data-icon]").forEach(n=>n.prepend(icon(n.dataset.icon, n.classList.contains("readonly")?14:18)));
 const types={profile:"个人画像",preference:"个人偏好",habit:"习惯",decision:"架构决策",project:"项目信息",playbook:"操作流程"};
 const levels=["L0","L1","L1","L2","L3","L4"];
-const labels={memories:"我的记忆",review:"整理建议",search:"检索测试",brief:"项目简报",archives:"已归档",operations:"任务与备份",graph:"记忆关系图",timeline:"决策时间线",history:"历史对话"};
-const state={page:"memories",type:"",scope:"",session:null,scopes:new Set(["global"]),request:0,read:0};
+const labels={capture:"接入与采集",memories:"我的记忆",review:"整理建议",search:"检索测试",brief:"项目简报",archives:"已归档",operations:"任务与备份",graph:"记忆关系图",timeline:"决策时间线",history:"历史对话"};
+const state={page:"memories",type:"",scope:"",session:null,request:0,read:0};
 const list=$("#list"), detail=$("#detail"), query=$("#query"), panes=$("#panes");
-const projectName=s=>s==="global"?"全局记忆":s||"全部范围";
+const projectName=s=>s==="global"?"全局记忆":s?(projectNames.get(s)||s):"全部范围";
 const title=r=>r.title.replace(/^\[L[0-4]-\w+\]\s+(?:\d{4}-\d\d-\d\d\s+)?/,"");
 const shortTime=r=>r.updated_at?.slice(0,10)||"日期未知";
-let token=location.hash.slice(1)||sessionStorage.getItem("one-session");
+const modes=$("#modes"), launchKey="one-desktop", sessionKey="one-session";
+const fragment=location.hash.slice(1);
 history.replaceState(null,"","/");
-function logout(){
-  clearSelection();state.session=null;state.events=[];state.messages=[];$("#lastImport").replaceChildren();
-  token=null;sessionStorage.removeItem("one-session");state.request++;state.read++;
-  $("#manage").close();$("#manage").replaceChildren();$("#maintenance").replaceChildren();$("#toast").hidden=true;
-  $("#chooser").close();$("#app").hidden=true;list.replaceChildren();detail.replaceChildren();
-  $("#gate").hidden=false;$("#gate").replaceChildren(empty("会话已关闭","请从终端打开有效的 OneMem 管理链接。","lock"));
+// Reopening the app can send the launch fragment to an already open tab.
+window.addEventListener("hashchange",()=>{
+  if(/^#(?:desktop\.)?[a-zA-Z0-9_-]{43}$/.test(location.hash))location.reload();
+});
+if(fragment){
+  for(const key of [launchKey,sessionKey,"one-return","project-view"])sessionStorage.removeItem(key);
+  if(fragment.startsWith("desktop."))sessionStorage.setItem(launchKey,fragment);
 }
-async function api(action,args={}){
-  const response=await fetch("/api/"+action,{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+token,...(state.session?.csrf?{"X-OneMem-CSRF":state.session.csrf}:{})},
+let launcher=sessionStorage.getItem(launchKey), launchCsrf=null;
+let token=launcher?sessionStorage.getItem(sessionKey):fragment||sessionStorage.getItem(sessionKey);
+let choosing=false,expiry;
+$("#modeBrand").prepend($(".brand svg").cloneNode(true));
+for(const id of ["#modeRead","#modeWrite"])$(id).append(icon("right",16));
+
+function theme(info){
+  const backend=info.local?"SQLite":"WeKnora";
+  document.documentElement.dataset.backend=backend.toLowerCase();
+  document.title="OneMem · "+backend+" · 记忆管理";
+  $("#backend").textContent=info.local?"SQLite · 本地":backend;
+  $("#modeBackend").textContent=backend;
+}
+function showModes(info){
+  const first=!state.session;
+  modes.classList.toggle("launch",first);
+  $("#modeTitle").textContent=first?"选择管理模式":launcher?"切换管理模式":info.readonly?"当前为只读模式":"当前为可写模式";
+  $("#modeNote").textContent=info.locked?"已锁定项目。切换模式不会改变项目访问范围。":
+    first?"回车默认只读，进入后可在右上角切换。":
+    launcher?"切换后会保留当前项目，旧会话和未提交的预览将失效。":
+    "此链接的权限已固定。要更换模式，请重新打开 OneMem 应用。";
+  $("#writeHint").textContent=info.locked?"管理已授权项目的记忆":
+    info.archive?"新建项目、编辑记忆、接入客户端":"新建项目与记忆。编辑需配置归档库";
+  for(const [id,read] of [["#modeRead",true],["#modeWrite",false]]){
+    const item=$(id),current=!first&&info.readonly===read;
+    item.hidden=!launcher&&!current;
+    item.disabled=current;
+    if(current)item.setAttribute("aria-current","true");
+    else item.removeAttribute("aria-current");
+    item.lastElementChild.replaceWith(icon(current?"check":"right",16));
+  }
+  $("#modeCancel").hidden=first;
+  $("#modeCancel").textContent=launcher?"取消":"知道了";
+  $("#modeStatus").textContent=launcher?(first?"仅限本机 · 会话有效期 1 小时":"当前为"+(info.readonly?"只读模式":"可写模式")):
+    (info.readonly?"命令行可用 --console-write 打开可写页。":"命令行可用 --console 打开只读页。");
+  modes.showModal();
+  if(first)$("#modeRead").focus();
+  else $("#modeCancel").focus();
+}
+async function chooseMode(mode){
+  if(choosing||!launcher)return;
+  choosing=true;
+  $("#modeStatus").textContent="正在切换…";
+  try{
+    const result=await api("mode",{mode},true);
+    if(mode==="exit"){logout();return}
+    if(!launcher)return;
+    if(state.session)sessionStorage.setItem("one-return",JSON.stringify({scope:state.scope,page:state.page}));
+    sessionStorage.removeItem("project-view");
+    sessionStorage.setItem(sessionKey,result.token);
+    if(!state.session){
+      token=result.token;
+      launchCsrf=result.csrf;
+      choosing=false;
+      modes.close();
+      $("#gate").hidden=false;
+      await start();
+    }else location.reload();
+  }catch(err){
+    choosing=false;
+    $("#modeStatus").textContent="未能切换，请刷新或重新打开 OneMem。";
+    if(mode==="exit")logout();
+  }
+}
+modes.oncancel=e=>{if(!state.session||choosing)e.preventDefault()};
+$("#modeCancel").onclick=()=>{if(!choosing)modes.close()};
+$("#modeRead").onclick=()=>chooseMode("read");
+$("#modeWrite").onclick=()=>chooseMode("write");
+$(".readonly").onclick=()=>showModes(state.session);
+$("#modeHint").onclick=()=>{projectPicker.close();showModes(state.session)};
+function logout(){
+  stopCapture();
+  clearSelection();state.session=null;state.events=[];state.messages=[];$("#lastImport").replaceChildren();
+  clearTimeout(expiry);modes.close();launcher=launchCsrf=token=null;
+  for(const key of [sessionKey,launchKey,"one-return"])sessionStorage.removeItem(key);
+  state.request++;state.read++;
+  $("#manage").close();$("#manage").replaceChildren();$("#maintenance").replaceChildren();$("#toast").hidden=true;
+  resetProjects();$("#app").hidden=true;list.replaceChildren();detail.replaceChildren();
+  $("#gate").hidden=false;$("#gate").replaceChildren(empty("会话已关闭","请双击 OneMem 重新选择模式。命令行用户请使用新的完整链接。","lock"));
+}
+async function api(action,args={},control=false){
+  const csrf=control?launchCsrf:state.session?.csrf;
+  const response=await fetch("/api/"+action,{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+(control?launcher:token),...(csrf?{"X-OneMem-CSRF":csrf}:{})},
     body:JSON.stringify(args),credentials:"omit"});
-  if(response.status===401){logout();throw Error("会话已过期")}
+  if(response.status===401){if(!choosing||control)logout();throw Error("会话已过期")}
   if(response.status===409)throw Error((await response.json()).message);
   if(!response.ok)throw Error(({403:"当前会话无权查看此范围",400:"请求无效，请检查范围、格式和长度",413:action.startsWith("import_")?"导入请求超过 16 MiB，请使用命令行导入":"草稿请求超过 256 KiB，请缩短内容"})[response.status]||"暂时无法读取数据，请检查服务连接");
   return action==="download"?response.blob():response.json();
@@ -69,23 +156,7 @@ function chip(r){
   const tag=el("span","chip "+r.type,types[r.type]);tag.prepend(icon(r.type,14));return tag;
 }
 function notice(text,warn=false){$("#notice").textContent=text;$("#notice").classList.toggle("warn",warn)}
-function chooseScope(s){
-  $("#chooser").close(); state.scopes.add(s);state.scope=s;
-  const next=state.destination||state.page;
-  if(next==="create"){navigate("memories");editMemory([]);return}
-  navigate(!s?"memories":next==="brief"&&s==="global"?"memories":next);
-}
-function chooser(destination=null){
-  state.destination=destination;
-  $("#scopes").replaceChildren();
-  for(const scope of state.scopes)if((scope||!destination)&&!(scope==="global"&&destination==="history"))$("#scopes").append(button(projectName(scope),"",()=>chooseScope(scope)));
-  $("#scope").value="";$("#chooser").showModal();$("#scope").focus();
-}
-$("#scopeForm").onsubmit=e=>{e.preventDefault();const v=$("#scope").value.trim();if(v&&!v.includes("|"))chooseScope(v)};
-$("#scope").pattern="[^\\x7c]+";
-$("#cancel").onclick=()=>$("#chooser").close();
-$("#project").onclick=()=>chooser();
-$("#exit").onclick=logout;
+$("#exit").onclick=()=>launcher?chooseMode("exit"):logout();
 $("#back").onclick=()=>panes.classList.remove("reading");
 $("#refresh").onclick=()=>run();
 $("#brief").onclick=()=>navigate(state.page==="brief"?"memories":"brief");
@@ -97,24 +168,24 @@ query.oninput=()=>{
   if(["memories","graph","history"].includes(state.page))timer=setTimeout(()=>run(),270);
 };
 document.addEventListener("keydown",e=>{
-  if($("#app").hidden||$("#chooser").open||$("#manage").open||e.target.tagName==="INPUT")return;
+  if(modes.open||$("#app").hidden||!$("#popover").hidden||$("#manage").open||e.target.tagName==="INPUT")return;
   if(e.key==="/"&&!$("#queryForm").hidden){e.preventDefault();query.focus()}
   if(e.key==="Escape")panes.classList.remove("reading");
 });
 function navigate(page){
   clearTimeout(timer);
-  if((!state.scope&&page!=="memories")||(page==="history"&&state.scope==="global")){chooser(page);return}
-  clearSelection();
+  if((!state.scope&&!["memories","capture"].includes(page))||(page==="history"&&state.scope==="global")){chooser(page);return}
+  clearSelection();stopCapture();
   state.page=page;state.type="";query.value="";
   const search=page==="search", memories=page==="memories";
   $("h1").textContent=memories&&!state.session.local?"项目记忆":labels[page];
   document.querySelectorAll("[data-page]").forEach(b=>b.classList.toggle("active",b.dataset.page===(page==="brief"?"memories":page)));
-  $("#maintenance").hidden=page!=="operations";panes.hidden=page==="operations";
+  $("#maintenance").hidden=!["operations","capture"].includes(page);panes.hidden=!$("#maintenance").hidden;
   $("#importHistory").hidden=page!=="history"||state.session.readonly||!state.session.history;
   $("#importHistory").onclick=importDialog;
   $("#create").hidden=!memories||state.session.readonly;
   $("#filters").hidden=!memories&&!search;
-  $("#project span").textContent=projectName(state.scope);
+  projectHeader();
   $("#brief").hidden=!state.scope||state.scope==="global"||(!memories&&page!=="brief");
   $("#brief").replaceChildren(icon(page==="brief"?"left":"book",16),page==="brief"?"记忆列表":"项目简报");
   $("#queryForm").hidden=!memories&&!search&&page!=="graph"&&page!=="history";
@@ -200,11 +271,14 @@ function show(entry,b,manual){
   const r=entry.record,row=el("div","row"),meta=el("div","row meta"),box=el("div");
   row.append(chip(r));
   if(r.archive_id){showArchived(r,serial);return}
-  if(!state.session.readonly&&state.session.archive){
+  if(!state.session.readonly&&(state.session.archive||state.page==="memories")){
     row.append(el("div","grow"));
-    if(state.page==="memories")row.append(mergeChoice(r));
-    row.append(button("编辑","outline",()=>editMemory([r])),
-      button("归档","outline",()=>preview({operation:"archive",scope:r.scope,sources:{[r.doc_id]:r.revision}})));
+    const change=operation=>preview({operation,scope:r.scope,sources:{[r.doc_id]:r.revision}});
+    if(state.session.archive){
+      if(state.page==="memories")row.append(mergeChoice(r));
+      row.append(button("编辑","outline",()=>editMemory([r])),button("归档","outline",()=>change("archive")));
+    }
+    if(state.page==="memories")row.append(button("删除","outline danger",()=>change("delete")));
   }
   if(r.needs_review||state.page==="review")row.append(el("span","warn","待核对"));
   meta.append(icon("folder",15),el("span","",projectName(r.scope)),el("span","","·"),el("span","",shortTime(r)+" 更新"));
@@ -216,7 +290,6 @@ function show(entry,b,manual){
 }
 function appendEntry(entry){
   const r=entry.record||entry.group[0];
-  if(!state.session.locked)state.scopes.add(r.scope);
   const b=button("","item",()=>show(entry,b,true)),row=el("div","row");
   if(entry.rank)row.append(el("b","","#"+entry.rank));
   if(state.page==="history")row.append(el("span","tag",roleName(r.role)||"对话片段"));
@@ -277,7 +350,7 @@ async function run(more=false){
   if(!more){
     state.events=[];state.messages=[];$("#lastImport").hidden=true;$("#lastImport").replaceChildren();
     state.read++;state.cursor=null;state.count=0;state.partial=false;state.examined=0;
-    panes.classList.remove("reading");$("#catalog").scrollTop=0;markTypes();
+    panes.classList.remove("reading","blank");$("#catalog").scrollTop=0;markTypes();
     list.replaceChildren();detail.replaceChildren(empty("选择一条记忆","在这里核对原文和版本。"));
     notice("");summary();
   }
@@ -300,6 +373,7 @@ async function run(more=false){
     if(!state.session.local){args.semantic=$("#semantic").checked;args.rerank=$("#rerank").checked}
   }
   if(more)args.cursor=state.cursor;
+  if(page==="capture")return capturePage(args,id);
   if(page==="operations")return maintenance(args,id,more);
   const loading=el("div","empty","正在读取…");list.append(loading);
   try{
@@ -329,7 +403,21 @@ async function run(more=false){
     for(const [i,record] of (data.results||[]).entries())appendEntry({record,rank:page==="search"?i+1:null});
     if(!state.count){
       const message=data.issue?"读取未完成":state.cursor||state.partial||data.status==="partial"?"已读部分暂无匹配":page==="review"?"暂无整理建议":page==="history"?"没有匹配的历史对话":page==="timeline"?"暂无决策记录":"没有匹配的记忆";
-      list.append(empty(message,state.cursor?"可以继续加载后续记录。":"请检查项目范围和筛选条件。"));
+      let hint=state.cursor?"可以继续加载后续记录。":"请检查项目范围和筛选条件。";
+      if(page==="memories"&&!state.cursor&&!state.partial&&!data.issue&&data.status!=="partial"){
+        if(args.query||args.type)hint="请清空搜索词并选择「全部类型」。";
+        else hint=(state.session.readonly?"":"点右上角「新建记忆」，或")+"让连接到同一存储的 AI 客户端保存记忆，再刷新页面。历史对话需单独导入。";
+      }
+      if(page==="memories"&&state.scope&&!args.query&&!args.type&&!state.cursor&&!state.partial&&!data.issue&&data.status!=="partial"){
+        panes.classList.add("blank");
+        const first=empty("「"+projectName(state.scope)+"」还没有记忆",state.session.readonly?"可以切换项目或等待客户端写入。":"从第一条记忆开始，或从对话中提取。","folder");
+        if(!state.session.readonly)first.append(button("新建记忆","primary",()=>editMemory([])),button("接入与采集","outline",()=>navigate("capture")));
+        detail.replaceChildren(first);return;
+      }
+      const blank=empty(message,hint);
+      if(page==="memories"&&!args.query&&!args.type&&!state.cursor&&!state.partial&&!data.issue)
+        blank.append(button("接入与采集","outline",()=>navigate("capture")));
+      list.append(blank);
       detail.replaceChildren(empty(page==="review"?"整理预览":"暂无可展示的原文",page==="review"?"整理建议不会自动修改记忆。":""));
     }
     summary();$("#more").hidden=!state.cursor;
@@ -342,26 +430,49 @@ async function run(more=false){
 }
 $("#more").onclick=()=>run(true);
 async function start(){
-  if(!token)return logout();
+  if(typeof initProjects!=="function"||typeof clearSelection!=="function"||
+      typeof stopCapture!=="function"||typeof importDialog!=="function"){
+    $("#gate").replaceChildren(empty("管理页组件未加载完整","请完全退出 OneMem 应用后重新打开，使用新打开的页面。命令行用户请重启管理服务。","refresh"));
+    return;
+  }
+  if(!token&&!launcher)return logout();
   try{
+    if(launcher&&!launchCsrf){
+      const launch=await api("launcher",{},true);
+      launchCsrf=launch.csrf;
+      theme(launch);
+      if(!token){
+        expiry=setTimeout(logout,launch.remaining*1000);
+        $("#gate").hidden=true;
+        showModes(launch);
+        return;
+      }
+    }
     const info=await api("session");
-    setTimeout(logout,info.remaining*1000);
+    theme(info);
+    clearTimeout(expiry);expiry=setTimeout(logout,info.remaining*1000);
+    const last=JSON.parse(sessionStorage.getItem("one-return")||"null");
+    sessionStorage.removeItem("one-return");
+    if(launcher&&last&&!info.locked)info.scope=last.scope;
     state.session=info;state.scope=info.scope;
     $('[data-page="archives"]').hidden=!info.archive;
     if(!info.readonly){
       $(".readonly").replaceChildren(icon("check",15),"可写模式");
       $("#create").onclick=()=>state.scope?editMemory([]):chooser("create");
     }
-    sessionStorage.setItem("one-session",token);
-    if(!info.local&&!info.locked&&!location.search&&info.scope==="global")$("#project").title="输入项目名查看项目记忆";
-    if(info.local)state.scopes.add("");
-    state.scopes.add(info.scope);
-    $("#backend").textContent=info.local?"SQLite · 本地":"WeKnora";
-    if(info.locked)$("#project").disabled=true;
-    else $("#project").append(icon("down",14));
+    $(".readonly").append(icon("down",14));
+    $("#modeHint").hidden=info.locked||!info.readonly;
+    sessionStorage.setItem(sessionKey,token);
+    initProjects(info);
     if(info.console_url){$("#external").hidden=false;$("#external").href=info.console_url}
     $("#gate").hidden=true;$("#app").hidden=false;
-    navigate(!info.local&&info.scope!=="global"?"brief":"memories");
-  }catch{if(token)$("#gate").textContent="连接失败，请检查本地服务并刷新页面。"}
+    navigate(launcher&&last&&Object.hasOwn(labels,last.page)?last.page:!info.local&&info.scope!=="global"?"brief":"memories");
+    if(info.project_warning)toast(info.project_warning);
+  }catch{
+    if(!token&&!launcher)return;
+    $("#app").hidden=true;$("#gate").hidden=false;
+    $("#gate").replaceChildren(empty(state.session?"管理页初始化失败":"无法连接本机服务",
+      "请退出并重新打开 OneMem，使用新打开的页面。命令行用户请重启管理服务并打开完整链接。","refresh"));
+  }
 }
 start();

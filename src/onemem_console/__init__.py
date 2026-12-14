@@ -1,27 +1,32 @@
 """Local memory console. Only the selected project's settings enter this process boundary."""
 from __future__ import annotations
 
+import copy
 import hashlib
 import hmac
 import json
 import secrets
 import os
 import shutil
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import explore
+from . import explore, clients, capture, projects
 from .manage import Management, Issue, READ, WRITE
 
 
-ASSETS = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
+WRITE = {**WRITE, **projects.WRITE}
+ASSETS = {"/projects.js": ("projects.js","text/javascript"), "/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
+          "/capture.js": ("capture.js", "text/javascript"),
           "/explore.js": ("explore.js", "text/javascript"),
           "/manage.js": ("manage.js", "text/javascript"),
           "/style.css": ("style.css", "text/css")}
 FIELDS = {
-    **READ, **WRITE, **explore.FIELDS,
+    "clients": {"scope"}, "sources": {"scope", "cursor"},
+    **projects.READ, **READ, **WRITE, **explore.FIELDS,
     "session": set(), "memories": {"scope", "cursor", "type", "query"},
     "source": {"scope", "doc_id", "revision", "offset"}, "brief": {"scope"},
     "review": {"scope", "cursor"}, "search": {"scope", "query", "type", "top_k"},
@@ -42,12 +47,23 @@ def _console_link(value):
 
 
 class Console:
-    def __init__(self, core, cfg, initial=None, *, writable=False, reminder_dir=None):
+    def __init__(self, core, cfg, initial=None, *, writable=False, reminder_dir=None, env_file=None):
+        # An installer can replace the whole app directory while this process
+        # still serves its original routes. Keep the matching UI for its lifetime.
+        root = Path(__file__).parent
+        self.assets = {url: ((root / name).read_bytes(), mime)
+                       for url, (name, mime) in ASSETS.items()}
         self.core = core
         self.cfg = cfg.copy()
         self.local = core.uses_sqlite(cfg)
         self.bound = cfg.get("MEMORY_PROJECT_SCOPE")
+        self.discovered_scopes = frozenset()
+        self.explicit = initial is not None
         self.initial = self.bound or initial or ("" if self.local else "global")
+        self.env_file = None
+        if not self.local and not self.bound:
+            self.env_file = (Path(env_file).resolve() if env_file else
+                             next((p.resolve() for p in core.DEFAULT_ENV_PATHS if p.is_file()), None))
         self.key = secrets.token_bytes(32)
         self.csrf = secrets.token_urlsafe(32)
         self.management = Management(self, writable, reminder_dir)
@@ -69,6 +85,7 @@ class Console:
             info = {"scope": self.initial, "locked": bool(self.bound), "readonly": not self.management.writable,
                     "archive": self.management.archive, "history": explore.history_settings(self) is not None,
                     "local": self.local, "version": core.VERSION}
+            info.update(projects.initial(self,self.explicit))
             if self.management.writable:
                 info["csrf"] = self.csrf
             if not self.local:
@@ -78,7 +95,7 @@ class Console:
         scope = args.get("scope", self.bound)
         if self.bound and scope != self.bound:
             raise PermissionError()
-        if not (action == "memories" and scope == "" and self.local):
+        if not (action in ("projects","project_change","memories","clients","sources","connect_preview","connect_commit") and scope == "" and self.local):
             scope = core._project_scope(scope)
         args["scope"] = scope
         if "type" in args and (not isinstance(args["type"], str) or args["type"] not in core.TYPE_TO_PREFIX):
@@ -90,7 +107,13 @@ class Console:
             cursor, _, mac = cursor.rpartition(".")
             if not cursor or not hmac.compare_digest(mac.encode(), self._signature(action, args, cursor).encode()):
                 raise ValueError()
-        if action == "graph":
+        if action in projects.READ or action in projects.WRITE:
+            result = projects.call(self,action,args)
+        elif action in clients.ACTIONS:
+            result = clients.call(self, action, args, cursor)
+        elif action in ("local_sessions", "extract"):
+            result = capture.call(self, action, args)
+        elif action == "graph":
             result = core.tool_graph_retrieve(args, cfg=self.cfg)
         elif action == "timeline":
             result = explore.timeline(self, scope, cursor)
@@ -184,6 +207,38 @@ class Console:
         return {"results": results, "partial": partial, "next_cursor": str(offset + PAGE) if more else None}
 
 
+class ConsoleServer(ThreadingHTTPServer):
+    # Allow parallel requests for the HTML, scripts and stylesheet on startup.
+    request_queue_size = 32
+
+
+class Desktop:
+    """Only the desktop launch link can issue a new, fixed-permission session."""
+
+    def __init__(self, token):
+        self.auth = ("Bearer " + token).encode()
+        self.csrf = secrets.token_urlsafe(32)
+        self.lock = threading.Lock()
+
+    def select(self, server, args, csrf):
+        if not hmac.compare_digest(csrf, self.csrf.encode()):
+            raise PermissionError()
+        if args not in ({"mode":"read"}, {"mode":"write"}, {"mode":"exit"}):
+            raise ValueError()
+        # Reuse the original asset snapshot and installation. Never mutate a
+        # Console already being used by an in-flight request.
+        app = copy.copy(server.app)
+        app.key = secrets.token_bytes(32)
+        app.csrf = secrets.token_urlsafe(32)
+        app.discovered_scopes = frozenset()
+        app.management = Management(app, args["mode"] == "write", app.management.reviews)
+        token = None if args["mode"] == "exit" else secrets.token_urlsafe(32)
+        server.app = app
+        server.auth = ("Bearer " + token).encode() if token else None
+        self.csrf = secrets.token_urlsafe(32)
+        return {"token": token, "csrf": self.csrf}
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -208,35 +263,61 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self._valid_host():
             return self._send(403, {})
-        if self.path not in ASSETS:
+        asset = self.server.app.assets.get(self.path)
+        if asset is None:
             return self._send(404, {})
-        file, mime = ASSETS[self.path]
-        self._send(200, (Path(__file__).parent / file).read_bytes(), mime)
+        self._send(200, *asset)
 
     def do_POST(self):
         if not self._valid_host() or self.headers.get_all("Origin") != ["http://" + self.server.authority]:
             return self._send(403, {})
-        if self.path not in {"/api/" + name for name in FIELDS}:
+        desktop = getattr(self.server, "desktop", None)
+        selector = desktop and self.path in ("/api/launcher", "/api/mode")
+        if not selector and self.path not in {"/api/" + name for name in FIELDS}:
             return self._send(404, {})
         auth = self.headers.get("Authorization", "").encode()
-        if time.monotonic() >= self.server.expires or not hmac.compare_digest(auth, self.server.auth):
+        expected = desktop.auth if selector else self.server.auth
+        if (time.monotonic() >= self.server.expires or not expected
+                or not hmac.compare_digest(auth, expected)):
             return self._send(401, {})
         action = self.path[5:]
-        if action in WRITE and not hmac.compare_digest(
-                self.headers.get("X-OneMem-CSRF","").encode(), self.server.app.csrf.encode()):
+        csrf = self.headers.get("X-OneMem-CSRF", "").encode()
+        if action in WRITE and not hmac.compare_digest(csrf, self.server.app.csrf.encode()):
             return self._send(403, {})
         try:
             size = int(self.headers.get("Content-Length", "0"))
             limit = 262144 if action == "prepare" else 16384
-            if action in ("import_preview", "import_commit"):
+            if action in ("import_preview", "import_commit", "extract"):
                 limit = explore.IMPORT_LIMIT
             if size > limit:
                 return self._send(413, {})
             if size <= 0 or self.headers.get_content_type() != "application/json":
                 raise ValueError()
             args = json.loads(self.rfile.read(size).decode())
-            result = self.server.app.call(self.path[5:], args)
-            if self.path == "/api/session":
+            if desktop:
+                # Serialize mode changes with writes, rechecking the session
+                # after reading the body. A slow request cannot inherit a new mode.
+                with desktop.lock:
+                    if time.monotonic() >= self.server.expires:
+                        return self._send(401, {})
+                    app = self.server.app
+                    if selector:
+                        if action == "mode":
+                            result = desktop.select(self.server, args, csrf)
+                        elif args == {}:
+                            result = {"local":app.local, "locked":bool(app.bound),
+                                      "archive":app.management.archive, "csrf":desktop.csrf}
+                        else:
+                            raise ValueError()
+                    elif not self.server.auth or not hmac.compare_digest(auth, self.server.auth):
+                        return self._send(401, {})
+                    elif action in WRITE:
+                        result = app.call(action, args)
+                if not selector and action not in WRITE:
+                    result = app.call(action, args)
+            else:
+                result = self.server.app.call(action, args)
+            if action in ("session","launcher"):
                 result["remaining"] = max(0, int(self.server.expires - time.monotonic()))
         except Issue as error:
             return self._send(409, {"message": str(error)})
@@ -260,19 +341,38 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, result)
 
 
-def serve(core, cfg, initial, port, *, writable=False, reminder_dir=None):
-    app = Console(core, cfg, initial, writable=writable, reminder_dir=reminder_dir)
-    mode = "可写管理页" if writable else "只读管理页"
-    with ThreadingHTTPServer(("127.0.0.1", port), Handler) as http:
+def serve(core, cfg, initial, port, *, writable=False, reminder_dir=None, env_file=None,
+          desktop=False, open_browser=False):
+    app = Console(core, cfg, initial, writable=writable, reminder_dir=reminder_dir, env_file=env_file)
+    mode = "选择管理模式" if desktop else ("可写管理页" if writable else "只读管理页")
+    with ConsoleServer(("127.0.0.1", port), Handler) as http:
         http.app = app
         http.authority = f"127.0.0.1:{http.server_port}"
-        token = secrets.token_urlsafe(32)
-        http.auth = ("Bearer " + token).encode()
+        token = ("desktop." if desktop else "") + secrets.token_urlsafe(32)
+        http.desktop = Desktop(token) if desktop else None
+        http.auth = None if desktop else ("Bearer " + token).encode()
         http.expires = time.monotonic() + 3600
-        print(f"OneMem · {mode}（链接有效期 1 小时，请勿分享，Ctrl+C 停止）\n"
-              f"http://{http.authority}/#{token}", flush=True)
+        link = f"http://{http.authority}/#{token}"
+        print(f"OneMem · {mode}（链接有效期 1 小时，请勿分享，Ctrl+C 停止）", flush=True)
+        def launch():
+            import webbrowser
+            try:
+                if webbrowser.open(link):
+                    return
+            except (OSError, webbrowser.Error):
+                pass
+            print("请在本机浏览器打开完整链接。", link, sep="\n", flush=True)
+        if open_browser:
+            threading.Thread(target=launch, daemon=True).start()
+        else:
+            print(link, flush=True)
         try:
-            http.serve_forever()
+            if desktop:
+                http.timeout = 1
+                while time.monotonic() < http.expires:
+                    http.handle_request()
+            else:
+                http.serve_forever()
         except KeyboardInterrupt:
             pass
     return 0

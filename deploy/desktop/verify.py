@@ -14,6 +14,8 @@ import sys
 import tarfile
 import tempfile
 import zipfile
+from http.client import HTTPConnection
+from urllib.parse import urlsplit
 
 import build
 
@@ -56,6 +58,7 @@ def unpack(pkg, temp, target):
             archive.extractall(temp)
         assert pe_arch((temp/"runtime/python.exe").read_bytes()) == pe_arch(image)
         assert (temp/"runtime/DLLs/_sqlite3.pyd").is_file()
+        assert b"--desktop" in (temp/"OneMem.cmd").read_bytes()
         assert (temp/"wizard.py").read_bytes() == (build.HERE/"wizard.py").read_bytes()
         assert not (temp/"runtime/DLLs/_tkinter.pyd").exists()
         assert struct.unpack_from("<H", image, struct.unpack_from("<I",image,60)[0]+24+68)[0] == 2
@@ -63,6 +66,7 @@ def unpack(pkg, temp, target):
     if pkg.suffix == ".pkg":
         subprocess.run(["pkgutil","--expand-full",str(pkg),str(temp/"package")],check=True)
         root = temp/"package/Payload"
+        assert b"--desktop" in (root/"OneMem.command").read_bytes()
         cpu = subprocess.check_output(["lipo","-archs",str(root/"runtime/bin/python3.12")],text=True)
         assert build.ARCH[arch].replace("aarch64","arm64") in cpu.split()
         launcher = root/"OneMem.app/Contents/MacOS/OneMem"
@@ -78,9 +82,41 @@ def unpack(pkg, temp, target):
     image = (root/"runtime/bin/python3.12").read_bytes()
     assert image[:4] == b"\x7fELF"
     assert struct.unpack_from("<H",image,18)[0] == (183 if arch=="arm64" else 62)
+    if deb:
+        assert b"onemem --desktop" in (temp/"usr/share/applications/io.github.yuyang_lion.OneMem.desktop").read_bytes()
     if deb and sys.platform=="linux":
         subprocess.run(["dpkg-deb","--info",str(pkg)],check=True,stdout=subprocess.DEVNULL)
     return root
+
+
+def check_modes(cmd, home, env):
+    with subprocess.Popen([*cmd, "--desktop", "--no-open"], env=env, cwd=home,
+                          stdout=subprocess.PIPE, text=True, encoding="utf-8") as proc:
+        try:
+            proc.stdout.readline()
+            link = urlsplit(proc.stdout.readline().strip())
+            assert link.hostname == "127.0.0.1" and link.fragment.startswith("desktop.")
+            def post(action, token, data, csrf=""):
+                conn = HTTPConnection(link.hostname, link.port, timeout=5)
+                try:
+                    conn.request("POST", "/api/"+action, json.dumps(data), {
+                        "Origin":"http://"+link.netloc, "Authorization":"Bearer "+token,
+                        "Content-Type":"application/json", "X-OneMem-CSRF":csrf})
+                    reply = conn.getresponse()
+                    assert reply.status == 200, (action, reply.status)
+                    return json.load(reply)
+                finally:
+                    conn.close()
+            launch = post("launcher", link.fragment, {})
+            assert launch["local"]
+            for mode in ("read", "write", "read", "exit"):
+                launch = post("mode", link.fragment, {"mode":mode}, launch["csrf"])
+                if mode != "exit":
+                    session = post("session", launch["token"], {})
+                    assert session["readonly"] == (mode=="read")
+                    assert ("csrf" in session) == (mode=="write")
+        finally:
+            proc.terminate()
 
 
 def smoke(pkg, root, home, system_install=False):
@@ -126,6 +162,11 @@ def smoke(pkg, root, home, system_install=False):
     client = json.loads((home/"data/onemem-client.json").read_text(encoding="utf-8"))["mcpServers"]["onemem"]
     cmd = [client["command"], *client["args"]]
     assert "SQLite backend ready" in run(*cmd,"--check")
+    check_modes(cmd, home, env)
+    if pkg.suffix == ".pkg":
+        assert "Desktop picker PASS" in run(root/"OneMem.app/Contents/MacOS/OneMem", "--self-test")
+    if pkg.suffix == ".gz":
+        assert b"--desktop" in (home/".local/share/applications/io.github.yuyang_lion.OneMem.desktop").read_bytes()
     def call(tool, args):
         body = {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":tool,"arguments":args}}
         response = json.loads(run(*cmd,content=json.dumps(body,ensure_ascii=False)+"\n"))

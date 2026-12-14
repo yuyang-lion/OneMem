@@ -110,6 +110,43 @@ class ManagementTests(unittest.TestCase):
         self.assertNotIn("replacement", self.restore(row))
         self.assertEqual(self.confirm(self.restore(row))["action"], "restored")
 
+    def test_delete_one_confirmed_version_only(self):
+        with mock.patch("server.WeKnoraBackend", side_effect=AssertionError):
+            self.confirm(self.preview("create", draft=draft()))
+            self.confirm(self.preview("edit", sources=self.live(), draft=draft(content="UniqueNeedle")))
+            sources = self.live()
+            archives = self.app.call("archives", {})["results"]
+            plan = self.preview("delete", sources=sources)
+            self.assertEqual(plan["scope"], "alpha")
+            self.assertEqual(plan["type"], "project")
+            self.assertIn("Release", plan["originals"][0])
+            with self.assertRaises(ValueError):
+                self.app.call("commit", {"ticket":plan["ticket"], "confirm":False})
+            self.assertEqual(self.live(), sources)
+            self.confirm(self.preview("create", draft=draft("Other", "Separate content")))
+            with self.assertRaises(ValueError):
+                self.preview("delete", sources=self.live())
+            self.assertEqual(self.confirm(plan), {"action":"deleted"})
+            self.assertEqual(self.confirm(plan), {"action":"deleted"})
+            self.assertEqual(len(self.live()), 1)
+            self.assertFalse(self.live().keys() & sources.keys())
+            self.assertEqual(self.app.call("archives", {})["results"], archives)
+            db = server.SQLiteBackend(self.cfg)
+            if db.fts:
+                with closing(db._connect()) as conn:
+                    self.assertEqual(conn.execute("SELECT count(*) FROM docs_fts WHERE docs_fts MATCH 'UniqueNeedle'").fetchone()[0], 0)
+
+    def test_delete_rechecks_version_inside_transaction(self):
+        self.confirm(self.preview("create", draft=draft()))
+        plan = self.preview("delete", sources=self.live())
+        db = server.SQLiteBackend(self.cfg)
+        with closing(db._connect()) as conn, conn:
+            conn.execute("UPDATE docs SET content=content||' changed'")
+        with self.assertRaises(console.Issue):
+            self.confirm(plan)
+        self.assertEqual(len(self.live()), 1)
+        self.assertFalse(self.app.call("archives", {})["results"])
+
     def test_scope_locked_for_sources_archive_jobs_and_exports(self):
         with mock.patch("server.WeKnoraBackend", side_effect=AssertionError):
             db = server.SQLiteBackend(self.cfg)
@@ -118,6 +155,8 @@ class ManagementTests(unittest.TestCase):
             rev = server._revision(db.read_active(key))
             with self.assertRaises(console.Issue):
                 self.preview("archive", sources={key:rev})
+            with self.assertRaises(console.Issue):
+                self.preview("delete", sources={key:rev})
             with self.assertRaises(console.Issue):
                 self.app.call("editor", {"doc_id":key,"revision":rev})
             self.confirm(self.preview("create", draft=draft()))
@@ -148,6 +187,37 @@ class ManagementTests(unittest.TestCase):
             row = self.app.call("archives", {})["results"][0]
             with self.assertRaises(console.Issue):
                 other_app.call("archived", {"archive_id":row["archive_id"],"revision":row["revision"]})
+
+    def test_remote_delete_rechecks_original_and_does_not_retry_unknown_result(self):
+        api = KnowledgeFixture()
+        self.cfg = dict(MEMORY_BACKEND="weknora", WEKNORA_BASE_URL="https://example.invalid",
+                        WEKNORA_KB_ID="active", MEMORY_PROJECT_SCOPE="alpha",
+                        MEMORY_ARCHIVE_STATE_PATH=str(self.root / "receipts"))
+        with mock.patch.dict(sys.modules, {"sqlite3":None, "_sqlite3":None}), \
+                mock.patch("server.api_request", side_effect=api) as request:
+            self.restart()
+            self.confirm(self.preview("create", draft=draft()))
+            plan = self.preview("delete", sources=self.live())
+            key = next(iter(self.live()))
+            api.docs[key]["metadata"]["content"] += " changed"
+            with self.assertRaises(console.Issue):
+                self.confirm(plan)
+            self.assertIn(key, api.docs)
+            calls = []
+            def ambiguous(cfg, method, path, **kwargs):
+                if method == "DELETE":
+                    calls.append(kwargs["retry"])
+                    raise OSError()
+                return api(cfg, method, path, **kwargs)
+            plan = self.preview("delete", sources=self.live())
+            request.side_effect = ambiguous
+            for _ in range(2):
+                with self.assertRaises(console.Issue):
+                    self.confirm(plan)
+            self.assertEqual(calls, [False])
+            request.side_effect = api
+            self.assertEqual(self.confirm(self.preview("delete", sources=self.live())), {"action":"deleted"})
+            self.assertFalse(api.docs)
 
     def test_remote_without_sqlite_retry_after_restart_archive_restore_export(self):
         api = KnowledgeFixture()

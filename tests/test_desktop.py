@@ -118,3 +118,20 @@ class DesktopTests(unittest.TestCase):
         (folder/"SHA256SUMS").write_text("")
         with self.assertRaises(ValueError):
             collect.collect(source, self.home/"missing", tag)
+
+    def test_desktop_reuses_setup_without_prompting_for_a_mode(self):
+        launcher.save_settings(self.home, launcher.prepare_settings("sqlite"))
+        saved = launcher.settings_path().read_bytes()
+        with mock.patch("builtins.input", side_effect=AssertionError), \
+                mock.patch.object(server, "main", return_value=0) as start:
+            self.assertEqual(launcher.main(["--desktop"]),0)
+            start.assert_called_once_with(["--env-file", str(launcher.settings_path()), "--desktop"])
+        self.assertEqual(launcher.settings_path().read_bytes(),saved)
+
+    def test_desktop_first_run_prompts_for_backend_only(self):
+        with mock.patch("builtins.input", return_value="1") as prompt, \
+                mock.patch.object(server, "main", return_value=0) as start:
+            launcher.main(["--desktop"])
+            prompt.assert_called_once()
+            start.assert_called_once_with(["--env-file", str(launcher.settings_path()), "--desktop"])
+        self.assertIn(b"MEMORY_BACKEND=sqlite", launcher.settings_path().read_bytes())

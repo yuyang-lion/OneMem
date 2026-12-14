@@ -22,7 +22,7 @@ PY_BUILD = "20260901"
 ARCH = {"x64":"x86_64", "arm64":"aarch64"}
 TARGETS = [f"{system}-{arch}" for system in ("windows","macos","linux") for arch in ARCH]
 MODULES = ("server.py","history_import.py","weknora_receipts.py","migrate_weknora_receipts.py","backup_to_markdown.py")
-CONSOLE = ("__init__.py","manage.py","backups.py","explore.py","index.html","style.css","app.js","manage.js","explore.js")
+CONSOLE = ("__init__.py","projects.py","projects.js","clients.py","capture.py","capture.js","manage.py","backups.py","explore.py","index.html","style.css","app.js","manage.js","explore.js")
 
 
 def runtime_name(target):
@@ -74,7 +74,7 @@ def stage(app, target, runtime):
     if windows:
         shutil.copy2(HERE/"wizard.py", app/"wizard.py")
         command = '"%~dp0runtime\\python.exe" -I -B -S -X utf8 "%~dp0launcher.py" '
-        for name,args in [("onemem-cli.cmd","%*"),("OneMem.cmd","--menu\r\npause")]:
+        for name,args in [("onemem-cli.cmd","%*"),("OneMem.cmd","--desktop\r\nif errorlevel 1 pause")]:
             script(app/name, "@echo off\r\nsetlocal DisableDelayedExpansion\r\n"+command+args+"\r\n")
     else:
         script(app/"onemem", '''#!/bin/sh
@@ -85,7 +85,7 @@ root=$(CDPATH= cd -P "$(dirname "$entry")" && pwd)
 exec "$root/runtime/bin/python3.12" -I -B -S -X utf8 "$root/launcher.py" "$@"
 ''')
         if target.startswith("macos"):
-            script(app/"OneMem.command", '#!/bin/sh\nexec "$(dirname "$0")/onemem" --menu\n')
+            script(app/"OneMem.command", '#!/bin/sh\nexec "$(dirname "$0")/onemem" --desktop\n')
 
 
 def windows_package(app, work, out, arch):
@@ -165,6 +165,11 @@ Description: OneMem cross-client memory server with local console
     (tree/"usr/bin").mkdir(parents=True)
     app.rename(tree/"opt/onemem")
     script(tree/"usr/bin/onemem",'#!/bin/sh\nexec /opt/onemem/onemem "$@"\n')
+    applications = tree/"usr/share/applications"
+    applications.mkdir(parents=True)
+    (applications/"io.github.yuyang_lion.OneMem.desktop").write_text(
+        '[Desktop Entry]\nType=Application\nName=OneMem\nExec=/usr/bin/onemem --desktop\nTerminal=true\nCategories=Utility;\n',
+        encoding="utf-8")
     tarball(tree,work/"data.tar.gz",".")
     with out.open("wb") as package:
         package.write(b"!<arch>\n")

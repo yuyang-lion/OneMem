@@ -20,7 +20,7 @@ function network(data,root,inspect){
   const canvas=svgNode("svg",{width,height,role:"group","aria-label":"记忆之间的有向关系"});
   const defs=svgNode("defs",{}),arrow=svgNode("marker",{id:"arrow",viewBox:"0 0 10 10",refX:9,refY:5,
     markerWidth:6,markerHeight:6,orient:"auto-start-reverse"});
-  arrow.append(svgNode("path",{d:"M0 0L10 5L0 10Z",fill:"#548979"}));defs.append(arrow);canvas.append(defs);
+  arrow.append(svgNode("path",{d:"M0 0L10 5L0 10Z",fill:"var(--arrow)"}));defs.append(arrow);canvas.append(defs);
   layers.forEach((layer,i)=>layer.forEach((r,j)=>{
     positions.set(r.doc_id,{x:94+i*222,y:height/2+(j-(layer.length-1)/2)*88});
   }));
@@ -31,7 +31,7 @@ function network(data,root,inspect){
     else if(a.x===b.x&&a.y===b.y)d=`M${a.x-24} ${a.y-30}c-8 -30 56 -30 48 0`;
     else if(a.x===b.x)d=`M${a.x+79} ${a.y}q19 ${(b.y-a.y)/2} 0 ${b.y-a.y}`;
     else d=`M${a.x} ${a.y-30}V13H${b.x}V${b.y-31}`;
-    const line=svgNode("path",{d,fill:"none",stroke:"#78a998","stroke-width":1.6,"marker-end":"url(#arrow)"});
+    const line=svgNode("path",{d,fill:"none",stroke:"var(--edge)","stroke-width":1.6,"marker-end":"url(#arrow)"});
     line.append(svgNode("title",{},e.relation));canvas.append(line);
   }
   for(const r of data.nodes){
@@ -178,42 +178,47 @@ function importReceipt(data){
   bar.textContent="最近一次页面导入 · "+new Date(data.at).toLocaleString("zh-CN")+"　"+importStats(data);
   bar.classList.toggle("warn",!!(data.pending||data.failed||data.blocked));
 }
-function importDialog(){
+function importDialog(provided){
+  const selected=provided?.sessions||provided?.export?provided:null;
   const scope=state.scope,{body,foot,err,busy}=modal("导入历史对话",scope);
   const file=el("input");file.type="file";file.accept=".json,application/json";
   body.append(el("p","note","选择 ChatGPT conversations.json 或标准对话 JSON。请确认整个文件都属于此项目。仅写入独立历史库，疑似含凭据的消息将跳过。"));
-  field(body,"对话文件",file);
+  if(!selected)field(body,"对话文件",file);
+  else body.replaceChildren();
   const next=button("预览导入","primary",async()=>{
     const input=file.files[0];
-    if(!input){err.textContent="请先选择 JSON 文件。";return}
-    if(input.size>16*1024*1024){err.textContent="文件超过 16 MiB，请使用命令行 --import-history 导入。";return}
+    if(!input&&!selected){err.textContent="请先选择 JSON 文件。";return}
+    if(input?.size>16*1024*1024){err.textContent="文件超过 16 MiB，请使用命令行 --import-history 导入。";return}
     busy(true);err.textContent="正在检查文件…";
     let payload,plan;
     try{
-      payload=JSON.parse(await input.text());
-      plan=await api("import_preview",{scope,export:payload});
+      payload=selected||{export:JSON.parse(await input.text())};
+      plan=await api("import_preview",{scope,...payload});
     }catch(error){
       err.textContent=error instanceof SyntaxError?"文件不是有效的 JSON。":error.message;busy(false);return;
     }
     if(!body.isConnected)return;
     busy(false);err.textContent="";
-    body.replaceChildren(el("h3","",input.name),el("p","note","共 "+plan.messages+" 条消息 · 可处理 "+plan.chunks+" 个片段"),
+    body.replaceChildren(el("h3","",input?.name||"所选对话"),el("p","note","共 "+plan.messages+" 条消息 · 可处理 "+plan.chunks+" 个片段"),
       el("p",plan.blocked?"warn":"note","因疑似凭据将跳过 "+plan.blocked+" 条消息。已有片段将复用。"),
       el("p","note",state.session.local?"目标为本机独立历史数据库。":"确认后将把可导入的消息发送到已配置的 WeKnora 历史知识库。"));
+    if(selected)body.append(el("p","warn","请确认所选对话均属于当前项目。将导入可处理的消息，包括助手回复。"));
+    for(const text of plan.samples||[])body.append(el("div","source-name",text));
     const save=button("确认导入","primary",async()=>{
       busy(true);err.textContent="正在导入，请稍候…";
       try{
-        const data=await api("import_commit",{scope,export:payload,ticket:plan.ticket,confirm:true});
+        const data=await api("import_commit",{scope,...payload,ticket:plan.ticket,confirm:true});
         if(!body.isConnected)return;
         payload=null;busy(false);err.textContent="";
         body.replaceChildren(el("h3","","导入结果"),el("p","",importStats(data)));
         if(data.pending||data.failed)body.append(el("p","warn","稍后重新导入相同文件以核对未完成项。已保存片段会复用。"));
-        foot.replaceChildren(button("查看历史对话","primary",()=>$("#manage").close()));
-        query.value="";run();
+        foot.replaceChildren(button("查看历史对话","primary",()=>{$("#manage").close();navigate("history")}));
+        if(state.page==="history"){query.value="";run()}
       }catch(error){busy(false);err.textContent=error.message}
     });
-    foot.replaceChildren(button("重新选择","outline",importDialog),save);
+    foot.replaceChildren(button(selected?"取消":"重新选择","outline",selected?()=>$("#manage").close():importDialog),save);
     save.disabled=!plan.chunks;
   });
   foot.append(next);
+  if(selected)next.click();
 }

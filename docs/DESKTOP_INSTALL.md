@@ -1,6 +1,6 @@
 # OneMem 桌面安装与升级
 
-2026 年 12 月 13 日构建的 1.1.0 预览包内置 Python，安装时无需联网下载依赖。**这些包尚未公开发布，Windows 未签名，macOS 未签名和公证。** 请核对来源、架构和 SHA-256。若设备策略禁止安装，请使用组织批准的发行版本。
+1.1.0 预览包内置 Python，安装时无需联网下载依赖。**这些包尚未公开发布，Windows 未签名，macOS 未签名和公证。** 请核对来源、架构和 SHA-256。若设备策略禁止安装，请使用组织批准的发行版本。
 
 ## 选择安装包
 
@@ -20,7 +20,7 @@ Windows 在「设置 → 系统 → 系统信息」查看系统类型。Mac 在�
 ## Windows
 
 1. 双击对应架构的安装程序，在图形向导中选择存储方案。WeKnora 的密钥输入框会遮挡内容，升级会沿用原配置。程序安装到当前用户的 `%LOCALAPPDATA%\Programs\OneMem`。
-2. 从开始菜单打开 OneMem，选择只读管理页、可写管理页或配置检查。也可以双击程序目录下的 `OneMem.cmd`。
+2. 从开始菜单打开 OneMem，浏览器会自动显示模式选择页。也可以双击程序目录下的 `OneMem.cmd`。
 3. 在 PowerShell 中可执行以下命令检查配置。
 
 ```powershell
@@ -29,23 +29,23 @@ Windows 在「设置 → 系统 → 系统信息」查看系统类型。Mac 在�
 
 ## macOS
 
-打开对应架构的 PKG，按系统提示完成安装。到「应用程序 → OneMem」双击 `OneMem.app` 打开终端菜单并完成首次配置。请保留同目录的 `OneMem.command`。使用终端也可以运行以下命令。
+打开对应架构的 PKG，按系统提示完成安装。到「应用程序 → OneMem」双击 `OneMem.app`。首次使用按终端提示配置，以后双击应用直接打开浏览器。请保留同目录的 `OneMem.command`。使用终端也可以运行以下命令。
 
 ```bash
 /Applications/OneMem/onemem --setup
 /Applications/OneMem/onemem --check
-/Applications/OneMem/onemem --menu
+/Applications/OneMem/onemem --desktop
 ```
 
 ## Linux
 
-Debian 或 Ubuntu 使用以下命令。把示例文件名替换为已下载的版本及架构。只有安装 DEB 需要管理员权限，初始化和服务运行使用日常账户。
+有桌面环境时，在应用菜单中打开 OneMem。Debian 或 Ubuntu 也可使用以下命令。把示例文件名替换为已下载的版本及架构。只有安装 DEB 需要管理员权限，初始化和服务运行使用日常账户。
 
 ```bash
 sudo apt install ./OneMem-1.1.0-preview-linux-x64.deb
 onemem --setup
 onemem --check
-onemem --menu
+onemem --desktop
 ```
 
 其他使用 glibc 的发行版或没有管理员权限时，在空目录解压用户包。
@@ -54,7 +54,7 @@ onemem --menu
 tar -xzf OneMem-1.1.0-preview-linux-x64.tar.gz
 ./OneMem/install.sh
 ~/.local/bin/onemem --check
-~/.local/bin/onemem --menu
+~/.local/bin/onemem --desktop
 ```
 
 用户包安装在 `~/.local/share/onemem`。如果已有同名命令，使用 `~/.local/share/onemem/onemem`。DEB 安装在 `/opt/onemem`，入口为 `/usr/bin/onemem`。
@@ -62,7 +62,8 @@ tar -xzf OneMem-1.1.0-preview-linux-x64.tar.gz
 ## 首次使用
 
 - 选择 **SQLite** 可直接使用本机文件，断网也能读写。选择 **WeKnora** 时需要已有服务、API Key 和活跃库 ID。归档库和历史库选填，三个 ID 应各不相同。建议使用 HTTPS。
-- 管理页仅监听本机。选好模式后，在同一台电脑的浏览器打开终端打印的完整链接。链接一小时有效，请勿分享。按 Ctrl+C 停止。安装包不会自动启动服务、worker 或创建开机任务。
+- 管理页仅监听本机。双击启动后按回车进入「只读查看」，或点击「可写管理」。点右上角当前模式可以切换，旧会话和未提交的预览将失效。终端运行时请保留窗口，按 Ctrl+C 停止。macOS 应用可用 Command+Q 退出。
+- 浏览器未打开时，可运行 `onemem --desktop --no-open` 并在本机打开完整链接。桌面链接可以开启写入，启动后一小时失效，请勿分享。要固定为只读请用 `--console`。安装包不会自动启动服务、worker 或创建开机任务。
 - 以用户主目录为起点，打开 `.config/memory-mcp/onemem-client.json`，将其中的 `onemem` 服务合并进支持 stdio 的 MCP 客户端。Windows 主目录通常为 `%USERPROFILE%`。这个示例使用内置运行时的绝对路径，无需把密钥复制到客户端。
 - 管理页使用方法见[使用手册](USER_MANUAL.md#在管理页修改记忆)。原有命令行参数仍可通过程序入口使用。已部署项目隔离时请继续明确传入 `--project-config 文件路径 --project 项目名`，不要用共享配置示例替代项目凭据。
 
@@ -100,3 +101,7 @@ tar -xzf OneMem-1.1.0-preview-linux-x64.tar.gz
 | 私网 WeKnora | 两种 Mac 包均完成连接、目录读取、普通检索。混合检索返回 HTTP 500，使用同一知识库关键词查询后命中。未写入真实库，模型重排未验收 |
 | 官网 | Chromium 使用模拟 Release 清单验证系统、芯片、8 种文件及 5 种语言。缺包、限流时隐藏直链 |
 | 正式发行 | 尚未使用发行证书签名、公证或推送版本标签。真实公开下载需在正式发布后验收 |
+
+### 2026 年 12 月 14 日启动模式回归
+
+在 9d84cb2 基础上的本地改动重新生成了 8 个预览文件，均通过架构、资源及 SHA-256 检查。macOS ARM64 原生和 x64 经 Rosetta 使用临时目录完成安装包解包、SQLite 初始化、启动器自检、只读到可写再回到只读、退出、中文记忆读写和后台任务测试。Windows 和 Linux 已核对入口与包内容，新版原生桌面和浏览器交互待复测。此前托管安装记录仅适用于当时的提交。

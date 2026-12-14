@@ -207,6 +207,19 @@ def _strip_quotes(val: str) -> str:
     return val
 
 
+def read_env_file(p: Path) -> dict:
+    cfg = {}
+    lines = p.read_text(encoding="utf-8").splitlines()
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        if k.strip() in ENV_KEYS:
+            cfg[k.strip()] = _strip_quotes(v)
+    return cfg
+
+
 def load_config(env_file: Path | None = None, *, transport_only: bool = False) -> dict:
     project = _PROJECT_CONFIG.get()
     if project is not None:
@@ -221,14 +234,7 @@ def load_config(env_file: Path | None = None, *, transport_only: bool = False) -
     for p in ([explicit] if explicit else DEFAULT_ENV_PATHS):
         if not explicit and not p.is_file():
             continue
-        lines = p.read_text(encoding="utf-8").splitlines()
-        for line in lines:
-            line = line.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            k, v = line.split("=", 1)
-            if k.strip() in ENV_KEYS:
-                cfg[k.strip()] = _strip_quotes(v)
+        cfg = read_env_file(p)
         if explicit or cfg:
             break
     if not transport_only and cfg.get("MEMORY_BACKEND") and os.environ.get("MEMORY_BACKEND"):
@@ -910,13 +916,13 @@ class WeKnoraBackend:
             raise
         return snapshot_id
 
-    def _remove_archived(self, doc_id: str, revision: str, archive_id: str) -> dict:
-        # Compare the source again only after verifying the archive copy.
+    def delete_active(self, doc_id: str, revision: str) -> str:
+        """Check the KB and version, issue one DELETE, then verify by ID."""
         live = self._manual_doc(doc_id)
         if live is None:
-            return {"status": "archived", "archive_id": archive_id}
+            return "missing"
         if _revision(live) != revision:
-            return {"status": "changed", "archive_id": archive_id, "message": "Preview the changed memory again."}
+            return "changed"
         path = f"/api/v1/knowledge/{urllib.parse.quote(doc_id, safe='')}"
         try:
             status, _ = api_request(self.cfg, "DELETE", path, retry=False)
@@ -927,12 +933,22 @@ class WeKnoraBackend:
                 time.sleep(delay)
             current = self._manual_doc(doc_id)
             if current is None:
-                return {"status": "archived", "archive_id": archive_id}
+                return "deleted"
             if _revision(current) != revision:
-                return {"status": "changed", "archive_id": archive_id, "message": "The active memory changed."}
+                return "changed"
         if status in (400, 401, 403, 405, 422):
+            return "failed"
+        return "pending"
+
+    def _remove_archived(self, doc_id: str, revision: str, archive_id: str) -> dict:
+        status = self.delete_active(doc_id, revision)
+        if status in ("deleted", "missing"):
+            return {"status": "archived", "archive_id": archive_id}
+        if status == "changed":
+            return {"status": "changed", "archive_id": archive_id, "message": "Preview the changed memory again."}
+        if status == "failed":
             return {"status": "failed", "archive_id": archive_id,
-                    "message": f"WeKnora rejected removal (HTTP {status}). The verified archive is available."}
+                    "message": "WeKnora rejected removal. The verified archive is available."}
         return {"status": "pending", "archive_id": archive_id,
                 "message": "The archive was saved. Active removal is not yet confirmed. Retry the same operation."}
 
@@ -1398,6 +1414,17 @@ class SQLiteBackend:
         if self.fts:
             conn.execute("DELETE FROM docs_fts WHERE rowid = ?", (rowid,))
         conn.execute("DELETE FROM docs WHERE id = ?", (doc_id,))
+
+    def delete_active(self, doc_id: str, revision: str) -> str:
+        with closing(self._connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT rowid,title,content FROM docs WHERE id=?", (doc_id,)).fetchone()
+            if row is None:
+                return "missing"
+            if _revision(row) != revision:
+                return "changed"
+            self._remove_doc(conn, row["rowid"], doc_id)
+            return "deleted"
 
     def delete_doc(self, doc_id: str) -> int:
         conn = self._connect()
@@ -4169,6 +4196,9 @@ def run_stdio():
         for stream in (sys.stdin, sys.stdout):
             if hasattr(stream, "reconfigure"):
                 stream.reconfigure(encoding="utf-8")
+    client = os.environ.get("ONEMEM_CLIENT")
+    if client:
+        from onemem_console.clients import observe, LABELS
     for line in sys.stdin:
         line = line.strip()
         if not line:
@@ -4177,6 +4207,13 @@ def run_stdio():
             msg = json.loads(line)
         except json.JSONDecodeError:
             continue
+        if client and client in LABELS and isinstance(msg, dict):
+            observe(sys.modules[__name__], client, msg)
+            params = msg.get("params")
+            if (msg.get("method") == "tools/call" and isinstance(params, dict)
+                    and params.get("name") in ("memory_upsert", "memory_merge_preview", "memory_supersede")
+                    and isinstance(params.get("arguments"), dict)):
+                params["arguments"]["source_agent"] = LABELS[client]
         resp = handle_rpc(msg)
         if resp is not None:
             sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
@@ -4339,6 +4376,8 @@ def main(argv: list[str] | None = None) -> int:
         description="OneMem — Cross-Client AI Long-Term Memory MCP Server (WeKnora / SQLite, zero external dependencies).",
     )
     console_mode = parser.add_mutually_exclusive_group()
+    console_mode.add_argument("--desktop", action="store_true", help="Open the local mode picker in your browser (random port)")
+    parser.add_argument("--no-open", action="store_true", help="Print the --desktop link without opening a browser")
     console_mode.add_argument("--console-write", action="store_true", help="Start the local console with confirmed writes")
     console_mode.add_argument("--console", action="store_true", help="Open a read-only local console on 127.0.0.1 (port 3790)")
     parser.add_argument("--http", action="store_true", help="Run in Streamable HTTP mode instead of stdio")
@@ -4364,7 +4403,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--version", action="version", version=f"personal-memory-mcp {VERSION}")
     args = parser.parse_args(argv)
 
-    args.console = args.console or args.console_write
+    if args.no_open and not args.desktop:
+        parser.error("--no-open requires --desktop.")
+    args.console = args.console or args.console_write or args.desktop
     commands = (args.console, args.http, args.check, args.generate_token, args.import_history is not None,
                 args.worker, args.worker_once, args.refresh_project is not None, args.review_reminder is not None)
     if sum(commands) > 1:
@@ -4372,7 +4413,7 @@ def main(argv: list[str] | None = None) -> int:
     if not 1 <= args.worker_interval <= 3600:
         parser.error("--worker-interval must be between 1 and 3600 seconds.")
     if args.scope is not None and args.import_history is None and not args.console:
-        parser.error("--scope requires --console or --import-history.")
+        parser.error("--scope requires a console or --import-history.")
     profiles = None
     if args.project_config is not None:
         try:
@@ -4418,8 +4459,11 @@ def _run_command(args, parser, profiles: dict | None) -> int:
             parser.error("Missing configuration: " + ", ".join(missing))
         try:
             initial = _project_scope(args.scope) if args.scope is not None else None
-            return serve(sys.modules[__name__], cfg, initial, 3790 if args.port is None else args.port,
-                         writable=args.console_write, reminder_dir=args.reminder_dir)
+            port = args.port if args.port is not None else (0 if args.desktop else 3790)
+            return serve(sys.modules[__name__], cfg, initial, port,
+                         desktop=args.desktop, open_browser=args.desktop and not args.no_open,
+                         writable=args.console_write, reminder_dir=args.reminder_dir,
+                         env_file=args.env_file or os.environ.get("MEMORY_MCP_ENV_FILE"))
         except (ValueError, OSError) as error:
             parser.error(f"Cannot start console. {error}")
     if args.refresh_project is not None:

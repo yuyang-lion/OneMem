@@ -146,6 +146,8 @@ class ConsoleTests(unittest.TestCase):
             self.assertIn(b"Cache-Control: no-store",response)
             return int(response.split()[1])
         self.assertEqual(simulate("/api/session"),200)
+        self.assertEqual(simulate("/api/mode"),404)
+        self.assertEqual(simulate("/api/launcher"),404)
         for endpoint in console.WRITE:
             self.assertEqual(simulate("/api/"+endpoint),403)
         self.app = console.Console(server, self.cfg, writable=True)
@@ -159,8 +161,13 @@ class ConsoleTests(unittest.TestCase):
         self.assertEqual(simulate("/api/memory_upsert"),404)
         self.assertEqual(simulate("/api/session","GET"),404)
         self.assertEqual(simulate("/../server.py","GET"),404)
-        for path in console.ASSETS:
-            self.assertEqual(simulate(path,"GET"),200)
+        # A running instance must still serve its original HTML and script set
+        # even after the installed files have been replaced or moved.
+        with mock.patch.object(Path, "read_bytes", side_effect=FileNotFoundError):
+            for path in console.ASSETS:
+                self.assertEqual(simulate(path,"GET"),200)
+        self.assertIn(b'src="/projects.js"',self.app.assets["/"][0])
+        self.assertIn(b"function initProjects",self.app.assets["/projects.js"][0])
 
     def test_command_is_local_optional_and_single_project(self):
         with mock.patch.object(console,"serve",return_value=0) as serve:
@@ -181,3 +188,79 @@ class ConsoleTests(unittest.TestCase):
             self.assertFalse(serve.call_args.kwargs["writable"])
             self.assertEqual(server.main(["--console-write",*args[1:],"--project","alpha"]),0)
             self.assertTrue(serve.call_args.kwargs["writable"])
+
+    def test_desktop_scoped_sessions_and_mode_rotation(self):
+        host = "127.0.0.1:3790"
+        desk = console.Desktop("desktop.test")
+        http = SimpleNamespace(authority=host, desktop=desk, auth=None,
+                               app=self.app, expires=time.monotonic()+60)
+
+        def post(name, token="desktop.test", body=None, csrf="", origin="http://"+host):
+            handler = object.__new__(console.Handler)
+            handler.server = http
+            handler.headers = Message()
+            raw = json.dumps(body or {}).encode()
+            for field, value in {"Host":host, "Origin":origin, "Authorization":"Bearer "+token,
+                                 "X-OneMem-CSRF":csrf, "Content-Type":"application/json",
+                                 "Content-Length":str(len(raw))}.items():
+                handler.headers[field] = value
+            handler.rfile, handler.wfile = io.BytesIO(raw), io.BytesIO()
+            handler.path, handler.request_version, handler.command = "/api/"+name, "HTTP/1.1", "POST"
+            handler.requestline = "POST " + handler.path
+            handler.do_POST()
+            head, payload = handler.wfile.getvalue().split(b"\r\n\r\n", 1)
+            return int(head.split()[1]), json.loads(payload)
+
+        self.assertEqual(post("launcher", "wrong")[0], 401)
+        self.assertEqual(post("launcher", origin="https://other.example")[0], 403)
+        self.assertEqual(post("session")[0], 401)
+        start = post("launcher")[1]
+        self.assertTrue(start["locked"] and start["local"])
+        self.assertNotIn("private-token", json.dumps(start))
+        self.assertEqual(post("mode", body={"mode":"write"})[0], 403)
+        self.assertEqual(post("mode", body={"mode":"write", "scope":"beta"}, csrf=start["csrf"])[0], 400)
+        read = post("mode", body={"mode":"read"}, csrf=start["csrf"])[1]
+        self.assertEqual(post("mode", body={"mode":"write"}, csrf=start["csrf"])[0], 403)
+        self.assertEqual(post("mode", read["token"], {"mode":"write"}, read["csrf"])[0], 401)
+        self.assertEqual(post("launcher", read["token"])[0], 401)
+        info = post("session", read["token"])[1]
+        self.assertTrue(info["readonly"])
+        self.assertNotIn("csrf", info)
+        self.assertEqual(post("prepare", read["token"])[0], 403)
+        old = http.app
+        with mock.patch.object(Path, "read_bytes", side_effect=FileNotFoundError):
+            write = post("mode", body={"mode":"write"}, csrf=read["csrf"])[1]
+        self.assertIs(http.app.assets, old.assets)
+        self.assertFalse(old.management.writable)
+        self.assertEqual(post("session", read["token"])[0], 401)
+        info = post("session", write["token"])[1]
+        self.assertFalse(info["readonly"])
+        self.assertEqual(info["scope"], "alpha")
+        self.assertEqual(post("memories", write["token"], {"scope":"beta"})[0], 403)
+        self.assertEqual(post("prepare", write["token"], csrf=read["csrf"])[0], 403)
+        self.assertEqual(post("prepare", write["token"], csrf=info["csrf"])[0], 400)
+        self.assertEqual(post("mode", body={"mode":"exit"}, csrf=write["csrf"])[0], 200)
+        self.assertEqual(post("session", write["token"])[0], 401)
+        self.assertIsNone(http.auth)
+        http.expires = time.monotonic()-1
+        self.assertEqual(post("launcher")[0], 401)
+        self.assertEqual(post("mode", body={"mode":"write"}, csrf=desk.csrf)[0], 401)
+        self.assertFalse(self.path.exists())
+
+    def test_desktop_is_opt_in_and_uses_an_available_local_port(self):
+        with mock.patch.object(console, "serve", return_value=0) as serve, \
+                mock.patch.object(server, "load_config", return_value=self.cfg):
+            for flags in (["--desktop","--console"], ["--desktop","--console-write"],
+                          ["--desktop","--http"], ["--desktop","--host","0.0.0.0"],
+                          ["--console","--no-open"]):
+                with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
+                    server.main(flags)
+            serve.assert_not_called()
+            for flags, port, desktop, auto in [(["--desktop"],0,True,True),
+                                                (["--desktop","--no-open"],0,True,False),
+                                                (["--console"],3790,False,False)]:
+                self.assertEqual(server.main(flags),0)
+                self.assertEqual(serve.call_args.args[3],port)
+                self.assertEqual(serve.call_args.kwargs["desktop"],desktop)
+                self.assertEqual(serve.call_args.kwargs["open_browser"],auto)
+                self.assertFalse(serve.call_args.kwargs["writable"])

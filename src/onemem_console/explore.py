@@ -123,10 +123,13 @@ def history(app, action, args, cursor):
                     "at", "messages", "saved", "reused", "blocked", "failed", "pending")}
         return result
 
-    records, digest = _normalized(args.get("export"))
+    from .capture import records_for, samples
+    records, digest = records_for(app, args)
     if action == "import_preview":
         summary = {"messages":len(records), "blocked":0}
         summary["chunks"] = sum(1 for _ in core._history_documents(records, scope, summary))
+        if "sessions" in args:
+            summary["samples"] = samples(core,records)
         # Never persist the upload or cache conversation text in preview tickets.
         plan = {"scope":scope, "operation":"import", "digest":digest, "target":str(receipt)}
         return manager.issue_ticket(plan, summary)

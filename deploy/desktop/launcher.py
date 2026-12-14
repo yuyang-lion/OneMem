@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
 import getpass
 import json
 import os
@@ -45,7 +46,7 @@ def new_config(backend, fields=None):
            "MEMORY_MCP_HOST":"127.0.0.1", "MEMORY_MCP_TOKEN":"mmcp_" + secrets.token_urlsafe(32)}
     if backend == "sqlite":
         import sqlite3
-        with sqlite3.connect(":memory:") as db:
+        with closing(sqlite3.connect(":memory:")) as db:
             db.execute("SELECT 1")
     else:
         base = (fields["URL"] if fields is not None else input("WeKnora API 地址 > ")).strip().rstrip("/")
@@ -102,7 +103,16 @@ def save_settings(root, cfg):
     server._write_json_snapshot(snippet, client)
     print(f"OneMem {server.VERSION} 已就绪。\n程序目录  {root}\n用户配置  {path}\nMCP 客户端配置示例  {snippet}")
     if not WINDOWS:
-        print(f'打开管理页  "{root / "onemem"}" --console')
+        print(f'打开管理页  "{root / "onemem"}" --desktop')
+
+
+def linux_entry(executable):
+    # Desktop Entry Exec quoting is not shell quoting.
+    path = str(executable).replace("%", "%%")
+    for char in ('\\', '"', '`', '$'):
+        path = path.replace(char, '\\\\' + char)
+    return ('[Desktop Entry]\nType=Application\nName=OneMem\n'
+            f'Exec="{path}" --desktop\nTerminal=true\nCategories=Utility;\n')
 
 
 def install_user(root, target):
@@ -138,6 +148,13 @@ def install_user(root, target):
         elif link.resolve() != target/"onemem":
             print(f"保留已有的 {link}。请使用完整路径。")
 
+        if sys.platform.startswith("linux"):
+            entry = Path.home()/".local/share/applications/io.github.yuyang_lion.OneMem.desktop"
+            entry.parent.mkdir(parents=True, exist_ok=True)
+            if not os.path.lexists(entry):
+                with entry.open("x", encoding="utf-8") as out:
+                    out.write(linux_entry(target/"onemem"))
+
 
 def setup(args):
     parser = argparse.ArgumentParser(prog="OneMem")
@@ -163,6 +180,8 @@ def main(args):
         return show(sys.modules[__name__], test=args == ["--wizard-test"])
     if args and args[0] in ("--setup", "--install-user"):
         return setup(args)
+    if args == ["--desktop"] and not settings_path().is_file():
+        setup(["--setup"])
     if args == ["--menu"]:
         if not settings_path().exists():
             setup(["--setup"])

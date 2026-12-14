@@ -1,6 +1,6 @@
 "use strict";
 
-const verbs={resume:"核对并继续",create:"新建记忆",edit:"编辑记忆",merge:"合并记忆",archive:"归档记忆",restore:"恢复记忆",
+const verbs={resume:"核对并继续",create:"新建记忆",edit:"编辑记忆",merge:"合并记忆",archive:"归档记忆",delete:"删除记忆",restore:"恢复记忆",
   queue:"生成项目简报",report:"更新整理报告",backup:"创建备份"};
 const selected=new Map();
 function clearSelection(){
@@ -79,10 +79,13 @@ async function editMemory(records,saved){
   const tags=field(body,"标签（用逗号分隔）",el("input"));tags.value=draft.tags.join(", ");
   const initial=tags.value;
   const content=field(body,"正文 · Markdown",el("textarea"));content.value=draft.content;
+  if(draft.extracted_from&&!state.session.local)
+    body.append(el("p","note","预览时会使用当前知识库查重，确认后才保存记忆。"));
   const next=button("预览变更","primary",()=>{
     if(!name.value.trim()||!content.value.trim()){err.textContent="请填写标题和正文。";return}
     const updated={type:kind.value,title:name.value.trim(),content:content.value.trim(),
       tags:tags.value===initial?draft.tags:tags.value.split(/[,，]/).map(v=>v.trim()).filter(Boolean)};
+    if(draft.extracted_from)updated.extracted_from=draft.extracted_from;
     const params={scope,operation,draft:updated};
     if(records.length)params.sources=sources;
     preview(params,()=>editMemory(records,updated));
@@ -92,7 +95,9 @@ async function editMemory(records,saved){
 
 async function preview(params,back){
   const {operation,scope}=params;
+  const deleting=operation==="delete";
   const {body,foot,err,busy}=modal("确认"+verbs[operation],scope);
+  if(deleting)foot.append(button("取消","outline",()=>$("#manage").close()));
   if(back)foot.append(button("返回修改","outline",back));
   body.textContent="正在核对…";
   let plan;
@@ -102,9 +107,11 @@ async function preview(params,back){
   body.replaceChildren();
   const note={resume:"继续上次已确认的操作。若写入尚未完成，将按原计划继续处理。",create:"确认后将保存为一条新记忆。",edit:"当前版本将移入归档。",merge:"以下原记录将全部归档，合并结果成为新的活跃记忆。",
     archive:"归档后不再参与活跃检索，之后可在归档页恢复。",restore:plan.replacement?"将先归档下方同名的当前版本，再恢复所选版本。":"恢复后将重新参与检索。",
+    delete:"此操作将永久删除这条活跃记忆，不会创建归档，无法撤销。已有归档和备份不受影响。"+(state.session.archive?"如需保留，请取消并选择「归档」。":""),
     queue:"任务会进入本机队列，由独立运行的 worker 处理。",report:"重新扫描本范围并替换最近的报告，不发送外部提醒。",
     backup:state.session.local?"导出本范围的活跃记忆与归档，生成独立的 SQLite 文件。":"导出本范围的活跃记忆原文与清单，生成 ZIP 文件。归档库不包含在内。"};
-  body.append(el("p","note",note[operation]));
+  body.append(el("p",deleting?"danger":"note",note[operation]));
+  if(deleting)body.append(el("h4","",types[plan.type]));
   for(const item of plan.originals||[])body.append(el("div","source-name",item));
   if(plan.draft){
     body.append(el("h3","",plan.draft.title),el("p","note",types[plan.draft.type]+" · "+(plan.draft.tags.join("、")||"无标签")),
@@ -121,7 +128,7 @@ async function preview(params,back){
   }
   const check=el("input");check.type="checkbox";
   if(similar){const choice=el("label","row");choice.append(check,"已核对相似记录，仍需单独保存");body.append(choice)}
-  const commit=button("确认"+verbs[operation],"primary",async()=>{
+  const commit=button(deleting?"永久删除":"确认"+verbs[operation],deleting?"primary danger":"primary",async()=>{
     if(similar&&!check.checked){err.textContent="请先确认是否需要单独保存。";return}
     busy(true);err.textContent="正在提交，请稍候…";
     try{
@@ -132,11 +139,16 @@ async function preview(params,back){
         commit.textContent="核对并重试";return;
       }
       $("#manage").close();clearSelection();
-      toast(({created:"已新建记忆",updated:"已保存并归档旧版本",merged:"已合并并归档原记录",archived:"已移入归档",
+      toast(({created:"已新建记忆",updated:"已保存并归档旧版本",merged:"已合并并归档原记录",archived:"已移入归档",deleted:"已删除记忆",
         restored:"已恢复到活跃记忆",queued:"任务已入队",reported:"整理报告已更新",backed_up:"已创建备份"})[result.action]);
-      if(["create","merge","restore"].includes(operation))navigate("memories");
+      if(operation==="create"&&state.page==="capture")candidateSaved(params.draft);
+      else if(["create","merge","restore"].includes(operation))navigate("memories");
       else run();
-    }catch(error){err.textContent=error.message;commit.textContent="重试确认"}
+    }catch(error){
+      err.textContent=error.message;
+      if(deleting)commit.replaceWith(button("刷新列表","outline",()=>{$("#manage").close();clearSelection();run()}));
+      else commit.textContent="重试确认";
+    }
     finally{busy(false)}
   });
   foot.append(commit);

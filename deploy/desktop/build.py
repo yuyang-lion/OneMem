@@ -22,7 +22,47 @@ PY_BUILD = "20260901"
 ARCH = {"x64":"x86_64", "arm64":"aarch64"}
 TARGETS = [f"{system}-{arch}" for system in ("windows","macos","linux") for arch in ARCH]
 MODULES = ("server.py","history_import.py","weknora_receipts.py","migrate_weknora_receipts.py","backup_to_markdown.py")
-CONSOLE = ("__init__.py","projects.py","projects.js","clients.py","capture.py","capture.js","manage.py","backups.py","explore.py","index.html","style.css","app.js","manage.js","explore.js")
+SOURCE_PACKAGES = {
+    "onemem_console": frozenset({".py", ".html", ".js", ".css"}),
+    "onemem_connect": frozenset({".py"}),
+}
+IGNORED_SOURCE_DIRS = frozenset({"__pycache__", ".git", ".pytest_cache", ".mypy_cache"})
+
+
+def package_files(package):
+    """List only allowlisted runtime files from one source package.
+
+    New modules and matching web assets are picked up automatically.  Cache
+    directories and AppleDouble metadata are skipped; test stores, dotfiles,
+    keys and unknown file types stop the build rather than being bundled.
+    """
+    if package not in SOURCE_PACKAGES:
+        raise ValueError(f"Unknown source package: {package}")
+    source = ROOT / "src" / package
+    allowed = SOURCE_PACKAGES[package]
+    files = []
+    for directory, dirnames, filenames in os.walk(source):
+        dirnames[:] = sorted(name for name in dirnames
+                             if name not in IGNORED_SOURCE_DIRS and not name.startswith("."))
+        for filename in sorted(filenames):
+            if filename == ".DS_Store" or filename.startswith("._"):
+                continue
+            path = Path(directory) / filename
+            suffix = path.suffix.lower()
+            if path.is_symlink() or filename.startswith(".") or suffix not in allowed:
+                raise ValueError(f"Refusing unsafe or unexpected package file: {package}/{path.name}")
+            files.append(path.relative_to(source).as_posix())
+    if not files:
+        raise ValueError(f"Source package has no runtime files: {package}")
+    return tuple(files)
+
+
+def copy_source_package(package, destination):
+    source = ROOT / "src" / package
+    for relative in package_files(package):
+        target = destination / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source / relative, target)
 
 
 def runtime_name(target):
@@ -60,11 +100,11 @@ def script(path, content):
 def stage(app, target, runtime):
     windows = target.startswith("windows")
     copy_runtime(runtime,app/"runtime",windows)
-    (app/"src/onemem_console").mkdir(parents=True)
+    (app/"src").mkdir(parents=True, exist_ok=True)
     for file in MODULES:
         shutil.copy2(ROOT/"src"/file, app/"src"/file)
-    for file in CONSOLE:
-        shutil.copy2(ROOT/"src/onemem_console"/file,app/"src/onemem_console"/file)
+    for package in SOURCE_PACKAGES:
+        copy_source_package(package, app/"src"/package)
     for file in ("launcher.py","START.txt"):
         shutil.copy2(HERE/file,app/file)
     shutil.copy2(ROOT/"LICENSE",app/"LICENSE")

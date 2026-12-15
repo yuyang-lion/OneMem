@@ -208,7 +208,10 @@ def main():
             root = unpack(pkg, Path(td)/"unpacked",target)
             assert json.loads((root/"onemem-package.json").read_text())["target"]==target
             assert not list(root.rglob(".env")) and not list(root.rglob("*.db"))
-            for f in (*build.MODULES, *("onemem_console/"+file for file in build.CONSOLE)):
+            staged = [*build.MODULES]
+            for package in build.SOURCE_PACKAGES:
+                staged.extend(f"{package}/{relative}" for relative in build.package_files(package))
+            for f in staged:
                 assert (root/"src"/f).read_bytes()==(build.ROOT/"src"/f).read_bytes()
             assert (root/"launcher.py").read_bytes()==(build.HERE/"launcher.py").read_bytes()
             if args.native and host==target:

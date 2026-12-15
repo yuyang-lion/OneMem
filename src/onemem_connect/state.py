@@ -1,0 +1,1433 @@
+"""Private, versioned connection state for OneMem's opt-in B1 bootstrap flow.
+
+This module deliberately has no HTTP surface and no backend dependency.  A
+caller must opt in by calling :meth:`StateStore.initialize`; ordinary reads
+never create or repair state.
+
+Two files protect continuity of the authorization namespace:
+
+* the state file lives in the caller's private state directory; and
+* a separate rollback anchor records the high-water epoch and digest of that
+  exact state file.
+
+The anchor is intentionally outside the state directory.  Restoring only an
+old state copy therefore fails closed.  A local file cannot prove continuity
+after an attacker restores both locations (or an entire host snapshot), so
+that case requires external monotonic storage or the explicit controlled
+rebind in :meth:`StateStore.reset_for_recovery`, which issues fresh identifiers
+and invalidates every old device credential.
+"""
+from __future__ import annotations
+
+from contextlib import contextmanager
+import copy
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+import hashlib
+import hmac
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import stat
+import time
+from types import MappingProxyType
+from typing import Any, Callable, Dict, Iterator, Mapping, MutableMapping, Optional, Tuple
+import unicodedata
+
+try:
+    import fcntl  # type: ignore
+except ImportError:  # pragma: no cover - Windows
+    fcntl = None
+
+try:
+    import msvcrt  # type: ignore
+except ImportError:  # pragma: no cover - POSIX
+    msvcrt = None
+
+
+SCHEMA_VERSION = 1
+RECORD_VERSION = 1
+ANCHOR_VERSION = 1
+DEVICE_LIFETIME = timedelta(days=30)
+TARGET_BACKENDS = frozenset({"sqlite", "weknora"})
+
+_ANCHOR_FORMAT = "onemem-connect-rollback-anchor"
+_STATE_FILENAME = "connect-state.json"
+_LOCK_FILENAME = "connect-state.lock"
+_ANCHOR_FILENAME = "rollback-anchor.json"
+_IDENTIFIER_RE = re.compile(r"^(?:ins|tgt|dev|sta)_[A-Za-z0-9_-]{20,100}$")
+_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+_TOKEN_DIGEST_RE = re.compile(r"^sha256-v1:[0-9a-f]{64}$")
+
+
+class ConnectStateError(Exception):
+    """Base error with a stable, content-free code."""
+
+    code = "connect_state_error"
+    default_message = "connection state error"
+
+    def __init__(self, message: Optional[str] = None):
+        super().__init__(message or self.default_message)
+
+
+class StateNotEnabled(ConnectStateError):
+    code = "state_not_enabled"
+    default_message = "connection state is not enabled"
+
+
+class AlreadyInitialized(ConnectStateError):
+    code = "already_initialized"
+    default_message = "connection state is already initialized"
+
+
+class StateCorrupt(ConnectStateError):
+    code = "state_corrupt"
+    default_message = "connection state is corrupt"
+
+
+class UnsupportedStateVersion(ConnectStateError):
+    code = "unsupported_state_version"
+    default_message = "unsupported connection state version"
+
+
+class InsecurePermissions(ConnectStateError):
+    code = "insecure_permissions"
+    default_message = "connection state permissions are not private"
+
+
+class StateRecoveryRequired(ConnectStateError):
+    code = "recovery_required"
+    default_message = "connection state continuity cannot be proven"
+
+
+class StateRollbackDetected(ConnectStateError):
+    code = "state_rollback_detected"
+    default_message = "an older connection state copy was detected"
+
+
+class RecoveryNotConfirmed(ConnectStateError):
+    code = "recovery_not_confirmed"
+    default_message = "controlled recovery requires explicit confirmation"
+
+
+class StateWriteError(ConnectStateError):
+    code = "state_write_failed"
+    default_message = "connection state could not be written safely"
+
+
+class StateConflict(ConnectStateError):
+    code = "state_conflict"
+
+    def __init__(self, expected: int, current: int):
+        self.expected = expected
+        self.current = current
+        super().__init__(f"state version conflict: expected {expected}, current {current}")
+
+
+class InvalidDeviceLabel(ConnectStateError):
+    code = "invalid_device_label"
+    default_message = "device label is invalid"
+
+
+class InvalidCredential(ConnectStateError):
+    code = "invalid_credential"
+    default_message = "credential is invalid"
+
+
+class InvalidOwner(ConnectStateError):
+    code = "invalid_owner"
+    default_message = "device owner is invalid"
+
+
+class AuthenticationError(ConnectStateError):
+    code = "authentication_failed"
+    default_message = "authentication failed"
+
+
+class DeviceNotFound(ConnectStateError):
+    code = "device_not_found"
+    default_message = "device was not found"
+
+
+class DeviceNotYetValid(ConnectStateError):
+    code = "device_not_yet_valid"
+    default_message = "device is not yet valid"
+
+
+class DeviceExpired(ConnectStateError):
+    code = "device_expired"
+    default_message = "device has expired"
+
+
+class DeviceRevoked(ConnectStateError):
+    code = "device_revoked"
+    default_message = "device has been revoked"
+
+
+class TargetBindingError(ConnectStateError):
+    code = "target_binding_failed"
+    default_message = "target binding could not be verified"
+
+
+class TargetIdentityUnavailable(TargetBindingError):
+    code = "target_identity_unavailable"
+    default_message = "target identity is unavailable"
+
+
+class TargetBackendMismatch(TargetBindingError):
+    code = "target_backend_mismatch"
+    default_message = "target backend does not match the installation binding"
+
+
+class TargetScopeMismatch(TargetBindingError):
+    code = "target_scope_mismatch"
+    default_message = "target scope does not match the installation binding"
+
+
+class TargetReplaced(TargetBindingError):
+    code = "target_replaced"
+    default_message = "target physical identity does not match the installation binding"
+
+
+@dataclass(frozen=True)
+class TargetIdentity:
+    """Current identity supplied by a trusted local target resolver.
+
+    ``physical_id`` must identify the physical store, not just its pathname.
+    Replacing a database at the same path with a new one must produce a new
+    value.  The raw value is never persisted; only its digest is stored.
+    """
+
+    backend: str
+    physical_id: str
+    scope: str
+
+    def __post_init__(self) -> None:
+        if type(self.backend) is not str or self.backend not in TARGET_BACKENDS:
+            raise ValueError("invalid target backend")
+        if type(self.physical_id) is not str or not self.physical_id or len(self.physical_id) > 4096:
+            raise ValueError("invalid target physical identity")
+        if any(ch in self.physical_id for ch in "\x00\r\n"):
+            raise ValueError("invalid target physical identity")
+        _validate_plain_text(self.scope, 128, ValueError)
+
+
+@dataclass(frozen=True)
+class InstallationRecord:
+    record_version: int
+    installation_id: str
+    owner_id: str
+    created_at: datetime
+
+
+@dataclass(frozen=True)
+class TargetRecord:
+    record_version: int
+    target_id: str
+    installation_id: str
+    backend: str
+    physical_id_digest: str
+    scope: str
+    binding_version: int
+    bound_at: datetime
+
+
+@dataclass(frozen=True)
+class DeviceRecord:
+    record_version: int
+    device_id: str
+    installation_id: str
+    owner_id: str
+    label: str
+    token_digest: str
+    redeemed_at: datetime
+    expires_at: datetime
+    revoked_at: Optional[datetime]
+    revocation_version: Optional[int]
+
+
+@dataclass(frozen=True)
+class StateSnapshot:
+    schema_version: int
+    state_id: str
+    installation: InstallationRecord
+    target: TargetRecord
+    epoch: int
+    devices: Mapping[str, DeviceRecord]
+    grants: Mapping[str, Any]
+    requests: Mapping[str, Any]
+    updated_at: datetime
+
+
+@dataclass(frozen=True)
+class MutationResult:
+    snapshot: StateSnapshot
+    value: Any
+
+
+def normalize_utc(value: datetime) -> datetime:
+    """Return a strict UTC datetime, rejecting naive timestamps."""
+
+    if not isinstance(value, datetime) or value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError("timestamps must be timezone-aware")
+    return value.astimezone(timezone.utc)
+
+
+def _format_utc(value: datetime) -> str:
+    return normalize_utc(value).isoformat().replace("+00:00", "Z")
+
+
+def _parse_utc(value: Any) -> datetime:
+    if type(value) is not str or not value or len(value) > 64:
+        raise ValueError("invalid timestamp")
+    text = value[:-1] + "+00:00" if value.endswith("Z") else value
+    parsed = datetime.fromisoformat(text)
+    if parsed.tzinfo is None or parsed.utcoffset() != timedelta(0):
+        raise ValueError("timestamp is not UTC")
+    return parsed.astimezone(timezone.utc)
+
+
+def _new_identifier(prefix: str) -> str:
+    return f"{prefix}_{secrets.token_urlsafe(24)}"
+
+
+def _reject_duplicate_keys(pairs: Any) -> Dict[str, Any]:
+    result: Dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON key")
+        result[key] = value
+    return result
+
+
+def _reject_json_constant(_value: str) -> Any:
+    raise ValueError("non-finite JSON number")
+
+
+def _decode_json(data: bytes) -> Any:
+    try:
+        text = data.decode("utf-8")
+        return json.loads(
+            text,
+            object_pairs_hook=_reject_duplicate_keys,
+            parse_constant=_reject_json_constant,
+        )
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError, TypeError):
+        raise StateCorrupt() from None
+
+
+def _encode_json(value: Any) -> bytes:
+    try:
+        text = json.dumps(
+            value,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        )
+        encoded = (text + "\n").encode("utf-8")
+    except (TypeError, ValueError, UnicodeEncodeError):
+        raise StateWriteError() from None
+    return encoded
+
+
+def _physical_id_digest(backend: str, physical_id: str) -> str:
+    digest = hashlib.sha256()
+    for part in (b"onemem-target-physical-v1", backend.encode("utf-8"), physical_id.encode("utf-8")):
+        digest.update(len(part).to_bytes(4, "big"))
+        digest.update(part)
+    return digest.hexdigest()
+
+
+def _credential_digest(token: str) -> str:
+    return "sha256-v1:" + hashlib.sha256(
+        b"onemem-device-token-v1\x00" + token.encode("utf-8")
+    ).hexdigest()
+
+
+def _validate_plain_text(value: Any, maximum: int, error_type: type) -> str:
+    if type(value) is not str or not value or len(value) > maximum:
+        raise error_type()
+    for char in value:
+        if char in "\u2028\u2029" or unicodedata.category(char) in ("Cc", "Cs"):
+            raise error_type()
+    return value
+
+
+def _validate_label(value: Any) -> str:
+    return _validate_plain_text(value, 64, InvalidDeviceLabel)
+
+
+def _validate_token(token: Any) -> str:
+    if type(token) is not str:
+        raise InvalidCredential()
+    try:
+        raw = token.encode("utf-8")
+    except UnicodeEncodeError:
+        raise InvalidCredential() from None
+    if len(raw) < 32 or len(raw) > 4096:
+        raise InvalidCredential()
+    if any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in token):
+        raise InvalidCredential()
+    return token
+
+
+def _validate_identifier(value: Any, prefix: str) -> str:
+    if type(value) is not str or not _IDENTIFIER_RE.fullmatch(value) or not value.startswith(prefix + "_"):
+        raise StateCorrupt()
+    return value
+
+
+def _require_int(value: Any, *, minimum: int = 0) -> int:
+    if type(value) is not int or value < minimum:
+        raise StateCorrupt()
+    return value
+
+
+def _require_exact_keys(value: Any, keys: Tuple[str, ...]) -> Dict[str, Any]:
+    if type(value) is not dict or set(value) != set(keys):
+        raise StateCorrupt()
+    return value
+
+
+def _parse_datetime(value: Any) -> datetime:
+    try:
+        return _parse_utc(value)
+    except (TypeError, ValueError, OverflowError):
+        raise StateCorrupt() from None
+
+
+def _validate_state(state: Any) -> Dict[str, Any]:
+    if type(state) is not dict:
+        raise StateCorrupt()
+    version = state.get("schema_version")
+    if type(version) is not int:
+        raise StateCorrupt()
+    if version != SCHEMA_VERSION:
+        raise UnsupportedStateVersion()
+    _require_exact_keys(
+        state,
+        (
+            "schema_version",
+            "state_id",
+            "installation",
+            "target",
+            "devices",
+            "grants",
+            "requests",
+            "epoch",
+            "updated_at",
+        ),
+    )
+    _validate_identifier(state["state_id"], "sta")
+    epoch = _require_int(state["epoch"], minimum=1)
+    updated_at = _parse_datetime(state["updated_at"])
+    del updated_at
+
+    installation = _require_exact_keys(
+        state["installation"],
+        ("record_version", "installation_id", "owner_id", "created_at"),
+    )
+    record_version = _require_int(installation["record_version"], minimum=1)
+    if record_version != RECORD_VERSION:
+        raise UnsupportedStateVersion()
+    installation_id = _validate_identifier(installation["installation_id"], "ins")
+    _validate_plain_text(installation["owner_id"], 128, StateCorrupt)
+    _parse_datetime(installation["created_at"])
+
+    target = _require_exact_keys(
+        state["target"],
+        (
+            "record_version",
+            "target_id",
+            "installation_id",
+            "backend",
+            "physical_id_digest",
+            "scope",
+            "binding_version",
+            "bound_at",
+        ),
+    )
+    target_version = _require_int(target["record_version"], minimum=1)
+    if target_version != RECORD_VERSION:
+        raise UnsupportedStateVersion()
+    _validate_identifier(target["target_id"], "tgt")
+    if target["installation_id"] != installation_id:
+        raise StateCorrupt()
+    if target["backend"] not in TARGET_BACKENDS:
+        raise StateCorrupt()
+    if type(target["physical_id_digest"]) is not str or not _HEX64_RE.fullmatch(target["physical_id_digest"]):
+        raise StateCorrupt()
+    _validate_plain_text(target["scope"], 128, StateCorrupt)
+    _require_int(target["binding_version"], minimum=1)
+    _parse_datetime(target["bound_at"])
+
+    devices = state["devices"]
+    if type(devices) is not dict:
+        raise StateCorrupt()
+    for key, raw_device in devices.items():
+        device = _require_exact_keys(
+            raw_device,
+            (
+                "record_version",
+                "device_id",
+                "installation_id",
+                "owner_id",
+                "label",
+                "token_digest",
+                "redeemed_at",
+                "expires_at",
+                "revoked_at",
+                "revocation_version",
+            ),
+        )
+        device_version = _require_int(device["record_version"], minimum=1)
+        if device_version != RECORD_VERSION:
+            raise UnsupportedStateVersion()
+        device_id = _validate_identifier(device["device_id"], "dev")
+        if key != device_id or device["installation_id"] != installation_id:
+            raise StateCorrupt()
+        _validate_plain_text(device["owner_id"], 128, StateCorrupt)
+        try:
+            _validate_label(device["label"])
+        except InvalidDeviceLabel:
+            raise StateCorrupt() from None
+        if type(device["token_digest"]) is not str or not _TOKEN_DIGEST_RE.fullmatch(device["token_digest"]):
+            raise StateCorrupt()
+        redeemed_at = _parse_datetime(device["redeemed_at"])
+        expires_at = _parse_datetime(device["expires_at"])
+        if expires_at - redeemed_at != DEVICE_LIFETIME:
+            raise StateCorrupt()
+        revoked_at_raw = device["revoked_at"]
+        revoked_version_raw = device["revocation_version"]
+        if revoked_at_raw is None:
+            if revoked_version_raw is not None:
+                raise StateCorrupt()
+        else:
+            revoked_at = _parse_datetime(revoked_at_raw)
+            if revoked_at < redeemed_at:
+                raise StateCorrupt()
+            revoked_version = _require_int(revoked_version_raw, minimum=1)
+            if revoked_version > epoch:
+                raise StateCorrupt()
+
+    if type(state["grants"]) is not dict or type(state["requests"]) is not dict:
+        raise StateCorrupt()
+    return state
+
+
+def _validate_anchor(anchor: Any) -> Dict[str, Any]:
+    if type(anchor) is not dict:
+        raise StateCorrupt()
+    version = anchor.get("version")
+    if type(version) is not int:
+        raise StateCorrupt()
+    if version != ANCHOR_VERSION:
+        raise UnsupportedStateVersion()
+    _require_exact_keys(
+        anchor,
+        ("format", "version", "installation_id", "state_id", "committed_epoch", "state_digest"),
+    )
+    if anchor["format"] != _ANCHOR_FORMAT:
+        raise StateCorrupt()
+    _validate_identifier(anchor["installation_id"], "ins")
+    _validate_identifier(anchor["state_id"], "sta")
+    _require_int(anchor["committed_epoch"], minimum=1)
+    if type(anchor["state_digest"]) is not str or not re.fullmatch(r"sha256:[0-9a-f]{64}", anchor["state_digest"]):
+        raise StateCorrupt()
+    return anchor
+
+
+def _parse_state(data: bytes) -> Dict[str, Any]:
+    return _validate_state(_decode_json(data))
+
+
+def _parse_anchor(data: bytes) -> Dict[str, Any]:
+    return _validate_anchor(_decode_json(data))
+
+
+def _snapshot(state: Dict[str, Any]) -> StateSnapshot:
+    installation = state["installation"]
+    target = state["target"]
+    devices: Dict[str, DeviceRecord] = {}
+    for device_id, raw in state["devices"].items():
+        devices[device_id] = DeviceRecord(
+            record_version=raw["record_version"],
+            device_id=raw["device_id"],
+            installation_id=raw["installation_id"],
+            owner_id=raw["owner_id"],
+            label=raw["label"],
+            token_digest=raw["token_digest"],
+            redeemed_at=_parse_utc(raw["redeemed_at"]),
+            expires_at=_parse_utc(raw["expires_at"]),
+            revoked_at=_parse_utc(raw["revoked_at"]) if raw["revoked_at"] is not None else None,
+            revocation_version=raw["revocation_version"],
+        )
+    return StateSnapshot(
+        schema_version=state["schema_version"],
+        state_id=state["state_id"],
+        installation=InstallationRecord(
+            record_version=installation["record_version"],
+            installation_id=installation["installation_id"],
+            owner_id=installation["owner_id"],
+            created_at=_parse_utc(installation["created_at"]),
+        ),
+        target=TargetRecord(
+            record_version=target["record_version"],
+            target_id=target["target_id"],
+            installation_id=target["installation_id"],
+            backend=target["backend"],
+            physical_id_digest=target["physical_id_digest"],
+            scope=target["scope"],
+            binding_version=target["binding_version"],
+            bound_at=_parse_utc(target["bound_at"]),
+        ),
+        epoch=state["epoch"],
+        devices=MappingProxyType(devices),
+        grants=_freeze_json(state["grants"]),
+        requests=_freeze_json(state["requests"]),
+        updated_at=_parse_utc(state["updated_at"]),
+    )
+
+
+def _freeze_json(value: Any) -> Any:
+    if type(value) is dict:
+        return MappingProxyType({key: _freeze_json(item) for key, item in value.items()})
+    if type(value) is list:
+        return tuple(_freeze_json(item) for item in value)
+    return value
+
+
+def _device_from_raw(raw: Dict[str, Any]) -> DeviceRecord:
+    return DeviceRecord(
+        record_version=raw["record_version"],
+        device_id=raw["device_id"],
+        installation_id=raw["installation_id"],
+        owner_id=raw["owner_id"],
+        label=raw["label"],
+        token_digest=raw["token_digest"],
+        redeemed_at=_parse_utc(raw["redeemed_at"]),
+        expires_at=_parse_utc(raw["expires_at"]),
+        revoked_at=_parse_utc(raw["revoked_at"]) if raw["revoked_at"] is not None else None,
+        revocation_version=raw["revocation_version"],
+    )
+
+
+def _check_epoch_argument(value: Any) -> int:
+    if type(value) is not int or value < 1:
+        raise ValueError("expected_epoch must be a positive integer")
+    return value
+
+
+def _assert_core_unchanged(original: Dict[str, Any], candidate: Dict[str, Any]) -> None:
+    for immutable in ("schema_version", "state_id", "installation", "target"):
+        if candidate.get(immutable) != original[immutable]:
+            raise ValueError("transaction may not change installation or target binding")
+
+
+class StateStore:
+    """Explicit-init state store with optimistic concurrency and rollback detection."""
+
+    def __init__(
+        self,
+        private_dir: os.PathLike,
+        *,
+        clock: Optional[Callable[[], datetime]] = None,
+        target_provider: Optional[Callable[[], TargetIdentity]] = None,
+        anchor_dir: Optional[os.PathLike] = None,
+    ) -> None:
+        self.private_dir = Path(private_dir).absolute()
+        if anchor_dir is None:
+            self.anchor_dir = self.private_dir.parent / f".{self.private_dir.name}.rollback-anchor"
+        else:
+            self.anchor_dir = Path(anchor_dir).absolute()
+        private_resolved = self.private_dir.resolve(strict=False)
+        anchor_resolved = self.anchor_dir.resolve(strict=False)
+        if anchor_resolved == private_resolved:
+            raise ValueError("rollback anchor must be outside the private state directory")
+        try:
+            anchor_resolved.relative_to(private_resolved)
+        except ValueError:
+            pass
+        else:
+            raise ValueError("rollback anchor must be outside the private state directory")
+
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._target_provider = target_provider
+        self.state_path = self.private_dir / _STATE_FILENAME
+        self.lock_path = self.private_dir / _LOCK_FILENAME
+        self.anchor_path = self.anchor_dir / _ANCHOR_FILENAME
+
+    def _now(self, value: Optional[datetime] = None) -> datetime:
+        return normalize_utc(self._clock() if value is None else value)
+
+    def now(self, value: Optional[datetime] = None) -> datetime:
+        """Return the store's UTC time (or normalize an explicit test time)."""
+
+        return self._now(value)
+
+    @staticmethod
+    def _path_exists(path: Path) -> bool:
+        return os.path.lexists(str(path))
+
+    def _check_private_dir(self, path: Path, missing_error: type) -> os.stat_result:
+        try:
+            info = os.lstat(str(path))
+        except FileNotFoundError:
+            raise missing_error() from None
+        except PermissionError:
+            raise InsecurePermissions() from None
+        if not stat.S_ISDIR(info.st_mode):
+            raise StateCorrupt()
+        if os.name != "nt":
+            if hasattr(os, "geteuid") and info.st_uid != os.geteuid():
+                raise InsecurePermissions()
+            if stat.S_IMODE(info.st_mode) & 0o077:
+                raise InsecurePermissions()
+        return info
+
+    def _ensure_private_dir(self, path: Path) -> None:
+        if not self._path_exists(path):
+            try:
+                path.mkdir(mode=0o700, parents=True, exist_ok=False)
+                if os.name != "nt":
+                    os.chmod(path, 0o700)
+            except FileExistsError:
+                pass
+            except OSError:
+                raise InsecurePermissions() from None
+        self._check_private_dir(path, InsecurePermissions)
+
+    def _check_regular_file(self, path: Path, missing_error: type) -> os.stat_result:
+        try:
+            info = os.lstat(str(path))
+        except FileNotFoundError:
+            raise missing_error() from None
+        except PermissionError:
+            raise InsecurePermissions() from None
+        if not stat.S_ISREG(info.st_mode):
+            raise StateCorrupt()
+        if os.name != "nt":
+            if hasattr(os, "geteuid") and info.st_uid != os.geteuid():
+                raise InsecurePermissions()
+            if stat.S_IMODE(info.st_mode) & 0o077:
+                raise InsecurePermissions()
+        return info
+
+    def _read_private_file(self, path: Path, missing_error: type) -> bytes:
+        self._check_regular_file(path, missing_error)
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            fd = os.open(str(path), flags)
+        except FileNotFoundError:
+            raise missing_error() from None
+        except PermissionError:
+            raise InsecurePermissions() from None
+        except OSError:
+            raise StateCorrupt() from None
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                raise StateCorrupt()
+            if os.name != "nt":
+                if stat.S_IMODE(info.st_mode) & 0o077:
+                    raise InsecurePermissions()
+            chunks = []
+            total = 0
+            while True:
+                chunk = os.read(fd, 65536)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                total += len(chunk)
+                if total > 4 * 1024 * 1024:
+                    raise StateCorrupt()
+            return b"".join(chunks)
+        except PermissionError:
+            raise InsecurePermissions() from None
+        finally:
+            os.close(fd)
+
+    @contextmanager
+    def _lock(self, *, exclusive: bool, create: bool) -> Iterator[None]:
+        read_only = not exclusive and not create and os.name != "nt"
+        flags = (os.O_RDONLY if read_only else os.O_RDWR) | getattr(os, "O_NOFOLLOW", 0)
+        if create:
+            flags |= os.O_CREAT
+            self._ensure_private_dir(self.private_dir)
+        try:
+            fd = os.open(str(self.lock_path), flags, 0o600)
+        except FileNotFoundError:
+            raise StateRecoveryRequired() from None
+        except PermissionError:
+            raise InsecurePermissions() from None
+        except OSError:
+            raise StateCorrupt() from None
+        locked = False
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                raise StateCorrupt()
+            if os.name != "nt":
+                if hasattr(os, "geteuid") and info.st_uid != os.geteuid():
+                    raise InsecurePermissions()
+                if stat.S_IMODE(info.st_mode) & 0o077:
+                    raise InsecurePermissions()
+            if fcntl is not None:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+                except OSError:
+                    raise (StateWriteError if exclusive or create else StateCorrupt)() from None
+                locked = True
+            elif msvcrt is not None:  # pragma: no cover - Windows
+                while True:
+                    try:
+                        os.lseek(fd, 0, os.SEEK_SET)
+                        msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+                        locked = True
+                        break
+                    except OSError:
+                        time.sleep(0.05)
+            yield
+        finally:
+            if locked:
+                if fcntl is not None:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                elif msvcrt is not None:  # pragma: no cover - Windows
+                    try:
+                        os.lseek(fd, 0, os.SEEK_SET)
+                        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                    except OSError:
+                        pass
+            os.close(fd)
+
+    def _verify_anchor(
+        self,
+        state: Dict[str, Any],
+        state_bytes: bytes,
+        anchor: Dict[str, Any],
+    ) -> None:
+        if (
+            anchor["installation_id"] != state["installation"]["installation_id"]
+            or anchor["state_id"] != state["state_id"]
+        ):
+            raise StateRollbackDetected()
+        state_epoch = state["epoch"]
+        anchor_epoch = anchor["committed_epoch"]
+        if state_epoch < anchor_epoch:
+            raise StateRollbackDetected()
+        if state_epoch > anchor_epoch:
+            raise StateRecoveryRequired()
+        digest = "sha256:" + hashlib.sha256(state_bytes).hexdigest()
+        if not hmac.compare_digest(digest, anchor["state_digest"]):
+            raise StateRollbackDetected()
+
+    def _read_locked(self) -> Tuple[Dict[str, Any], bytes, bytes]:
+        self._check_private_dir(self.private_dir, StateRecoveryRequired)
+        self._check_private_dir(self.anchor_dir, StateRecoveryRequired)
+        state_bytes = self._read_private_file(self.state_path, StateRecoveryRequired)
+        state = _parse_state(state_bytes)
+        anchor_bytes = self._read_private_file(self.anchor_path, StateRecoveryRequired)
+        anchor = _parse_anchor(anchor_bytes)
+        self._verify_anchor(state, state_bytes, anchor)
+        return state, state_bytes, anchor_bytes
+
+    def read(self) -> StateSnapshot:
+        """Open and validate a snapshot without creating or repairing files."""
+
+        state_exists = self._path_exists(self.state_path)
+        anchor_exists = self._path_exists(self.anchor_path)
+        if not state_exists and not anchor_exists:
+            raise StateNotEnabled()
+        if not self._path_exists(self.private_dir):
+            raise StateRecoveryRequired()
+        self._check_private_dir(self.private_dir, StateRecoveryRequired)
+        if not state_exists:
+            raise StateRecoveryRequired()
+        if not self._path_exists(self.lock_path):
+            raise StateRecoveryRequired()
+        with self._lock(exclusive=False, create=False):
+            state, _state_bytes, _anchor_bytes = self._read_locked()
+            return _snapshot(state)
+
+    def read_verified(self) -> StateSnapshot:
+        """Read state only after proving the physical target is still bound."""
+
+        snapshot = self.read()
+        self.verify_target(snapshot)
+        return snapshot
+
+    def _resolve_target_identity(self) -> TargetIdentity:
+        if self._target_provider is None:
+            raise TargetIdentityUnavailable()
+        try:
+            identity = self._target_provider()
+        except Exception:
+            raise TargetIdentityUnavailable() from None
+        if not isinstance(identity, TargetIdentity):
+            raise TargetIdentityUnavailable()
+        return identity
+
+    def _verify_bound_target(self, backend: str, scope: str, physical_digest: str) -> None:
+        identity = self._resolve_target_identity()
+        if backend != identity.backend:
+            raise TargetBackendMismatch()
+        if scope != identity.scope:
+            raise TargetScopeMismatch()
+        expected_digest = _physical_id_digest(identity.backend, identity.physical_id)
+        if not hmac.compare_digest(physical_digest, expected_digest):
+            raise TargetReplaced()
+
+    def verify_target(self, snapshot: Optional[StateSnapshot] = None) -> TargetRecord:
+        """Compare the current physical target with the persisted binding."""
+
+        current = snapshot or self.read()
+        self._verify_bound_target(
+            current.target.backend,
+            current.target.scope,
+            current.target.physical_id_digest,
+        )
+        return current.target
+
+    def verify_target_state(self, state: Mapping[str, Any]) -> None:
+        """Verify a raw candidate target while the caller holds a mutation lock.
+
+        This helper does not acquire a lock. Call it only from a ``mutate`` or
+        ``revoke_device`` transaction callback with that transaction's state.
+        """
+
+        if type(state) is not dict or type(state.get("target")) is not dict:
+            raise StateCorrupt()
+        target = state["target"]
+        try:
+            self._verify_bound_target(
+                target["backend"],
+                target["scope"],
+                target["physical_id_digest"],
+            )
+        except KeyError:
+            raise StateCorrupt() from None
+
+    def _fresh_state(self, identity: TargetIdentity, now: datetime) -> Dict[str, Any]:
+        state_id = _new_identifier("sta")
+        installation_id = _new_identifier("ins")
+        target_id = _new_identifier("tgt")
+        timestamp = _format_utc(now)
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "state_id": state_id,
+            "installation": {
+                "record_version": RECORD_VERSION,
+                "installation_id": installation_id,
+                "owner_id": installation_id,
+                "created_at": timestamp,
+            },
+            "target": {
+                "record_version": RECORD_VERSION,
+                "target_id": target_id,
+                "installation_id": installation_id,
+                "backend": identity.backend,
+                "physical_id_digest": _physical_id_digest(identity.backend, identity.physical_id),
+                "scope": identity.scope,
+                "binding_version": 1,
+                "bound_at": timestamp,
+            },
+            "devices": {},
+            "grants": {},
+            "requests": {},
+            "epoch": 1,
+            "updated_at": timestamp,
+        }
+
+    def _anchor_for(self, state: Dict[str, Any], state_bytes: bytes) -> Dict[str, Any]:
+        return {
+            "format": _ANCHOR_FORMAT,
+            "version": ANCHOR_VERSION,
+            "installation_id": state["installation"]["installation_id"],
+            "state_id": state["state_id"],
+            "committed_epoch": state["epoch"],
+            "state_digest": "sha256:" + hashlib.sha256(state_bytes).hexdigest(),
+        }
+
+    def _cleanup_stale_temps(self, directory: Path, filename: str) -> None:
+        pattern = f".{filename}.*.tmp"
+        try:
+            candidates = list(directory.glob(pattern))
+        except OSError:
+            return
+        for candidate in candidates:
+            try:
+                info = os.lstat(str(candidate))
+                if stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode):
+                    candidate.unlink()
+            except FileNotFoundError:
+                pass
+            except OSError:
+                pass
+
+    def _stage_temp(self, directory: Path, filename: str, data: bytes) -> Path:
+        self._ensure_private_dir(directory)
+        path = directory / f".{filename}.{os.getpid()}.{secrets.token_hex(8)}.tmp"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(str(path), flags, 0o600)
+        try:
+            with os.fdopen(fd, "wb", closefd=True) as handle:
+                fd = -1
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+            if os.name != "nt":
+                os.chmod(path, 0o600)
+            return path
+        except Exception:
+            if fd >= 0:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            try:
+                path.unlink()
+            except OSError:
+                pass
+            raise
+
+    def _fsync_directory(self, directory: Path) -> None:
+        if os.name == "nt":
+            return
+        try:
+            fd = os.open(str(directory), os.O_RDONLY)
+        except OSError:
+            return
+        try:
+            os.fsync(fd)
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
+
+    def _restore_file(self, path: Path, data: bytes) -> None:
+        temporary = self._stage_temp(path.parent, path.name, data)
+        try:
+            os.replace(str(temporary), str(path))
+            temporary = None
+        finally:
+            if temporary is not None:
+                try:
+                    temporary.unlink()
+                except OSError:
+                    pass
+
+    def _commit(self, state: Dict[str, Any], original_state: Optional[bytes]) -> StateSnapshot:
+        state_bytes = _encode_json(state)
+        anchor = self._anchor_for(state, state_bytes)
+        anchor_bytes = _encode_json(anchor)
+        state_tmp: Optional[Path] = None
+        anchor_tmp: Optional[Path] = None
+        state_replaced = False
+        anchor_replaced = False
+        try:
+            self._cleanup_stale_temps(self.private_dir, _STATE_FILENAME)
+            self._cleanup_stale_temps(self.anchor_dir, _ANCHOR_FILENAME)
+            state_tmp = self._stage_temp(self.private_dir, _STATE_FILENAME, state_bytes)
+            anchor_tmp = self._stage_temp(self.anchor_dir, _ANCHOR_FILENAME, anchor_bytes)
+            os.replace(str(state_tmp), str(self.state_path))
+            state_tmp = None
+            state_replaced = True
+            os.replace(str(anchor_tmp), str(self.anchor_path))
+            anchor_tmp = None
+            anchor_replaced = True
+            self._fsync_directory(self.private_dir)
+            self._fsync_directory(self.anchor_dir)
+            return _snapshot(state)
+        except OSError:
+            if state_replaced and not anchor_replaced:
+                if original_state is None:
+                    try:
+                        self.state_path.unlink()
+                    except OSError:
+                        pass
+                else:
+                    try:
+                        self._restore_file(self.state_path, original_state)
+                    except (OSError, StateWriteError):
+                        pass
+            if state_tmp is not None:
+                try:
+                    state_tmp.unlink()
+                except OSError:
+                    pass
+            if anchor_tmp is not None:
+                try:
+                    anchor_tmp.unlink()
+                except OSError:
+                    pass
+            raise StateWriteError() from None
+
+    def initialize(self) -> StateSnapshot:
+        """Explicitly enable a new installation with no application permissions."""
+
+        state_exists = self._path_exists(self.state_path)
+        anchor_exists = self._path_exists(self.anchor_path)
+        if state_exists and anchor_exists:
+            raise AlreadyInitialized()
+        if state_exists or anchor_exists:
+            raise StateRecoveryRequired()
+        if self._path_exists(self.private_dir):
+            self._check_private_dir(self.private_dir, InsecurePermissions)
+        if self._path_exists(self.anchor_dir):
+            self._check_private_dir(self.anchor_dir, InsecurePermissions)
+
+        identity = self._resolve_target_identity()
+        now = self._now()
+        self._ensure_private_dir(self.private_dir)
+        self._ensure_private_dir(self.anchor_dir)
+        with self._lock(exclusive=True, create=True):
+            if self._path_exists(self.state_path) and self._path_exists(self.anchor_path):
+                raise AlreadyInitialized()
+            if self._path_exists(self.state_path) or self._path_exists(self.anchor_path):
+                raise StateRecoveryRequired()
+            state = self._fresh_state(identity, now)
+            _validate_state(state)
+            return self._commit(state, original_state=None)
+
+    def _mutation_now(self, now: Optional[datetime]) -> datetime:
+        return self._now(now)
+
+    def _run_transaction(
+        self,
+        expected_epoch: int,
+        change: Callable[[Dict[str, Any], datetime], Any],
+        *,
+        now: Optional[datetime] = None,
+    ) -> MutationResult:
+        expected_epoch = _check_epoch_argument(expected_epoch)
+        if not self._path_exists(self.state_path):
+            if self._path_exists(self.anchor_path):
+                raise StateRecoveryRequired()
+            raise StateNotEnabled()
+        if not self._path_exists(self.lock_path):
+            raise StateRecoveryRequired()
+        with self._lock(exclusive=True, create=False):
+            state, original_state, _anchor = self._read_locked()
+            if state["epoch"] != expected_epoch:
+                raise StateConflict(expected_epoch, state["epoch"])
+            transaction_now = self._mutation_now(now)
+            candidate = copy.deepcopy(state)
+            result = change(candidate, transaction_now)
+            _assert_core_unchanged(state, candidate)
+            candidate["epoch"] = expected_epoch + 1
+            candidate["updated_at"] = _format_utc(transaction_now)
+            _validate_state(candidate)
+            snapshot = self._commit(candidate, original_state=original_state)
+            return MutationResult(snapshot=snapshot, value=result)
+
+    def mutate(
+        self,
+        expected_epoch: int,
+        change: Callable[[MutableMapping[str, Any]], Any],
+        *,
+        now: Optional[datetime] = None,
+    ) -> MutationResult:
+        """Apply one trusted internal change under the cross-process lock.
+
+        ``change`` receives the mutable raw candidate while the lock is held.
+        The installation and target binding cannot be changed here.  A raised
+        exception discards the candidate; the epoch advances only on commit.
+        """
+
+        return self._run_transaction(expected_epoch, lambda state, _now: change(state), now=now)
+
+    def add_device_to_state(
+        self,
+        state: MutableMapping[str, Any],
+        *,
+        label: str,
+        token: str,
+        owner_id: Optional[str] = None,
+        redeemed_at: Optional[datetime] = None,
+        now: Optional[datetime] = None,
+    ) -> DeviceRecord:
+        """Add one zero-permission device inside a ``mutate`` transaction.
+
+        T02 uses this helper when consuming a pairing and registering its
+        device change together.  Calling it does not lock or persist by itself.
+        """
+
+        label = _validate_label(label)
+        token = _validate_token(token)
+        effective_now = _format_utc(self._now(redeemed_at if redeemed_at is not None else now))
+        installation = state["installation"]
+        installation_id = installation["installation_id"]
+        if owner_id is None:
+            owner_id = installation["owner_id"]
+        _validate_plain_text(owner_id, 128, InvalidOwner)
+        if owner_id != installation["owner_id"]:
+            raise InvalidOwner()
+        digest = _credential_digest(token)
+        for existing in state["devices"].values():
+            if hmac.compare_digest(existing["token_digest"], digest):
+                raise InvalidCredential()
+        device_id = _new_identifier("dev")
+        redeemed = _parse_utc(effective_now)
+        expires = _format_utc(redeemed + DEVICE_LIFETIME)
+        raw = {
+            "record_version": RECORD_VERSION,
+            "device_id": device_id,
+            "installation_id": installation_id,
+            "owner_id": owner_id,
+            "label": label,
+            "token_digest": digest,
+            "redeemed_at": effective_now,
+            "expires_at": expires,
+            "revoked_at": None,
+            "revocation_version": None,
+        }
+        state["devices"][device_id] = raw
+        return _device_from_raw(raw)
+
+    def register_device(
+        self,
+        expected_epoch: int,
+        *,
+        label: str,
+        token: str,
+        owner_id: Optional[str] = None,
+        now: Optional[datetime] = None,
+    ) -> DeviceRecord:
+        """Register a synthetic or newly redeemed device with no read grants."""
+
+        def change(state: MutableMapping[str, Any], transaction_now: datetime) -> DeviceRecord:
+            return self.add_device_to_state(
+                state,
+                label=label,
+                token=token,
+                owner_id=owner_id,
+                redeemed_at=transaction_now,
+            )
+
+        return self._run_transaction(expected_epoch, change, now=now).value
+
+    def rename_device(
+        self,
+        expected_epoch: int,
+        device_id: str,
+        label: str,
+        *,
+        now: Optional[datetime] = None,
+    ) -> DeviceRecord:
+        """Change a device's display label without creating any permission."""
+
+        label = _validate_label(label)
+
+        def change(state: MutableMapping[str, Any], _now: datetime) -> DeviceRecord:
+            raw = state["devices"].get(device_id)
+            if raw is None:
+                raise DeviceNotFound()
+            raw["label"] = label
+            return _device_from_raw(raw)
+
+        return self._run_transaction(expected_epoch, change, now=now).value
+
+    def revoke_device(
+        self,
+        expected_epoch: int,
+        device_id: str,
+        *,
+        invalidator: Optional[Callable[[Dict[str, Any], str, str, int], None]] = None,
+        now: Optional[datetime] = None,
+    ) -> DeviceRecord:
+        """Revoke one device, invoking T03's child invalidation in the same lock.
+
+        A repeated revocation is idempotent: it returns the already revoked
+        record without advancing the epoch or rerunning ``invalidator``.  The
+        invalidator, when supplied, receives the candidate state, device ID,
+        UTC revocation timestamp and the new monotonic version.  It may update
+        the reserved ``grants`` and ``requests`` mappings before validation and
+        commit; an exception discards the whole transaction.
+        """
+
+        expected_epoch = _check_epoch_argument(expected_epoch)
+        if not self._path_exists(self.state_path):
+            if self._path_exists(self.anchor_path):
+                raise StateRecoveryRequired()
+            raise StateNotEnabled()
+        if not self._path_exists(self.lock_path):
+            raise StateRecoveryRequired()
+        with self._lock(exclusive=True, create=False):
+            state, original_state, _anchor = self._read_locked()
+            raw = state["devices"].get(device_id)
+            if raw is None:
+                raise DeviceNotFound()
+            current_epoch = state["epoch"]
+            if raw["revoked_at"] is not None:
+                if expected_epoch > current_epoch:
+                    raise StateConflict(expected_epoch, current_epoch)
+                return _device_from_raw(raw)
+            if expected_epoch != current_epoch:
+                raise StateConflict(expected_epoch, current_epoch)
+            transaction_now = self._mutation_now(now)
+            revoked_at_text = _format_utc(transaction_now)
+            new_version = expected_epoch + 1
+            candidate = copy.deepcopy(state)
+            candidate["devices"][device_id]["revoked_at"] = revoked_at_text
+            candidate["devices"][device_id]["revocation_version"] = new_version
+            candidate["epoch"] = new_version
+            candidate["updated_at"] = revoked_at_text
+            if invalidator is not None:
+                invalidator(candidate, device_id, revoked_at_text, new_version)
+            _assert_core_unchanged(state, candidate)
+            candidate["epoch"] = new_version
+            candidate["updated_at"] = revoked_at_text
+            _validate_state(candidate)
+            snapshot = self._commit(candidate, original_state=original_state)
+            return snapshot.devices[device_id]
+
+    def rebind_target(
+        self,
+        expected_epoch: int,
+        *,
+        now: Optional[datetime] = None,
+    ) -> TargetRecord:
+        """Rotate target identity after an owner-verified storage change.
+
+        This is a trusted local owner action, not an HTTP control.  It always
+        issues a new target ID and increments ``binding_version``, clearing
+        every reserved grant and request in the same atomic transaction.  A
+        device registration is installation-scoped and remains valid with no
+        application permission; T03 must compare grant binding versions too.
+        """
+
+        expected_epoch = _check_epoch_argument(expected_epoch)
+        if not self._path_exists(self.state_path):
+            if self._path_exists(self.anchor_path):
+                raise StateRecoveryRequired()
+            raise StateNotEnabled()
+        if not self._path_exists(self.lock_path):
+            raise StateRecoveryRequired()
+        identity = self._resolve_target_identity()
+        with self._lock(exclusive=True, create=False):
+            state, original_state, _anchor = self._read_locked()
+            if state["epoch"] != expected_epoch:
+                raise StateConflict(expected_epoch, state["epoch"])
+            transaction_now = self._now(now)
+            candidate = copy.deepcopy(state)
+            target = candidate["target"]
+            target["target_id"] = _new_identifier("tgt")
+            target["backend"] = identity.backend
+            target["physical_id_digest"] = _physical_id_digest(identity.backend, identity.physical_id)
+            target["scope"] = identity.scope
+            target["binding_version"] = target["binding_version"] + 1
+            target["bound_at"] = _format_utc(transaction_now)
+            candidate["grants"] = {}
+            candidate["requests"] = {}
+            candidate["epoch"] = expected_epoch + 1
+            candidate["updated_at"] = _format_utc(transaction_now)
+            _validate_state(candidate)
+            snapshot = self._commit(candidate, original_state=original_state)
+            return snapshot.target
+
+    def device_status(self, device_id: str, *, at: Optional[datetime] = None) -> str:
+        snapshot = self.read()
+        raw = snapshot.devices.get(device_id)
+        if raw is None:
+            raise DeviceNotFound()
+        if raw.revoked_at is not None:
+            return "revoked"
+        now = self._now(at)
+        if now < raw.redeemed_at:
+            return "not_yet_valid"
+        if now >= raw.expires_at:
+            return "expired"
+        return "active"
+
+    def validate_device(
+        self,
+        device_id: str,
+        *,
+        at: Optional[datetime] = None,
+        verify_target: bool = False,
+    ) -> DeviceRecord:
+        snapshot = self.read()
+        raw = snapshot.devices.get(device_id)
+        if raw is None:
+            raise DeviceNotFound()
+        if verify_target:
+            self.verify_target(snapshot)
+        if raw.revoked_at is not None:
+            raise DeviceRevoked()
+        now = self._now(at)
+        if now < raw.redeemed_at:
+            raise DeviceNotYetValid()
+        if now >= raw.expires_at:
+            raise DeviceExpired()
+        return raw
+
+    def authenticate_device(
+        self,
+        token: str,
+        *,
+        at: Optional[datetime] = None,
+        verify_target: bool = False,
+    ) -> DeviceRecord:
+        """Resolve a device token without storing or echoing the raw value."""
+
+        if type(token) is not str:
+            raise AuthenticationError()
+        try:
+            raw_token = token.encode("utf-8")
+        except UnicodeEncodeError:
+            raise AuthenticationError() from None
+        if len(raw_token) > 4096:
+            raise AuthenticationError()
+        digest = _credential_digest(token)
+        snapshot = self.read()
+        matched: Optional[DeviceRecord] = None
+        for raw in snapshot.devices.values():
+            if hmac.compare_digest(raw.token_digest, digest):
+                matched = raw
+                break
+        if matched is None:
+            raise AuthenticationError()
+        if verify_target:
+            self.verify_target(snapshot)
+        if matched.revoked_at is not None:
+            raise DeviceRevoked()
+        now = self._now(at)
+        if now < matched.redeemed_at:
+            raise DeviceNotYetValid()
+        if now >= matched.expires_at:
+            raise DeviceExpired()
+        return matched
+
+    def reset_for_recovery(self, *, confirm_rebind: bool = False) -> StateSnapshot:
+        """Controlled recovery: issue fresh identities and void all old devices.
+
+        This is for an owner acting through a trusted local channel after a
+        corrupt file, missing anchor or proven rollback.  It never trusts the
+        old state to restore credentials: a new installation/target identity
+        is generated and all legacy device tokens stop authenticating.
+        """
+
+        if confirm_rebind is not True:
+            raise RecoveryNotConfirmed()
+        identity = self._resolve_target_identity()
+        now = self._now()
+        if self._path_exists(self.private_dir):
+            self._check_private_dir(self.private_dir, InsecurePermissions)
+        if self._path_exists(self.anchor_dir):
+            self._check_private_dir(self.anchor_dir, InsecurePermissions)
+        self._ensure_private_dir(self.private_dir)
+        self._ensure_private_dir(self.anchor_dir)
+        with self._lock(exclusive=True, create=True):
+            original_state: Optional[bytes] = None
+            if self._path_exists(self.state_path):
+                self._check_regular_file(self.state_path, StateRecoveryRequired)
+                try:
+                    original_state = self._read_private_file(self.state_path, StateRecoveryRequired)
+                except StateCorrupt:
+                    original_state = None
+            fresh = self._fresh_state(identity, now)
+            _validate_state(fresh)
+            return self._commit(fresh, original_state=original_state)

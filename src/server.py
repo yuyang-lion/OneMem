@@ -4106,7 +4106,11 @@ TOOL_HANDLERS = {
 }
 
 
-def handle_rpc(msg: dict, *, project: dict | None = None) -> dict | None:
+def handle_rpc(msg: dict, *, project: dict | None = None, restricted=None) -> dict | None:
+    if restricted is not None:
+        if project is not None:
+            raise ValueError("Restricted RPC cannot use a legacy project context.")
+        return _handle_rpc(msg, restricted=restricted)
     if project is None:
         return _handle_rpc(msg)
     token = _PROJECT_CONFIG.set(project)
@@ -4116,7 +4120,13 @@ def handle_rpc(msg: dict, *, project: dict | None = None) -> dict | None:
         _PROJECT_CONFIG.reset(token)
 
 
-def _handle_rpc(msg: dict) -> dict | None:
+def _handle_rpc(msg: dict, *, restricted=None) -> dict | None:
+    if restricted is not None:
+        handler = getattr(restricted, "handle_rpc", None)
+        if not callable(handler):
+            raise ValueError("Invalid restricted RPC context.")
+        # The restricted path never falls through to legacy dispatch.
+        return handler(msg)
     method = msg.get("method")
     req_id = msg.get("id")
     params = msg.get("params") or {}
@@ -4224,13 +4234,186 @@ class MCPHTTPHandler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         return
 
-    def _send_json(self, status: int, payload: dict):
-        raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    def _send_json(self, status: int, payload: dict, *, no_store: bool = False):
+        raw = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(raw)))
+        if no_store:
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Pragma", "no-cache")
+            self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
         self.wfile.write(raw)
+
+    def _request_headers(self):
+        normalized = {}
+        try:
+            items = list(self.headers.items())
+        except Exception:
+            return None
+        for key, value in items:
+            if type(key) is not str or type(value) is not str:
+                return None
+            lower = key.lower()
+            if lower in normalized and lower in ("authorization", "content-type"):
+                return None
+            normalized[lower] = value.strip()
+        return normalized
+
+    def _read_body(self, *, limit: int):
+        raw_length = self.headers.get("Content-Length", "0")
+        try:
+            length = int(raw_length)
+        except (TypeError, ValueError):
+            return None
+        if length < 0 or length > limit:
+            return None
+        if length == 0:
+            return b""
+        return self.rfile.read(length)
+
+    @staticmethod
+    def _strict_json(body: bytes):
+        def unique_pairs(pairs):
+            result = {}
+            for key, value in pairs:
+                if key in result:
+                    raise ValueError("duplicate JSON key")
+                result[key] = value
+            return result
+
+        def reject_constant(_value):
+            raise ValueError("non-finite JSON number")
+
+        return json.loads(
+            body.decode("utf-8"),
+            object_pairs_hook=unique_pairs,
+            parse_constant=reject_constant,
+        )
+
+    def _send_control_response(self, response):
+        self.send_response(response.status)
+        for key, value in response.headers.items():
+            if key.lower() == "content-length":
+                continue
+            self.send_header(key, value)
+        self.send_header("Content-Length", str(len(response.body)))
+        self.end_headers()
+        if response.body:
+            self.wfile.write(response.body)
+
+    def _connect_control_error(self, status: int, code: str):
+        self._send_json(status, {"code": code, "request_id": None}, no_store=True)
+
+    def _handle_connect_control(self, runtime, method: str, raw_path: str):
+        from onemem_connect.control import ControlRequest
+
+        if method == "POST":
+            headers = self._request_headers()
+            if headers is None:
+                self._connect_control_error(400, "invalid_request")
+                return
+            body = self._read_body(limit=1024 * 1024)
+            if body is None:
+                self._connect_control_error(400, "invalid_request")
+                return
+        else:
+            headers = self._request_headers()
+            if headers is None:
+                self._connect_control_error(400, "invalid_request")
+                return
+            body = self._read_body(limit=1024 * 1024)
+            if body is None:
+                self._connect_control_error(400, "invalid_request")
+                return
+        response = runtime.handle_control(
+            ControlRequest(
+                method=method,
+                path=raw_path,
+                body=body,
+                headers=headers,
+                source=runtime.source_for(self),
+            ),
+            defer_finalize=True,
+        )
+        response = runtime.finalize_control(response)
+        if response is None:
+            self._send_json(404, {"error": "not_found"})
+            return
+        self._send_control_response(response)
+
+    def _handle_restricted_mcp(self, runtime, raw_path: str):
+        if not runtime.mcp_enabled:
+            self._send_json(404, {"error": "not_found"})
+            return
+        if "?" in raw_path or "#" in raw_path:
+            self._send_json(400, {"error": "invalid_request"}, no_store=True)
+            return
+        headers = self._request_headers()
+        if headers is None:
+            self._send_json(400, {"error": "invalid_request"}, no_store=True)
+            return
+        authorization = headers.get("authorization", "")
+        parts = authorization.split()
+        if len(parts) != 2 or parts[0].lower() != "bearer":
+            self._send_json(401, {"error": "unauthorized"}, no_store=True)
+            return
+        try:
+            session = runtime.authenticate_mcp(parts[1])
+        except Exception:
+            self._send_json(401, {"error": "unauthorized"}, no_store=True)
+            return
+        body = self._read_body(limit=8192)
+        if body is None:
+            self._send_json(413, {"error": "payload_too_large"}, no_store=True)
+            return
+        try:
+            parsed = self._strict_json(body)
+        except (UnicodeDecodeError, json.JSONDecodeError, ValueError, TypeError, RecursionError):
+            self._send_json(
+                400,
+                {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}},
+                no_store=True,
+            )
+            return
+        if type(parsed) is not dict:
+            self._send_json(
+                400,
+                {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}},
+                no_store=True,
+            )
+            return
+        try:
+            response = handle_rpc(parsed, restricted=session)
+            # The final version/revocation check happens before any response
+            # bytes are handed to the transport.  If the grant or parent device
+            # changed while a tool was working, discard the computed payload.
+            runtime.revalidate_mcp(session)
+        except Exception as exc:
+            status = getattr(exc, "status", None)
+            try:
+                from onemem_connect.state import ConnectStateError
+            except Exception:  # pragma: no cover - runtime was imported from package
+                ConnectStateError = ()
+            if status in (401, 403):
+                self._send_json(401, {"error": "unauthorized"}, no_store=True)
+            elif status == 404:
+                self._send_json(404, {"error": "not_found"}, no_store=True)
+            elif ConnectStateError and isinstance(exc, ConnectStateError):
+                self._send_json(503, {"error": "service_unavailable"}, no_store=True)
+            else:
+                self._send_json(500, {"error": "internal_error"}, no_store=True)
+            return
+        if response is None:
+            self.send_response(202)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Pragma", "no-cache")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        self._send_json(200, response, no_store=True)
 
     def do_OPTIONS(self):
         self.send_response(204)
@@ -4238,7 +4421,12 @@ class MCPHTTPHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self):
-        path = urllib.parse.urlsplit(self.path).path
+        raw_path = self.path
+        path = urllib.parse.urlsplit(raw_path).path
+        runtime = getattr(self.server, "connect_runtime", None)
+        if runtime is not None and (path == "/memory-connect/v1" or path.startswith("/memory-connect/v1/")):
+            self._handle_connect_control(runtime, "GET", raw_path)
+            return
         if path in ("/health", "/mcp", "/memory-mcp", "/"):
             self._send_json(
                 200,
@@ -4253,7 +4441,24 @@ class MCPHTTPHandler(BaseHTTPRequestHandler):
         self._send_json(404, {"error": "not_found"})
 
     def do_POST(self):
-        path = urllib.parse.urlsplit(self.path).path
+        raw_path = self.path
+        path = urllib.parse.urlsplit(raw_path).path
+        runtime = getattr(self.server, "connect_runtime", None)
+        if runtime is not None:
+            if path == "/memory-connect/v1" or path.startswith("/memory-connect/v1/"):
+                self._handle_connect_control(runtime, "POST", raw_path)
+                return
+            if path == "/memory-connect/mcp":
+                self._handle_restricted_mcp(runtime, raw_path)
+                return
+            if path in ("/mcp", "/memory-mcp", "/") and runtime.restrict_legacy:
+                authorization = self.headers.get("Authorization", "")
+                if not runtime.legacy_post_allowed(authorization):
+                    self._send_json(401, {"error": "unauthorized"}, no_store=True)
+                    return
+        if path == "/memory-connect/mcp":
+            self._send_json(404, {"error": "not_found"})
+            return
         if path not in ("/mcp", "/memory-mcp", "/"):
             self._send_json(404, {"error": "not_found"})
             return
@@ -4288,12 +4493,14 @@ class MCPHTTPHandler(BaseHTTPRequestHandler):
         self._send_json(200, resp)
 
 
-def run_http(host_override: str | None = None, port_override: int | None = None, *, profiles: dict | None = None):
+def run_http(host_override: str | None = None, port_override: int | None = None, *, profiles: dict | None = None,
+             connect_runtime=None):
     cfg = load_config()
     host = host_override or cfg.get("MEMORY_MCP_HOST", "127.0.0.1")
     port = int(port_override or cfg.get("MEMORY_MCP_PORT", "3789"))
     srv = ThreadingHTTPServer((host, port), MCPHTTPHandler)
     srv.project_profiles = profiles
+    srv.connect_runtime = connect_runtime
 
     srv.daemon_threads = True
 

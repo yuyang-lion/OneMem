@@ -18,20 +18,86 @@ from . import explore, clients, capture, projects
 from .manage import Management, Issue, READ, WRITE
 
 
-WRITE = {**WRITE, **projects.WRITE}
+CONNECT_ACTIONS = {
+    "connect_host": set(),
+    "connect_devices": {"cursor"},
+    "connect_device": {"device_id"},
+    "connect_pending_pairings": set(),
+    "connect_lookup_pairing": {"user_code"},
+    "connect_decide_pairing": {"request_id", "user_code", "decision", "expected_epoch"},
+    "connect_pending_grants": set(),
+    "connect_preview_grant": {"request_id", "item_ids", "duration_hours"},
+    "connect_decide_grant": {
+        "request_id", "decision", "item_ids", "manifest_version", "preview_version",
+        "duration_hours", "expected_epoch",
+    },
+    "connect_preview_grant_state": {"grant_id", "expected_epoch"},
+    "connect_trial_grant": {"grant_id", "max_chars"},
+    "connect_revoke": {"object_type", "object_id", "epoch", "request_id"},
+    "connect_events": {"cursor", "limit"},
+}
+CONNECT_WRITE = {"connect_decide_pairing", "connect_decide_grant", "connect_revoke"}
+WRITE = {**WRITE, **projects.WRITE, **{name: CONNECT_ACTIONS[name] for name in CONNECT_WRITE}}
 ASSETS = {"/projects.js": ("projects.js","text/javascript"), "/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
           "/capture.js": ("capture.js", "text/javascript"),
+          "/memory-connect.js": ("memory-connect.js", "text/javascript"),
           "/explore.js": ("explore.js", "text/javascript"),
           "/manage.js": ("manage.js", "text/javascript"),
           "/style.css": ("style.css", "text/css")}
 FIELDS = {
     "clients": {"scope"}, "sources": {"scope", "cursor"},
     **projects.READ, **READ, **WRITE, **explore.FIELDS,
+    **CONNECT_ACTIONS,
     "session": set(), "memories": {"scope", "cursor", "type", "query"},
     "source": {"scope", "doc_id", "revision", "offset"}, "brief": {"scope"},
     "review": {"scope", "cursor"}, "search": {"scope", "query", "type", "top_k"},
 }
 PAGE = 24
+CONNECT_ISSUES = {
+    "state_conflict": "状态已变化，请重新预览后再试。",
+    "preview_stale": "预览内容已变化，请重新核对后再审批。",
+    "manifest_unavailable": "当前记忆目标暂不可用，无法核验授权清单；已有授权仍保留，请恢复后重试。",
+    "target_mismatch": "目标绑定已变化，请重新核对设备与目标。",
+    "target_unavailable": "当前记忆目标暂不可用，无法核验内容；已有授权仍保留，请恢复后重试。",
+    "bootstrap_unavailable": "试读服务暂不可用，请稍后重试。",
+    "empty_manifest": "当前没有可核验并分享的条目，无法批准。",
+    "grant_expired": "授权申请已过期，请重新发起。",
+    "grant_consumed": "该申请已经领取，请重新发起申请。",
+    "grant_cancelled": "该申请已取消，请重新发起。",
+    "grant_denied": "该申请已被拒绝。",
+    "grant_inactive": "该授权已失效，无法继续查看或试读。",
+    "device_revoked": "设备已移除，不能继续操作。",
+    "device_expired": "设备登记已过期，请在新电脑重新配对。",
+    "pairing_expired": "配对请求已过期，请重新发起。",
+    "pairing_consumed": "该配对请求已经领取。",
+    "pairing_cancelled": "该配对请求已取消。",
+    "pairing_denied": "该配对请求已被拒绝。",
+    "invalid_user_code": "短码不匹配，请重新核对。",
+    "pairing_not_found": "未找到对应的待处理配对请求。",
+    "grant_request_not_found": "未找到对应的待处理授权申请。",
+    "grant_not_found": "未找到对应的授权。",
+    "device_not_found": "未找到对应的设备。",
+    "rate_limited": "操作过于频繁，请稍后再试。",
+}
+
+
+class ConnectIssue(Issue):
+    """Fixed console-side error with an explicit status and safe message."""
+
+    def __init__(self, message, *, status=409, code="conflict", retry_after=None):
+        self.status = status
+        self.code = code
+        self.retry_after = retry_after
+        super().__init__(message)
+
+
+class ConnectPermissionError(PermissionError):
+    """Permission failure with a fixed public explanation for connect actions."""
+
+    def __init__(self, message, *, code="forbidden"):
+        self.code = code
+        self.message = message
+        super().__init__(message)
 
 
 def _console_link(value):
@@ -47,7 +113,7 @@ def _console_link(value):
 
 
 class Console:
-    def __init__(self, core, cfg, initial=None, *, writable=False, reminder_dir=None, env_file=None):
+    def __init__(self, core, cfg, initial=None, *, writable=False, reminder_dir=None, env_file=None, connect_owner=None):
         # An installer can replace the whole app directory while this process
         # still serves its original routes. Keep the matching UI for its lifetime.
         root = Path(__file__).parent
@@ -67,10 +133,135 @@ class Console:
         self.key = secrets.token_bytes(32)
         self.csrf = secrets.token_urlsafe(32)
         self.management = Management(self, writable, reminder_dir)
+        self.connect_owner = connect_owner
 
     def _signature(self, action, args, cursor):
         message = json.dumps([action, args, cursor], ensure_ascii=False, sort_keys=True).encode()
         return hmac.new(self.key, message, hashlib.sha256).hexdigest()
+
+    def _connect_call(self, action, params):
+        # Connection management is machine-wide, so a project-locked or
+        # read-only session cannot perform it.  The owner context is created
+        # here from the authenticated local session, never from request data.
+        if self.connect_owner is None or self.bound:
+            raise PermissionError()
+        if action in CONNECT_WRITE and not self.management.writable:
+            raise PermissionError()
+        from onemem_connect.grants import GrantFailure
+        from onemem_connect.owner import OwnerFailure, OwnerSession
+        from onemem_connect.pairing import OwnerAuthorizationError, PairingFailure
+        from onemem_connect.state import ConnectStateError
+
+        session = OwnerSession(
+            subject="local-console",
+            local=True,
+            writable=bool(self.management.writable),
+            project_locked=False,
+        )
+        owner = self.connect_owner
+
+        def required(name):
+            if name not in params:
+                raise ValueError()
+            return params[name]
+
+        try:
+            if action == "connect_host":
+                return owner.host_info(session)
+            if action == "connect_devices":
+                return owner.list_devices(session, cursor=params.get("cursor"))
+            if action == "connect_device":
+                return owner.device_detail(session, required("device_id"))
+            if action == "connect_pending_pairings":
+                return owner.pending_pairings(session)
+            if action == "connect_lookup_pairing":
+                return owner.lookup_pairing(session, required("user_code"), source="local-console")
+            if action == "connect_decide_pairing":
+                return owner.decide_pairing(
+                    session,
+                    required("request_id"),
+                    required("user_code"),
+                    required("decision"),
+                    expected_epoch=params.get("expected_epoch"),
+                    source="local-console",
+                )
+            if action == "connect_pending_grants":
+                return owner.pending_grants(session)
+            if action == "connect_preview_grant":
+                return owner.preview_grant(
+                    session,
+                    required("request_id"),
+                    item_ids=params.get("item_ids"),
+                    duration_hours=params.get("duration_hours", 24),
+                )
+            if action == "connect_decide_grant":
+                return owner.decide_grant(
+                    session,
+                    required("request_id"),
+                    required("decision"),
+                    item_ids=params.get("item_ids"),
+                    manifest_version=params.get("manifest_version"),
+                    preview_version=params.get("preview_version"),
+                    duration_hours=params.get("duration_hours"),
+                    expected_epoch=params.get("expected_epoch"),
+                )
+            if action == "connect_preview_grant_state":
+                return owner.preview_grant_state(
+                    session,
+                    required("grant_id"),
+                    expected_epoch=params.get("expected_epoch"),
+                )
+            if action == "connect_trial_grant":
+                return owner.trial_grant(
+                    session,
+                    required("grant_id"),
+                    max_chars=params.get("max_chars", 1200),
+                )
+            if action == "connect_revoke":
+                return owner.revoke(
+                    session,
+                    required("object_type"),
+                    required("object_id"),
+                    epoch=required("epoch"),
+                    request_id=required("request_id"),
+                )
+            if action == "connect_events":
+                return owner.events(
+                    session,
+                    cursor=params.get("cursor"),
+                    limit=params.get("limit", 50),
+                )
+            raise ValueError()
+        except (OwnerAuthorizationError, PermissionError):
+            raise PermissionError() from None
+        except (PairingFailure, GrantFailure, OwnerFailure) as failure:
+            if failure.status == 400:
+                raise ValueError() from None
+            if failure.status in (401, 403):
+                if failure.code in ("invalid_user_code", "pairing_denied", "grant_denied"):
+                    raise ConnectPermissionError(
+                        CONNECT_ISSUES.get(failure.code, "当前会话无权执行此操作。"),
+                        code=failure.code,
+                    ) from None
+                raise PermissionError() from None
+            if failure.status == 429:
+                raise ConnectIssue(
+                    CONNECT_ISSUES.get(failure.code, "操作过于频繁，请稍后再试。"),
+                    status=429,
+                    code=failure.code,
+                    retry_after=failure.retry_after,
+                ) from None
+            if failure.status == 503:
+                raise ConnectIssue(
+                    CONNECT_ISSUES.get(failure.code, "当前记忆目标或服务暂不可用，请稍后重试。"),
+                    status=503,
+                    code=failure.code,
+                ) from None
+            if failure.status in (404, 409, 410):
+                raise Issue(CONNECT_ISSUES.get(failure.code, "状态已变化，请重新核对。")) from None
+            raise RuntimeError() from None
+        except ConnectStateError:
+            raise RuntimeError() from None
 
     def call(self, action, params):
         core = self.core
@@ -79,12 +270,22 @@ class Console:
         allowed = FIELDS[action]
         if action == "search" and not self.local:
             allowed = allowed | {"semantic", "rerank"}
+        if action in CONNECT_ACTIONS and "scope" in params:
+            if self.bound:
+                raise PermissionError()
+            raise ValueError()
         if params.keys() - allowed:
             raise ValueError()
+        if action in CONNECT_ACTIONS:
+            return self._connect_call(action, params)
         if action == "session":
             info = {"scope": self.initial, "locked": bool(self.bound), "readonly": not self.management.writable,
                     "archive": self.management.archive, "history": explore.history_settings(self) is not None,
                     "local": self.local, "version": core.VERSION}
+            info["connect"] = {
+                "enabled": self.connect_owner is not None and not self.bound,
+                "writable": bool(self.connect_owner is not None and not self.bound and self.management.writable),
+            }
             info.update(projects.initial(self,self.explicit))
             if self.management.writable:
                 info["csrf"] = self.csrf
@@ -243,7 +444,7 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def _send(self, code, data, mime="application/json"):
+    def _send(self, code, data, mime="application/json", extra_headers=None):
         if not isinstance(data, bytes):
             data = json.dumps(data, ensure_ascii=False).encode()
         self.send_response(code)
@@ -254,6 +455,8 @@ class Handler(BaseHTTPRequestHandler):
                          "connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
+        for name, value in (extra_headers or {}).items():
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(data)
 
@@ -319,6 +522,11 @@ class Handler(BaseHTTPRequestHandler):
                 result = self.server.app.call(action, args)
             if action in ("session","launcher"):
                 result["remaining"] = max(0, int(self.server.expires - time.monotonic()))
+        except ConnectPermissionError as error:
+            return self._send(403, {"code": error.code, "message": str(error)})
+        except ConnectIssue as error:
+            headers = {"Retry-After": str(error.retry_after)} if error.retry_after is not None else None
+            return self._send(error.status, {"code": error.code, "message": str(error)}, extra_headers=headers)
         except Issue as error:
             return self._send(409, {"message": str(error)})
         except PermissionError:
@@ -342,8 +550,9 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def serve(core, cfg, initial, port, *, writable=False, reminder_dir=None, env_file=None,
-          desktop=False, open_browser=False):
-    app = Console(core, cfg, initial, writable=writable, reminder_dir=reminder_dir, env_file=env_file)
+          desktop=False, open_browser=False, connect_owner=None):
+    app = Console(core, cfg, initial, writable=writable, reminder_dir=reminder_dir, env_file=env_file,
+                  connect_owner=connect_owner)
     mode = "选择管理模式" if desktop else ("可写管理页" if writable else "只读管理页")
     with ConsoleServer(("127.0.0.1", port), Handler) as http:
         http.app = app

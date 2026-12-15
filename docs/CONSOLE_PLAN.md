@@ -2,6 +2,10 @@
 
 2026 年 12 月 13 日 · **P0、P1、P2 已开发，已通过 SQLite 本地和模拟 WeKnora 验证。** [启动说明](USER_MANUAL.md#本机只读管理页面) · [接口规范](SPEC.md#7-本机管理页接口)。现有能力以 [技术规格](SPEC.md) 和 [项目功能指南](PROJECT_FEATURES.md) 为准。
 
+### 新设备接入提案 v0.5
+
+[SQLite 绿色演示](memory-bootstrap.html#sqlite)与 [WeKnora 蓝色演示](memory-bootstrap.html#weknora)分别展示只读快照和知识库原文核验。计划在「接入与采集」扩展添加连接、应用接入、设备与访问。新端连接已有服务时不切换本机存储配置。申请权限、可信端审批与原文试读分别验收。项目锁定及只读限制保留。[产品原型](memory-bootstrap.html) · [接入与权限规格](MEMORY_BOOTSTRAP_SPEC.md) · [测试计划](MEMORY_BOOTSTRAP_TESTS.md)。以下原有管理页完成状态不含该提案。
+
 ## 1. 产品决策
 
 提供一个可选的「记忆管理」入口。用户平时仍在 AI 客户端工作，需要核对记忆、排查召回或纠正内容时再打开页面。首版先回答两个问题——「保存了什么」和「用当前项目查，OneMem 会返回什么」。P1 提供可选的人工纠错和维护功能。P2 提供关系图、决策时间线和独立历史库入口。

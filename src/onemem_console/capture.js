@@ -3,6 +3,7 @@ const clientNames={codex:"Codex",claude:"Claude Code",cursor:"Cursor",workbuddy:
 let watcher, candidateSaved=()=>{};
 function stopCapture(){
   clearInterval(watcher);watcher=null;candidateSaved=()=>{};
+  if(typeof stopMemoryConnect==="function")stopMemoryConnect();
   if(state.page==="capture")$("#maintenance").replaceChildren();
 }
 function capturePanel(label,note){
@@ -201,4 +202,5 @@ function capturePage({scope},id){
     const box=capturePanel("从对话提取记忆","在本机按规则识别用户明确表达的偏好、项目约定和决策。仅保存你确认的候选。历史对话可另行导入。");
     left.append(box);extractionPanel(box,scope,id,stats);
   }else left.append(capturePanel("当前为只读模式","请从可写管理页接入客户端、提取记忆或导入历史。"));
+  if(typeof memoryConnectMount==="function")memoryConnectMount(work,id);
 }

@@ -9,7 +9,8 @@ RUN addgroup --system app && adduser --system --ingroup app app
 WORKDIR /app
 COPY src/server.py src/backup_to_markdown.py src/history_import.py src/weknora_receipts.py src/migrate_weknora_receipts.py /app/
 
-COPY src/onemem_console /app/onemem_console
+COPY src/onemem_console/*.py src/onemem_console/*.html src/onemem_console/*.js src/onemem_console/*.css /app/onemem_console/
+COPY src/onemem_connect/*.py /app/onemem_connect/
 
 RUN mkdir -p /app/data && chown -R app:app /app
 USER app

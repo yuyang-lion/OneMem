@@ -2,7 +2,7 @@
 
 [开发计划](MASTER_PLAN.md) · [启动提示](DEEPSEEK_PROMPT.md) · [独立审查](REVIEW_CHECKLIST.md)
 
-**当前停在 T08，待独立审查。** 2026-12-17 交接基线为 OneMem 1.1.0，HEAD `150d71f`（T01–T07）加 T08 工作区实现。加入 T08 后全量为 361 项单测通过，旧项目证据 20/20、边界 10/10、跨范围 0/20，SQLite 冷启动三组回放一致。新电脑连接器、受限 MCP stdio 桥、macOS 受保护凭据适配、只带别名的配置预览/冲突保护和固定接入向导已实现；浏览器在真实本机 loopback HTTP 上走通配对、应用授权、试读、配置写入、撤销清空与取消清理，1280/768/390/360 均无横向溢出。真实 HTTPS/TLS、真实系统 Keychain、真实客户端/模型采用、真实隔离 WeKnora 和正式发行包仍未验证。
+**当前停在 T09，自动化集成与验收材料完成，B1 发布受阻。** 2026-12-17 交接基线为 OneMem 1.1.0，HEAD `a9d3555`（T01–T08）加 T09 实现。T09 用真实临时 SQLite、本地环路模拟 WeKnora、真实回环 HTTP 服务/可信控制台、两台合成设备和跨进程 stdio 完成集成与回退演练；全量 372 项在 Python 3.12 通过，Python 3.9 输出 `OK (skipped=2)`。完整结论见 [T09 验收报告](T09_ACCEPTANCE_REPORT.md)：单文件回滚能拒绝，但状态文件与独立锚点整份同时恢复仍会复活已撤销授权；真实 HTTPS/TLS、真实隔离 WeKnora、真实系统 Keychain、真实客户端/模型和实际发行包仍未验证，因此不得发布。
 
 | 批次 | 状态 | 本批待验证的关键结果 |
 | --- | --- | --- |
@@ -14,7 +14,7 @@
 | T06 | 待复核 | 模拟 WeKnora 主库原文、分页/重复/超时、最终回源、故障恢复与替换已实现并测试；真实隔离库未验 |
 | T07 | 待复核 | 可信端短码/授权审批、逐句预览、期限、试读、分页、离线撤销、旧预览清理与 SQLite/WeKnora 两套主题已实现并做浏览器验收；新端连接器待 T08 |
 | T08 | 待复核 | 新电脑 HTTPS 连接器、受限 stdio 桥、按应用独立授权/试读、凭据隔离、冲突保护配置写入与新端向导已实现并测试；真实 TLS/客户端/Keychain 未验 |
-| T09 | 待开发 | 真实集成、回退、发布阻断项 |
+| T09 | 受阻 | 真实回环 SQLite/模拟 WeKnora 集成、跨进程重启、撤销、配置回退与静态发行导入已测；整份状态+锚点回滚、真实环境和实际制品仍阻断发布 |
 
 ## 每批追加一段
 
@@ -63,6 +63,37 @@ SQLite / 模拟 WeKnora / 真实隔离 WeKnora / 客户端证据
 - **阻断项、待复核决定、下一批入口**　T01 可交独立审查，确认无阻断后再进入 T02；本次按用户要求停止。待复核点包括锚点信任边界与备份策略、是否接受 `rebind_target` 清空全部保留集合、POSIX 私有权限检查在 Windows 上的对应策略。T02 直接复用 `mutate`、`add_device_to_state`、错误码和双时钟夹具，不修改旧 RPC。
 - **未解决问题**　(1) 旧状态与锚点整份同时恢复无法由本地文件证明，需部署面外部单调锚点并在 T09 做恢复演练；(2) 真实物理目标身份提供者及两种后端接入属于 T05/T06；(3) 实际 wheel、Docker 镜像、跨平台桌面制品及 Windows `msvcrt` 锁路径未在本机执行；(4) 原始凭证安全存储、短码/授权/受限路由均待后续批次，未宣称可用。
 - **用量（供应商计量）**　缓存输入：未知；非缓存输入：未知；输出：未知；实际费用：未知。本运行未暴露可读取的逐任务 token/计费计数器，按总计划「拿不到计量就写未知」记录，不作估算；无外部模型 API 或真实服务调用，无供应商重试。
+
+## T09 双后端集成、验收与回退
+
+- **批次 / 日期 / 基线 / 当前状态**　T09 / 2026-12-17 / `a9d3555`（T01–T08）+ T09 实现 / 受阻（自动化集成通过，发布阻断未关闭）。
+- **改动文件与已有用户改动的边界**　保留 T01–T08 与原有设计资料，未修改 `src/` 生产实现、默认启动路径、数据库、模型设置、旧 RPC 或真实服务。新增 `tests/connect_integration_harness.py`、`tests/test_connect_integration.py`、`tests/connect_t09_benchmark.py`、`docs/development/T09_ACCEPTANCE_REPORT.md`；修改本交接。T08 复核先跑 `test_connect*.py` 现有 201 项，全部通过；未复现需改生产代码的新缺陷。全套仅用临时 HOME、随机 loopback 端口、合成 SQLite/模拟 WeKnora 数据，未读取真实 `.env`、私人记忆、真实密钥或外部服务。
+- **落地接口与可复用夹具**
+  - `tests/connect_integration_harness.py` 启动真实 `MCPHTTPHandler`、真实可写/只读 `ConsoleServer/Handler` 和真实 `ConnectRuntime` 子进程；支持 SQLite、只读 loopback 模拟 WeKnora、独立 UUID/状态及确定性测试密钥。`stdio` 模式用生产 `Connector.for_connection` 与 `stdio_bridge` 做跨进程客户端，凭据仅写入标注为 synthetic-test-only 的 0600 临时文件，不冒充 macOS Keychain。
+  - `tests/test_connect_integration.py` 的 `IntegrationBase` 提供临时 SQLite 初始化、模拟 WeKnora HTTP 服务、真实连接器 HTTPS 适配器、可信控制台会话、合成 P1–P4/私人项目/凭据样式记录和脱敏文件扫描。测试专用 `X-OneMem-Test-Source` 仅在测试夹具中让同一台机器的两个回环客户端拥有不同来源；生产仍只从传输取得来源。
+  - `tests/connect_t09_benchmark.py` 对 0、30、1,000、1,001、10,001 条同范围合成记录各执行新进程冷读、10 次预热和 100 次真实回环 HTTP 读取，输出 P50/P95、状态与覆盖原因；只测服务返回，不推断模型采用。
+  - 独立报告：[T09_ACCEPTANCE_REPORT.md](T09_ACCEPTANCE_REPORT.md)，含 I/A/U 映射、R12–R14 分环境结论、性能原始结果、发行导入和回退演练。
+- **命令、环境、发现数、通过与失败数、未测原因**
+  - `python3.12 -B -m unittest discover -s tests -p 'test_connect*.py' -v`：212/212，通过 0 失败（Python 3.12.13，macOS arm64；含 T09 11 项）。
+  - `python3.12 -B -m unittest discover -s tests -p 'test_console_connect.py' -v`：8/8，通过 0 失败。
+  - `python3.12 -B -m unittest discover -s tests -q`：372/372 通过。`/usr/bin/python3 -B -m unittest discover -s tests -q`（3.9.6）：372 项，`OK (skipped=2)`；两项均为无 `tomllib` 的条件跳过，不计为通过。
+  - `python3.12 -B tests/project_brief_replay.py`：正例 20/20、越界 0/20、边界 10/10。`python3.12 -B tests/bootstrap_baseline.py`：4/34/1004 条，偏好标题 2/0/0、个人标题 0/30/30、内部核验 4/34/3 且 `complete=true`。
+  - `python3.12 -B tests/connect_t09_benchmark.py`：SQLite P95 为 5.144–12.822 ms；本地模拟 WeKnora P95 为 6.765–45.333 ms；10 组共 1,000 次测量无传输/协议失败。SQLite 1,001 仍 ready，10,001 为 unavailable；模拟 WeKnora 1,001/10,001 为 unavailable。均为本机回环服务证据，不是实际远端或模型时延。
+  - 实际 wheel 未生成：`uv build --offline` 因缓存无 `setuptools>=61` 失败，`pip wheel --no-build-isolation` 报 `Cannot import 'setuptools.build_meta'`。实际 Docker/桌面安装包未生成：无 `docker`/`podman`、无 Go、无 `build/runtimes`。已按 `pyproject.toml`、Dockerfile 三组 COPY、生产 `desktop/build.stage()` 生成临时布局并以 `-I -B -S` 实际导入全部模块、执行连接器/server/launcher `--version`，均通过；不把静态布局导入写成镜像/安装包构建通过。
+  - `git diff --check`：通过（无输出）。
+- **SQLite / 模拟 WeKnora / 真实隔离 WeKnora / 客户端证据**
+  - SQLite 实库（真实临时文件 + 真实回环 HTTP/控制台/子进程）：默认关闭时新路由 404、旧 `/mcp` 200；启用后旧令牌仍可访问旧入口，而设备/应用令牌互不通用。两台合成设备、A/B 与第二台同名应用隔离、P1/P2/P3 精确输出、撤销 A 后 B/D2 可用、撤销设备和跨进程重启、跨进程 stdio、同路径换库 401、缺库 unavailable 且不创建文件、恢复后同一授权可读均通过。业务 DB、归档、伴随 history/job/receipt 原字节或逻辑摘要不变，隐藏文本/密钥零命中。
+  - 本地模拟 WeKnora（真实 loopback HTTP 替身，只开放主库元信息/目录/详情）：SQLite 未在启动时导入；仅发 GET、无 chunks/搜索；主库/项目精确 scope、同名异目标、A/B 隔离、仅索引 partial、2 秒目录延迟触发 unavailable、恢复 ready、最终回源挂起时撤销 A 后释放仅返回 401 且无正文、B 精确到期拒绝均通过；模拟文档集前后摘要一致，响应/错误/审计/状态/配置/日志无 API Key 或隐藏标记。
+  - 真实隔离 WeKnora：未验证，未连接任何真实实例；仍缺列表响应形状、创建时间/排序稳定、原文回源、超时和真实性能证据。
+  - 真实客户端/系统 Keychain/模型：未验证。跨进程客户端使用测试凭据文件替身验证了同一 `Connector.for_connection`/`stdio_bridge` 路径；T08 浏览器证据仍只代表本地模拟。服务成功返回、连接器试读和模型采用分开记录：试读后 `model_adopted=0`，只有显式 `record_model_adoption` 才变为 1。未以人工构造回答或空结果冒充真实首轮采用。
+- **授权、只读、撤销、打包与回退的实际观察**
+  - 撤销与竞态：撤销 A 后立即 401，连接器删除本地应用凭据；B/D2 不受影响；撤销设备保留登记并显示 revoked/active_grant_count=0；读中撤销丢弃已计算正文。跨进程 stdio 在服务重启后仍可读合法 B，撤销后新进程失败并删除应用凭据，缺凭据重启失败关闭。
+  - 回退：默认关闭新服务时 `/memory-connect/v1/host` 与 `/memory-connect/mcp` 均 404，旧入口继续可用。只恢复旧 `connect-state.json` 时锚点检测生效，服务 503、旧令牌 401。配置外部编辑不覆盖；备份可恢复原字节；敏感原配置中止且无备份。
+  - **整份回滚阻断**：同时恢复旧 `connect-state.json` 与旧 `rollback-anchor.json` 后，已撤销授权重新可读。`test_full_state_and_anchor_snapshot_restore_remains_release_blocker` 明确刻画该行为；现有本机双文件无法证明整机快照年龄，修复需备份范围外且攻击者不能回滚的单调见证/外部见证。
+  - 发行：精确静态 Python、Dockerfile COPY、桌面 stage 布局均实际导入并可执行版本入口；控制台新资产与 `onemem_connector.py` 均在清单。因缺实际构建依赖/运行时，wheel、镜像、`.pkg`/`.deb`/Windows Setup 未实测，且真实 TLS/Keychain/WeKnora/客户端/模型未测。
+- **阻断项、待复核决定、下一批入口**　T09 自动化与报告可交独立审查，但 **B1 不得发布**：(1) 状态+锚点整份旧快照可复活授权（P0）；(2) 真实 HTTPS/TLS、真实隔离 WeKnora、系统 Keychain、真实客户端与模型采用未验证（P0 发布门）；(3) 实际 wheel、容器与跨平台安装包未构建/运行（P1）；(4) Windows/Linux 锁与安装路径未执行；(5) 性能只测本机回环服务，无真实远端/模型样本。下一入口是独立复核本报告并决定外部单调见证和真实隔离环境的验收方式；B2 自动加载、项目工具、扫码/中继不进入本批。
+- **未解决问题**　T01 全量双文件回滚边界仍在；T06 的真实 WeKnora 响应、并发窗口和容量策略仍未在实库确认；T08 的真实 TLS/Keychain/客户端未验；实际发行制品未生成。不得用本批模拟/回环通过替代真实环境或模型发布判定。
+- **用量（供应商计量）**　缓存输入：未知；非缓存输入：未知；输出：未知；实际费用：未知。本运行未暴露可读取的逐任务计量，按总计划记录为未知；没有外部模型 API 或真实服务调用。
 
 ## T08 新电脑连接器与应用配置
 

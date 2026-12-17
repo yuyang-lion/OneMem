@@ -13,8 +13,8 @@
 | 修复前分支 | `main`，跟踪 `origin/main` |
 | 修复前工作区 | 干净，无未提交修改 |
 | 独立审查交接文件 | 从只读工作树 `/Users/fanfan/.codex/worktrees/ddd7/OneMem/docs/development/` 读取 `T01_T09_INDEPENDENT_REVIEW.md` 与 `review_b1.py`；未修改该只读工作树 |
-| 修复提交 | `33454ea64a276042ce05fe7ee3466a01a56ab995`（`codex/fix-01-auth-security`） |
-| 复审代码差异 | `git diff b6c423629ea75983197ca60e814ffd9a9a563f09..33454ea64a276042ce05fe7ee3466a01a56ab995` |
+| 修复提交 | `33454ea64a276042ce05fe7ee3466a01a56ab995`（`codex/fix-01-auth-security`）；`dd4f038` 仅清理测试夹具末尾空白 |
+| 复审代码差异 | `git diff b6c423629ea75983197ca60e814ffd9a9a563f09..HEAD`（实现提交为 `33454ea`，当前分支 HEAD 包含文档与空白清理） |
 
 ## 2. 每个问题的复现结果
 
@@ -213,11 +213,12 @@ Python 3.9 的两项跳过均为既有 `tomllib` 条件跳过，不计为通过�
 
 - 审查基线：`b6c423629ea75983197ca60e814ffd9a9a563f09`
 - 代码与测试修复提交：`33454ea64a276042ce05fe7ee3466a01a56ab995`
+- 测试夹具空白清理：`dd4f038`
 - 分支与提交：`codex/fix-01-auth-security`，未推送、未合并到 `main` 或发布分支
 - 供独立复审的代码差异：
 
 ```bash
-git diff b6c423629ea75983197ca60e814ffd9a9a563f09..33454ea64a276042ce05fe7ee3466a01a56ab995
+git diff b6c423629ea75983197ca60e814ffd9a9a563f09..HEAD
 ```
 
 本次仅完成 FIX-01 并在此停止；等待高级架构师独立代码复审。未经复审通过，不进入 FIX-02/FIX-03，不发布，不合并到正式发布分支。

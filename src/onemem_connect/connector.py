@@ -68,6 +68,7 @@ _SAFE_MESSAGES = {
     "service_unreachable": "无法连接 OneMem 服务，请检查网络后重试。",
     "service_unavailable": "OneMem 服务暂不可用，请稍后重试。",
     "invalid_response": "OneMem 服务返回了无法核验的响应。",
+    "response_unconfirmed": "服务端响应无法确认，本地请求状态保持不变。",
     "protocol_unsupported": "服务不支持本连接器所需的 HTTPS 直连协议。",
     "identity_changed": "主机标识已变化，旧连接已停止；请在可信端重新核对。",
     "identity_mismatch": "主机标识与可信端确认的不一致，连接已停止。",
@@ -1037,7 +1038,7 @@ class Connector:
             try:
                 detail = _safe_json_loads(raw)
                 if isinstance(detail, dict):
-                    raw_code = detail.get("code") or detail.get("error")
+                    raw_code = detail.get("code")
                     if type(raw_code) is str and len(raw_code) <= 80:
                         code = raw_code
                     raw_request_id = detail.get("request_id")
@@ -1047,7 +1048,14 @@ class Connector:
                 pass
             retry_after = _parse_retry_after(headers.get("retry-after"))
             raise _failure_for_http(status, code, retry_after=retry_after, request_id=request_id)
-        if status not in (200, 201, 202, 204):
+        if status == 204:
+            if raw:
+                # An empty body is part of the 204 contract.  Check the raw
+                # bytes before decoding so JSON null cannot masquerade as an
+                # absent body.
+                raise ConnectorFailure("invalid_response", status=503)
+            return status, headers, None
+        if status not in (200, 201, 202):
             raise ConnectorFailure("invalid_response", status=503)
         data = None if not raw else _safe_json_loads(raw)
         return status, headers, data
@@ -1158,6 +1166,11 @@ class Connector:
             raise ConnectorFailure("identity_mismatch", status=409)
         if device and host.installation_id != device.get("installation_id"):
             raise ConnectorFailure("identity_changed", status=409)
+        # Only a confirmed 204 or a verified same-request terminal outcome
+        # permits replacement.  Identity changes and unknown outcomes raise
+        # and keep the original request and host binding intact.
+        if self._pairing is not None:
+            self._cancel_pairing_request()
         status, _headers, data = self._http(
             "POST",
             origin,
@@ -1329,38 +1342,66 @@ class Connector:
             sleeper(delay)
         raise ConnectorFailure("service_timeout", status=503)
 
-    def cancel_pairing(self) -> Dict[str, Any]:
+    def _cancel_pairing_request(self) -> Optional[ConnectorFailure]:
+        """Return None for confirmed 204, return a verified terminal failure,
+        or raise for identity changes and every unconfirmed outcome.
+
+        The original pending request and host binding are cleared only for the
+        first two outcomes; callers may create a replacement only then.
+        """
+
         pending = self._pairing
         if not pending:
             raise ConnectorFailure("no_pending_pairing", status=409)
+        pending_host = pending["host"]
         state = self.profile_store.read()
         device = self._load_device(state)
-        if not device or device.get("origin") != pending["host"].origin:
-            self._pairing = None
-            self._clear_unregistered_profile()
+        if (
+            not device
+            or device.get("origin") != pending_host.origin
+            or device.get("installation_id") != pending_host.installation_id
+        ):
+            raise ConnectorFailure("identity_changed", status=409)
+        host = self._verify_pinned(device)
+        if (
+            host.origin != pending_host.origin
+            or host.installation_id != pending_host.installation_id
+        ):
             raise ConnectorFailure("identity_changed", status=409)
         try:
-            self._verify_pinned(device)
-        except ConnectorFailure as failure:
-            if failure.code in ("identity_changed", "identity_mismatch"):
-                self._pairing = None
-                self._clear_unregistered_profile()
-            raise
-        try:
-            self._http(
+            status, _headers, data = self._http(
                 "POST",
-                pending["host"].origin,
+                pending_host.origin,
                 "/memory-connect/v1/requests/cancel",
                 payload={"request_id": pending["request_id"]},
                 bearer=pending["device_code"],
             )
         except ConnectorFailure as failure:
-            if failure.code in ("pairing_consumed", "pairing_expired", "pairing_cancelled", "pairing_not_found"):
+            if _is_confirmed_cancel_terminal(
+                failure,
+                pending["request_id"],
+                {
+                    (403, "pairing_denied"),
+                    (404, "pairing_not_found"),
+                    (410, "pairing_expired"),
+                    (410, "pairing_cancelled"),
+                    (410, "pairing_consumed"),
+                },
+            ):
                 self._pairing = None
                 self._clear_unregistered_profile()
+                return failure
             raise
+        if status != 204 or data is not None:
+            raise ConnectorFailure("invalid_response", status=503)
         self._pairing = None
         self._clear_unregistered_profile()
+        return None
+
+    def cancel_pairing(self) -> Dict[str, Any]:
+        terminal = self._cancel_pairing_request()
+        if terminal is not None:
+            raise terminal
         return {"status": "cancelled"}
 
     def request_grant(
@@ -1532,14 +1573,16 @@ class Connector:
             sleeper(delay)
         raise ConnectorFailure("service_timeout", status=503)
 
-    def cancel_grant(self, request_id: str) -> Dict[str, Any]:
+    def _cancel_grant_request(self, request_id: str) -> Optional[ConnectorFailure]:
+        """Apply the same three-way cancellation contract as pairing."""
+
         pending = self._pending_grants.get(request_id) if type(request_id) is str else None
         if pending is None or pending.get("device") != self.alias:
             raise ConnectorFailure("grant_not_found", status=409)
         device, device_token = self._require_registered()
         self._verify_pinned(device)
         try:
-            self._http(
+            status, _headers, data = self._http(
                 "POST",
                 device["origin"],
                 "/memory-connect/v1/requests/cancel",
@@ -1547,10 +1590,30 @@ class Connector:
                 bearer=device_token,
             )
         except ConnectorFailure as failure:
-            if failure.code in ("grant_consumed", "grant_expired", "grant_denied", "grant_not_found"):
+            if _is_confirmed_cancel_terminal(
+                failure,
+                request_id,
+                {
+                    (403, "grant_denied"),
+                    (404, "grant_request_not_found"),
+                    (404, "grant_not_found"),
+                    (410, "grant_expired"),
+                    (410, "grant_cancelled"),
+                    (410, "grant_consumed"),
+                },
+            ):
                 self._pending_grants.pop(request_id, None)
+                return failure
             raise
+        if status != 204 or data is not None:
+            raise ConnectorFailure("invalid_response", status=503)
         self._pending_grants.pop(request_id, None)
+        return None
+
+    def cancel_grant(self, request_id: str) -> Dict[str, Any]:
+        terminal = self._cancel_grant_request(request_id)
+        if terminal is not None:
+            raise terminal
         return {"status": "cancelled"}
 
     def _record_evidence(
@@ -2046,6 +2109,19 @@ def _parse_retry_after(value: Optional[str]) -> Optional[int]:
     return min(parsed, 3600) if parsed >= 0 else None
 
 
+def _is_confirmed_cancel_terminal(
+    failure: ConnectorFailure,
+    request_id: str,
+    allowed_status_codes: Any,
+) -> bool:
+    """Accept only a protocol terminal tied to the exact local request."""
+
+    return (
+        failure.request_id == request_id
+        and (failure.status, failure.code) in allowed_status_codes
+    )
+
+
 def _failure_for_http(
     status: int,
     code: str,
@@ -2059,12 +2135,12 @@ def _failure_for_http(
         "pairing_cancelled", "pairing_consumed", "pairing_not_found",
         "invalid_device_token", "invalid_app_instance_id", "invalid_app_label",
         "invalid_capability", "grant_denied", "grant_expired", "grant_cancelled",
-        "grant_consumed", "grant_request_not_found", "grant_device_mismatch",
+        "grant_consumed", "grant_request_not_found", "grant_not_found", "grant_device_mismatch",
         "invalid_claim_code", "delivery_rejected", "state_conflict", "rate_limited",
         "not_found", "service_unavailable", "method_not_allowed", "unsupported_media_type",
     }
     resolved = code if code in known else (
-        "pairing_denied" if status == 403 and code == ""
+        "response_unconfirmed" if status == 403 and code == ""
         else "service_unavailable" if status >= 500
         else "not_found" if status == 404
         else "invalid_request"

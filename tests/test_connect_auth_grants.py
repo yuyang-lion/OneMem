@@ -1206,7 +1206,10 @@ class RevocationAndRecoveryTests(AuthTestBase):
         with self.assertRaises(AuthenticationError):
             self.grants.authenticate_app_token(issued["app_token"])
         self.provider.identity = TargetIdentity("sqlite", "/synthetic/private/memory.db#inode-101", "global")
-        self.assertEqual(self.grants.authenticate_app_token(issued["app_token"]).grant_id, issued["grant_id"])
+        # The confirmed replacement is durable.  Reappearance of the old
+        # physical identity cannot reactivate the pre-replacement grant.
+        with self.assertRaises(AuthenticationError):
+            self.grants.authenticate_app_token(issued["app_token"])
         self.store.rebind_target(self.store.read().epoch)
         with self.assertRaises(AuthenticationError):
             self.grants.authenticate_app_token(issued["app_token"])
@@ -1232,6 +1235,47 @@ class RevocationAndRecoveryTests(AuthTestBase):
         self.store.state_path.write_bytes(b"{synthetic-corrupt")
         with self.assertRaises(AuthenticationError):
             self.grants.authenticate_app_token(issued2["app_token"])
+
+    def test_approval_transaction_persists_first_observed_replacement(self):
+        _device, token = self.register_device("公司电脑")
+        request = self.create_grant_request(token)
+        preview = self.grants.owner_preview(self.owner, request["request_id"], item_ids=["p1"])
+        self.provider.identity = TargetIdentity(
+            "sqlite",
+            "/synthetic/private/memory.db#inode-replaced",
+            "global",
+        )
+        with self.assertRaises(GrantFailure) as first:
+            self.grants.owner_decide(
+                self.owner,
+                request["request_id"],
+                "approve",
+                item_ids=["p1"],
+                manifest_version=preview.manifest_version,
+                preview_version=preview.preview_version,
+                duration_hours=24,
+                expected_epoch=preview.epoch,
+            )
+        self.assertEqual((first.exception.status, first.exception.code), (409, "target_mismatch"))
+        self.assertTrue(self.store.read().target_invalidated)
+
+        self.provider.identity = TargetIdentity(
+            "sqlite",
+            "/synthetic/private/memory.db#inode-101",
+            "global",
+        )
+        with self.assertRaises(GrantFailure) as retried:
+            self.grants.owner_decide(
+                self.owner,
+                request["request_id"],
+                "approve",
+                item_ids=["p1"],
+                manifest_version=preview.manifest_version,
+                preview_version=preview.preview_version,
+                duration_hours=24,
+                expected_epoch=preview.epoch,
+            )
+        self.assertEqual((retried.exception.status, retried.exception.code), (409, "target_mismatch"))
 
 
 if __name__ == "__main__":

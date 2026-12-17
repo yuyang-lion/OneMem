@@ -223,10 +223,6 @@ class BindingAndCorruptionTests(ConnectStateTestBase):
         bound = self.store.verify_target()
         self.assertEqual(bound.target_id, self.raw_state()["target"]["target_id"])
 
-        self.provider.identity = TargetIdentity("sqlite", "/synthetic/private/memory.db#inode-202", "global")
-        with self.assertRaises(TargetReplaced):
-            self.store.read_verified()
-
         self.provider.identity = TargetIdentity("sqlite", "/synthetic/private/memory.db#inode-101", "project:demo")
         with self.assertRaises(TargetScopeMismatch):
             self.store.verify_target()
@@ -234,6 +230,33 @@ class BindingAndCorruptionTests(ConnectStateTestBase):
         self.provider.identity = TargetIdentity("weknora", "/synthetic/private/memory.db#inode-101", "global")
         with self.assertRaises(TargetBackendMismatch):
             self.store.verify_target()
+
+        self.provider.identity = TargetIdentity("sqlite", "/synthetic/private/memory.db#inode-202", "global")
+        with self.assertRaises(TargetReplaced):
+            self.store.read_verified()
+
+        # Returning the original physical identity does not revive a binding
+        # that was already observed as replaced.
+        self.provider.identity = TargetIdentity("sqlite", "/synthetic/private/memory.db#inode-101", "global")
+        with self.assertRaises(TargetReplaced):
+            self.store.verify_target()
+
+    def test_failed_target_mismatch_transaction_commits_only_invalidation_marker(self):
+        before = self.store.read()
+        other = TargetIdentity("sqlite", "/synthetic/private/memory.db#inode-replaced", "global")
+
+        def change(state):
+            state["requests"]["synthetic"] = {"status": "pending"}
+            state["devices"]["synthetic-device"] = {"label": "must roll back"}
+            self.store.verify_resolved_target_state(state, other)
+
+        with self.assertRaises(TargetReplaced):
+            self.store.mutate(before.epoch, change)
+        after = self.store.read()
+        self.assertTrue(after.target_invalidated)
+        self.assertNotIn("synthetic", after.requests)
+        self.assertEqual(after.devices, before.devices)
+        self.assertEqual(after.grants, before.grants)
 
     def test_provider_error_is_sanitized_and_fails_closed(self):
         self.provider.error = RuntimeError("secret-provider-detail")

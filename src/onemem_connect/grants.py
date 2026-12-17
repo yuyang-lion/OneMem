@@ -569,9 +569,13 @@ class GrantsService:
         except Exception:
             raise GrantFailure("invalid_device_token", 401) from None
 
-    def _capture_target_identity(self, request_id: Optional[str]) -> TargetIdentity:
+    def _capture_target_identity(
+        self,
+        request_id: Optional[str],
+        snapshot: StateSnapshot,
+    ) -> TargetIdentity:
         try:
-            return self._store.capture_target_identity()
+            return self._store.capture_target_identity(snapshot=snapshot)
         except TargetIdentityUnavailable:
             raise GrantFailure("target_unavailable", 503, request_id) from None
         except TargetBindingError:
@@ -587,6 +591,11 @@ class GrantsService:
             raise GrantFailure("target_unavailable", 503, request_id)
         try:
             self._store.verify_resolved_target_state(state, identity)
+        except TargetReplaced:
+            # Preserve the concrete mismatch signal so StateStore.mutate can
+            # atomically persist target invalidation before this service maps
+            # the failure to its stable 409 response.
+            raise
         except TargetIdentityUnavailable:
             raise GrantFailure("target_unavailable", 503, request_id) from None
         except TargetBindingError:
@@ -617,7 +626,7 @@ class GrantsService:
                 # Never call the target provider while holding the state write
                 # lock.  An immutable identity is captured first and compared
                 # with the candidate after the epoch check under the lock.
-                identity = self._capture_target_identity(target_request_id)
+                identity = self._capture_target_identity(target_request_id, snapshot)
 
             def apply(candidate: Dict[str, Any]) -> Any:
                 if identity is not None:
@@ -628,6 +637,8 @@ class GrantsService:
                 result = self._store.mutate(epoch, apply)
             except _ReturnWithoutWrite as stopped:
                 return stopped.value
+            except TargetReplaced:
+                raise GrantFailure("target_mismatch", 409, target_request_id) from None
             except StateConflict:
                 continue
             value = result.value
@@ -1501,6 +1512,7 @@ class GrantsService:
             grant.get("installation_id") != snapshot.installation.installation_id
             or grant.get("target_id") != snapshot.target.target_id
             or grant.get("binding_version") != snapshot.target.binding_version
+            or snapshot.target_invalidated
         ):
             return False
         device_id = grant.get("device_id")
@@ -1783,6 +1795,7 @@ class GrantsService:
                 grant.get("installation_id") != snapshot.installation.installation_id
                 or grant.get("target_id") != snapshot.target.target_id
                 or grant.get("binding_version") != snapshot.target.binding_version
+                or snapshot.target_invalidated
             ):
                 reasons.append("target_changed")
         base = {
@@ -2128,6 +2141,7 @@ class GrantsService:
             elif (
                 grant.get("target_id") != snapshot.target.target_id
                 or grant.get("binding_version") != snapshot.target.binding_version
+                or snapshot.target_invalidated
             ):
                 status = "target_changed"
             else:

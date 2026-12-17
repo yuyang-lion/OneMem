@@ -138,6 +138,21 @@ class RateLimitedPairingHarness(RuntimeHTTPSHarness):
         return super().request(method, url, headers=headers, body=body, timeout=timeout)
 
 
+class CancelFailureHarness(RuntimeHTTPSHarness):
+    def __init__(self, test, runtime):
+        super().__init__(test, runtime)
+        self.fail_cancel = False
+        self.cancel_response = None
+
+    def request(self, method, url, *, headers=None, body=None, timeout=None):
+        if self.fail_cancel and urlsplit(url).path == "/memory-connect/v1/requests/cancel":
+            if self.cancel_response is not None:
+                return self.cancel_response
+            return HTTPResponse(503, {"content-type": "application/json"},
+                                b'{"code":"service_unavailable","request_id":null}')
+        return super().request(method, url, headers=headers, body=body, timeout=timeout)
+
+
 class ClientTestBase(BootstrapTestBase):
     def setUp(self):
         super().setUp()
@@ -571,6 +586,257 @@ class ConnectorPairingTests(ClientTestBase):
         self.clock.advance(seconds=1)
         registered = rate_connector.poll_pairing()
         self.assertEqual(registered.active_grants, 0)
+
+    def test_connector_resend_cancels_old_request_before_creating_after_port_change(self):
+        connector = self.connector()
+        host_id = self.host_id()
+        first_peer = property(
+            lambda _self: ("192.0.2.10", 44100),
+            lambda _self, _value: None,
+        )
+        second_peer = property(
+            lambda _self: ("192.0.2.10", 44101),
+            lambda _self, _value: None,
+        )
+        with mock.patch.object(server.MCPHTTPHandler, "client_address", first_peer, create=True):
+            first = connector.start_pairing(ORIGIN, "合成设备", host_id)
+        with mock.patch.object(server.MCPHTTPHandler, "client_address", second_peer, create=True):
+            second = connector.start_pairing(ORIGIN, "合成设备", host_id)
+
+        self.assertNotEqual(first.request_id, second.request_id)
+        records = self.store.read().requests
+        self.assertEqual(records[first.request_id]["status"], "cancelled")
+        self.assertEqual(records[second.request_id]["status"], "pending")
+        cancels = self.http.calls_to("/memory-connect/v1/requests/cancel")
+        self.assertEqual(len(cancels), 1)
+        self.assertTrue(cancels[0]["has_auth"])
+
+    def test_distinct_connectors_sharing_endpoint_do_not_cancel_each_other(self):
+        first_connector = self.connector(
+            "first",
+            creds=DurableTestCredentialStore(),
+            profile_dir=self.root / "first-profile",
+        )
+        second_connector = self.connector(
+            "second",
+            creds=DurableTestCredentialStore(),
+            profile_dir=self.root / "second-profile",
+        )
+        first = first_connector.start_pairing(
+            ORIGIN,
+            "设备 A",
+            self.store.read().installation.installation_id,
+        )
+        self.approve_pairing(first)
+        second = second_connector.start_pairing(
+            ORIGIN,
+            "设备 B",
+            self.store.read().installation.installation_id,
+        )
+        records = self.store.read().requests
+        self.assertEqual(records[first.request_id]["status"], "approved")
+        self.assertEqual(records[second.request_id]["status"], "pending")
+        self.assertEqual(records[first.request_id]["source_digest"], records[second.request_id]["source_digest"])
+
+    def test_unconfirmed_resend_cancel_preserves_the_original_request(self):
+        transport = CancelFailureHarness(self, self.runtime)
+        connector = self.connector(
+            "resend-failure",
+            transport=transport,
+            creds=DurableTestCredentialStore(),
+            profile_dir=self.root / "resend-failure-profile",
+        )
+        host_id = self.host_id()
+        first = connector.start_pairing(ORIGIN, "合成设备", host_id)
+        transport.fail_cancel = True
+        with self.assertRaises(ConnectorFailure) as unconfirmed:
+            connector.start_pairing(ORIGIN, "合成设备", host_id)
+        self.assertEqual(unconfirmed.exception.code, "service_unavailable")
+        records = self.store.read().requests
+        self.assertEqual(
+            [key for key in records if key.startswith("req_")],
+            [first.request_id],
+        )
+        self.assertEqual(records[first.request_id]["status"], "pending")
+        self.assertEqual(len(transport.calls_to("/memory-connect/v1/pairings")), 1)
+
+        # Once cancellation is confirmed, the replacement can be created.
+        transport.fail_cancel = False
+        second = connector.start_pairing(ORIGIN, "合成设备", host_id)
+        records = self.store.read().requests
+        self.assertEqual(records[first.request_id]["status"], "cancelled")
+        self.assertEqual(records[second.request_id]["status"], "pending")
+        self.assertEqual(len(transport.calls_to("/memory-connect/v1/pairings")), 2)
+
+    def test_resend_accepts_only_confirmed_cancel_terminal_for_exact_request(self):
+        host_id = self.host_id()
+        cases = (
+            ("accepted", 202, {"status": "pending"}),
+            ("forbidden", 403, None),
+            ("mismatched", 410, {"code": "pairing_expired", "request_id": "req_" + "x" * 32}),
+            ("unauthorized", 401, {"code": "invalid_device_code"}),
+            ("unavailable", 503, {"code": "service_unavailable"}),
+        )
+        for name, status, payload in cases:
+            with self.subTest(name=name):
+                transport = CancelFailureHarness(self, self.runtime)
+                connector = self.connector(
+                    name,
+                    transport=transport,
+                    creds=DurableTestCredentialStore(),
+                    profile_dir=self.root / ("cancel-" + name),
+                )
+                first = connector.start_pairing(ORIGIN, "合成设备", host_id)
+                self.approve_pairing(first)
+                before_request_ids = set(self.store.read().requests)
+                body = b"" if payload is None else json.dumps(payload).encode("utf-8")
+                transport.fail_cancel = True
+                transport.cancel_response = HTTPResponse(
+                    status,
+                    {"content-type": "application/json"},
+                    body,
+                )
+                with self.assertRaises(ConnectorFailure):
+                    connector.start_pairing(ORIGIN, "合成设备", host_id)
+                records = self.store.read().requests
+                self.assertEqual(records[first.request_id]["status"], "approved")
+                self.assertEqual(set(records), before_request_ids)
+                self.assertEqual(connector._pairing["request_id"], first.request_id)
+                self.assertEqual(
+                    len(transport.calls_to("/memory-connect/v1/pairings")),
+                    1,
+                )
+
+    def test_confirmed_denial_allows_new_pairing_request(self):
+        host_id = self.host_id()
+        denied_transport = CancelFailureHarness(self, self.runtime)
+        denied_connector = self.connector(
+            "denied-terminal",
+            transport=denied_transport,
+            creds=DurableTestCredentialStore(),
+            profile_dir=self.root / "cancel-denied-terminal",
+        )
+        first = denied_connector.start_pairing(ORIGIN, "合成设备", host_id)
+        self.approve_pairing(first, decision="deny")
+        second = denied_connector.start_pairing(ORIGIN, "合成设备", host_id)
+        records = self.store.read().requests
+        self.assertEqual(records[first.request_id]["status"], "denied")
+        self.assertEqual(records[second.request_id]["status"], "pending")
+
+    def test_resend_rejects_nonempty_204_and_error_field_only_terminal(self):
+        host_id = self.host_id()
+        cases = (
+            ("null-204", 204, b"null"),
+            ("object-204", 204, b"{}"),
+            (
+                "error-alias-410",
+                410,
+                json.dumps({"error": "pairing_expired", "request_id": "REQ_PLACEHOLDER"}).encode(),
+            ),
+        )
+        for name, status, raw_body in cases:
+            with self.subTest(name=name):
+                transport = CancelFailureHarness(self, self.runtime)
+                connector = self.connector(
+                    name,
+                    transport=transport,
+                    creds=DurableTestCredentialStore(),
+                    profile_dir=self.root / ("cancel-raw-" + name),
+                )
+                first = connector.start_pairing(ORIGIN, "合成设备", host_id)
+                self.approve_pairing(first)
+                body = raw_body.replace(b"REQ_PLACEHOLDER", first.request_id.encode())
+                transport.fail_cancel = True
+                transport.cancel_response = HTTPResponse(
+                    status,
+                    {"content-type": "application/json"},
+                    body,
+                )
+                with self.assertRaises(ConnectorFailure):
+                    connector.start_pairing(ORIGIN, "合成设备", host_id)
+                records = self.store.read().requests
+                self.assertEqual(records[first.request_id]["status"], "approved")
+                self.assertEqual(connector._pairing["request_id"], first.request_id)
+                self.assertEqual(
+                    len(transport.calls_to("/memory-connect/v1/pairings")),
+                    1,
+                )
+
+    def test_identity_change_before_cancel_preserves_request_and_host(self):
+        connector = self.connector()
+        host_id = self.host_id()
+        first = connector.start_pairing(ORIGIN, "合成设备", host_id)
+        self.approve_pairing(first)
+        real_request = self.http.request
+        host_calls = []
+        cancel_calls = []
+
+        def transport(method, url, **kwargs):
+            if url.endswith("/host"):
+                host_calls.append(url)
+                if len(host_calls) == 2:
+                    self.http.host_overrides[ORIGIN] = "ins_other_installation"
+                    try:
+                        return real_request(method, url, **kwargs)
+                    finally:
+                        self.http.host_overrides.clear()
+            if url.endswith("/requests/cancel"):
+                cancel_calls.append(url)
+            return real_request(method, url, **kwargs)
+
+        with mock.patch.object(self.http, "request", transport):
+            with self.assertRaises(ConnectorFailure) as changed:
+                connector.start_pairing(ORIGIN, "合成设备", host_id)
+        self.assertIn(changed.exception.code, ("identity_changed", "identity_mismatch"))
+        records = self.store.read().requests
+        self.assertEqual(records[first.request_id]["status"], "approved")
+        self.assertEqual(connector._pairing["request_id"], first.request_id)
+        self.assertEqual(cancel_calls, [])
+        self.assertEqual(len(self.http.calls_to("/memory-connect/v1/pairings")), 1)
+        self.assertIn(connector.poll_pairing().device_id, self.store.read().devices)
+
+    def test_cross_installation_profile_rebind_never_sends_old_pairing_credentials(self):
+        connector = self.connector()
+        first = connector.start_pairing(ORIGIN, "旧安装申请", self.host_id())
+        self.approve_pairing(first)
+        peer = self.connector()
+        peer.start_pairing(ORIGIN, "临时申请", self.host_id())
+        peer.cancel_pairing()
+
+        other = ClientTestBase()
+        other.setUp()
+        self.addCleanup(other.doCleanups)
+        rebound = self.connector(transport=other.http)
+        rebound.start_pairing(ORIGIN, "另一安装", other.host_id())
+        self.assertEqual(
+            connector.profile_store.read()["devices"][connector.alias]["installation_id"],
+            other.host_id(),
+        )
+
+        with mock.patch.object(connector, "transport", other.http):
+            with self.assertRaises(ConnectorFailure) as changed:
+                connector.cancel_pairing()
+        self.assertEqual(changed.exception.code, "identity_changed")
+        self.assertEqual(other.http.calls_to("/memory-connect/v1/requests/cancel"), [])
+        self.assertEqual(self.store.read().requests[first.request_id]["status"], "approved")
+        self.assertEqual(connector._pairing["request_id"], first.request_id)
+
+    def test_grant_rejects_nonempty_null_204_and_retains_claim(self):
+        connector = self.connector()
+        self.register_connector(connector)
+        request = connector.request_grant("codex", "Codex")
+        real_request = self.http.request
+
+        def transport(method, url, **kwargs):
+            if url.endswith("/requests/cancel"):
+                return HTTPResponse(204, {}, b"null")
+            return real_request(method, url, **kwargs)
+
+        with mock.patch.object(self.http, "request", transport):
+            with self.assertRaises(ConnectorFailure):
+                connector.cancel_grant(request.request_id)
+        self.assertEqual(self.store.read().requests[request.request_id]["status"], "pending")
+        self.assertIn(request.request_id, connector._pending_grants)
 
     def test_identity_change_address_recheck_and_redirect_block(self):
         connector = self.connector()

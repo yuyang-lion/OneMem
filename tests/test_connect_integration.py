@@ -720,11 +720,11 @@ class IntegrationBase(unittest.TestCase):
         )
         return connector, adapter, credentials, profile
 
-    def register(self, connector, console, label):
+    def register(self, connector, console, label, *, expected_pending=1):
         host = connector.discover_host(ORIGIN)["host"]
         prompt = connector.start_pairing(ORIGIN, label, host["installation_id"])
         pending = console.expect("connect_pending_pairings")
-        self.assertEqual(len(pending["requests"]), 1)
+        self.assertEqual(len(pending["requests"]), expected_pending)
         self.assertNotIn(prompt.user_code, json.dumps(pending, ensure_ascii=False))
         lookup = console.expect("connect_lookup_pairing", {"user_code": prompt.user_code})
         console.expect(
@@ -1261,7 +1261,9 @@ class SQLiteIntegrationTests(IntegrationBase):
         device, _adapter, device_creds, _profile = self.connector(
             host.port, "rollback", profile_name="profile-rollback"
         )
-        self.register(device, host.console, "回滚测试设备")
+        # Earlier independent rate-limit requests remain pending: sharing an
+        # IP is not proof of ownership and cannot cancel them.
+        self.register(device, host.console, "回滚测试设备", expected_pending=7)
         request = device.request_grant("inst-rollback", "Codex")
         issued = self.approve_grant(device, host.console, request, [P1], hours=24)
         self.assertEqual(device.trial("inst-rollback")["status"], "ready")

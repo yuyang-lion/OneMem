@@ -1,7 +1,8 @@
 """Real temporary SQLite tests for the T05 read-only source adapter."""
 from __future__ import annotations
 
-from contextlib import closing
+from contextlib import closing, contextmanager
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from email.message import Message
 import hashlib
@@ -40,6 +41,7 @@ from onemem_connect import (
     LocalOwnerAuthorizer,
     OwnerService,
     OwnerSession,
+    PairingFailure,
     PairingService,
     SQLITE_SOURCE_SCOPE_LIMIT,
     SQLiteMemorySource,
@@ -56,6 +58,7 @@ from onemem_connect import (
 )
 
 import server  # noqa: E402
+import onemem_connect.sqlite_source as sqlite_source_module  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -72,6 +75,13 @@ def parse_time(value):
 
 def utc_text(value):
     return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+
+def backup_sqlite(source, target):
+    with closing(sqlite3.connect(str(source))) as source_db, closing(
+        sqlite3.connect(str(target))
+    ) as target_db:
+        source_db.backup(target_db)
 
 
 def logical_db_digest(path):
@@ -450,8 +460,20 @@ class TargetIdentityTests(SQLiteTestBase):
         self.assertEqual(first.scope, "global")
         self.assertIn("ino=", first.physical_id)
         self.assertIn("dev=", first.physical_id)
-        self.assertIn("application_id=", first.physical_id)
-        self.assertIn("user_version=", first.physical_id)
+        self.assertIn("generation-schema=v1", first.physical_id)
+        self.assertIn("generation=", first.physical_id)
+        self.assertNotIn("application_id=", first.physical_id)
+        self.assertNotIn("user_version=", first.physical_id)
+
+        # The legacy header words are format metadata, not a unique database
+        # identifier.  Changing them must not silently rotate the trusted
+        # generation stored in the private identity table.
+        with closing(sqlite3.connect(str(self.db_path))) as conn:
+            conn.execute("PRAGMA application_id = 1001")
+            conn.execute("PRAGMA user_version = 2")
+            conn.commit()
+        header_changed = sqlite_target_identity(self.db_path, "global")
+        self.assertEqual(header_changed.physical_id, first.physical_id)
 
         self.seed_doc("d1", "preference", "global", "回复语言", "优先使用中文。")
         after_write = sqlite_target_identity(self.db_path, "global")
@@ -465,6 +487,77 @@ class TargetIdentityTests(SQLiteTestBase):
 
         with self.assertRaises(TargetReplaced):
             self.store.read_verified()
+
+    def test_backend_migration_creates_unique_persistent_generations_fail_closed(self):
+        left = self.root / "legacy-left.db"
+        right = self.root / "legacy-right.db"
+        for path in (left, right):
+            with closing(sqlite3.connect(str(path))) as conn:
+                conn.execute("CREATE TABLE legacy_fixture(n INTEGER)")
+                conn.execute("PRAGMA application_id = 1001")
+                conn.execute("PRAGMA user_version = 2")
+                conn.commit()
+            with self.assertRaises(TargetIdentityUnavailable):
+                sqlite_target_identity(path, "global")
+
+        self.backend_for(left)
+        self.backend_for(right)
+        left_identity = sqlite_target_identity(left, "global")
+        right_identity = sqlite_target_identity(right, "global")
+        self.assertNotEqual(left_identity.physical_id, right_identity.physical_id)
+
+        # Reopening the normal backend preserves the existing generation.
+        server.SQLiteBackend({
+            "MEMORY_BACKEND": "sqlite",
+            "MEMORY_DB_PATH": str(left),
+        })
+        self.assertEqual(sqlite_target_identity(left, "global"), left_identity)
+
+        malformed = self.root / "malformed-identity.db"
+        with closing(sqlite3.connect(str(malformed))) as conn:
+            conn.execute(
+                "CREATE TABLE _onemem_target_identity ("
+                "singleton INTEGER PRIMARY KEY, generation TEXT NOT NULL)"
+            )
+            conn.execute(
+                "INSERT INTO _onemem_target_identity VALUES (1, 'not-a-generation')"
+            )
+            conn.commit()
+        with self.assertRaises(RuntimeError):
+            server.SQLiteBackend({
+                "MEMORY_BACKEND": "sqlite",
+                "MEMORY_DB_PATH": str(malformed),
+            })
+        with self.assertRaises(TargetIdentityUnavailable):
+            sqlite_target_identity(malformed, "global")
+
+    def test_private_identity_table_shape_and_constraints_are_verified(self):
+        view = self.root / "identity-view.db"
+        with closing(sqlite3.connect(str(view))) as conn:
+            conn.execute(
+                "CREATE VIEW _onemem_target_identity AS SELECT 1 AS singleton,"
+                " lower(hex(zeroblob(32))) AS generation"
+            )
+        with self.assertRaises(TargetIdentityUnavailable):
+            sqlite_target_identity(view, "global")
+        with self.assertRaises(RuntimeError):
+            self.backend_for(view)
+
+        unconstrained = self.root / "identity-no-check.db"
+        with closing(sqlite3.connect(str(unconstrained))) as conn:
+            conn.execute(
+                "CREATE TABLE _onemem_target_identity ("
+                "singleton INTEGER PRIMARY KEY, generation TEXT NOT NULL)"
+            )
+            conn.execute(
+                "INSERT INTO _onemem_target_identity VALUES (1, ?)",
+                ("a" * 64,),
+            )
+            conn.commit()
+        with self.assertRaises(TargetIdentityUnavailable):
+            sqlite_target_identity(unconstrained, "global")
+        with self.assertRaises(RuntimeError):
+            self.backend_for(unconstrained)
 
     def test_scan_requires_verified_sqlite_binding_and_exact_scope_before_opening(self):
         self.seed_doc("g1", "preference", "global", "回复语言", "GLOBAL-ONLY。")
@@ -727,23 +820,49 @@ class SQLiteLimitAndReadOnlyTests(SQLiteTestBase):
         with closing(sqlite3.connect(str(other_schema))) as conn:
             conn.execute("CREATE TABLE unrelated (id TEXT)")
             conn.commit()
-        self.install(
-            scope="global",
-            db_path=other_schema,
-            private_name="other-private",
-            anchor_name="other-anchor",
+        with self.assertRaises(TargetIdentityUnavailable):
+            sqlite_target_identity(other_schema, "global")
+        unbound = StateStore(
+            self.root / "other-private",
+            anchor_dir=self.root / "other-anchor",
+            clock=self.clock,
+            target_provider=SQLiteTargetProvider(other_schema, scope="global"),
         )
-        self.assertFalse(self.source.scan("global").complete)
+        with self.assertRaises(TargetIdentityUnavailable):
+            unbound.initialize()
+        self.assertFalse((self.root / "other-private").exists())
 
         text_file = self.root / "not-sqlite.db"
         text_file.write_text("this is not a sqlite database", encoding="utf-8")
+        with self.assertRaises(TargetIdentityUnavailable):
+            sqlite_target_identity(text_file, "global")
+        text_store = StateStore(
+            self.root / "text-private",
+            anchor_dir=self.root / "text-anchor",
+            clock=self.clock,
+            target_provider=SQLiteTargetProvider(text_file, scope="global"),
+        )
+        with self.assertRaises(TargetIdentityUnavailable):
+            text_store.initialize()
+        self.assertFalse((self.root / "text-private").exists())
+
+        # A database with a valid identity but missing business schema remains
+        # a well-identified target; the source reports an incomplete scan
+        # instead of treating it as an empty memory store.
+        missing_schema = self.root / "missing-schema.db"
+        self.backend_for(missing_schema)
+        with closing(sqlite3.connect(str(missing_schema))) as conn:
+            conn.execute("DROP TABLE docs")
+            conn.commit()
         self.install(
             scope="global",
-            db_path=text_file,
-            private_name="text-private",
-            anchor_name="text-anchor",
+            db_path=missing_schema,
+            private_name="missing-schema-private",
+            anchor_name="missing-schema-anchor",
         )
-        self.assertFalse(self.source.scan("global").complete)
+        missing_scan = self.source.scan("global")
+        self.assertFalse(missing_scan.complete)
+        self.assertEqual(missing_scan.documents, ())
 
     def test_missing_database_refuses_binding_and_never_creates_files(self):
         missing = self.root / "absent" / "memory.db"
@@ -1427,6 +1546,44 @@ class RuntimeLifecycleTests(SQLiteTestBase):
 
 
 class OutageAndReplacementTests(SQLiteTestBase):
+    @contextmanager
+    def _change_during_identity_resolution(self):
+        replacement = self.root / "resolution-replacement.db"
+        parked = self.root / "resolution-original.db"
+        self.backend_for(replacement)
+        self.seed_doc(
+            "different",
+            "preference",
+            "global",
+            "fixture",
+            "OTHER-ONLY。",
+            path=replacement,
+        )
+        read_generation = sqlite_source_module._sqlite_generation_from_file
+        self.assertNotEqual(
+            read_generation(self.db_path),
+            read_generation(replacement),
+        )
+        os.replace(self.db_path, parked)
+        os.replace(replacement, self.db_path)
+        reads = []
+
+        def restore_after_first_read(path):
+            generation = read_generation(path)
+            if not reads:
+                os.replace(parked, self.db_path)
+            reads.append(generation)
+            return generation
+
+        with mock.patch.object(
+            sqlite_source_module,
+            "_sqlite_generation_from_file",
+            restore_after_first_read,
+        ):
+            yield
+        self.assertTrue(reads)
+        self.assertTrue(self.db_path.exists())
+
     def _issue_baseline_grant(self):
         self.seed_doc("doc-p1", "preference", "global", "回复语言", "OUTAGE-P1-内容。")
         self.seed_doc("doc-p2", "preference", "global", "评审结构", "OUTAGE-P2-内容。")
@@ -1523,6 +1680,7 @@ class OutageAndReplacementTests(SQLiteTestBase):
             item_ids=ids,
         )
         before_identity = sqlite_target_identity(self.db_path, "global")
+        before_inode = self.db_path.stat().st_ino
 
         replacement = self.root / "in-place-replacement.db"
         self.backend_for(replacement)
@@ -1538,31 +1696,72 @@ class OutageAndReplacementTests(SQLiteTestBase):
             sqlite3.connect(self.db_path)
         ) as target_db:
             source_db.backup(target_db)
+            self.assertFalse(target_db.in_transaction)
+            self.assertEqual(self.db_path.stat().st_ino, before_inode)
 
-        after_identity = sqlite_target_identity(self.db_path, "global")
-        self.assertNotEqual(after_identity.physical_id, before_identity.physical_id)
+            # The committed generation is visible in WAL while the destination
+            # connection remains open.  Old credentials, pending approvals and
+            # trusted trial reads must all stop without waiting for close().
+            after_identity = sqlite_target_identity(self.db_path, "global")
+            self.assertNotEqual(after_identity.physical_id, before_identity.physical_id)
+            with self.assertRaises(TargetReplaced):
+                self.store.read_verified()
+            rejected = self.mcp_call(runtime, issued["app_token"])
+            self.assertEqual(rejected.status, 401)
+            self.assertEqual(rejected.data, {"error": "unauthorized"})
+            self.assertNotIn("IN-PLACE-REPLACEMENT", rejected.raw)
+            self.assertNotIn("OUTAGE-P1", rejected.raw)
+            with self.assertRaises(GrantFailure) as approval_failure:
+                self.grants.owner_decide(
+                    self.owner,
+                    pending["request_id"],
+                    "approve",
+                    item_ids=ids,
+                    manifest_version=pending_preview.manifest_version,
+                    preview_version=pending_preview.preview_version,
+                    duration_hours=24,
+                    expected_epoch=pending_preview.epoch,
+                )
+            self.assertEqual(approval_failure.exception.status, 409)
+            with self.assertRaises(GrantFailure) as trial_failure:
+                self.owner_service.trial_grant(self.owner, issued["grant_id"])
+            self.assertIn(trial_failure.exception.status, (409, 503))
+
+        # Closing the writer does not repair or revive the old binding.
         with self.assertRaises(TargetReplaced):
             self.store.read_verified()
-        rejected = self.mcp_call(runtime, issued["app_token"])
-        self.assertEqual(rejected.status, 401)
-        self.assertEqual(rejected.data, {"error": "unauthorized"})
-        self.assertNotIn("IN-PLACE-REPLACEMENT", rejected.raw)
-        self.assertNotIn("OUTAGE-P1", rejected.raw)
-        with self.assertRaises(GrantFailure) as approval_failure:
-            self.grants.owner_decide(
-                self.owner,
-                pending["request_id"],
-                "approve",
-                item_ids=ids,
-                manifest_version=pending_preview.manifest_version,
-                preview_version=pending_preview.preview_version,
-                duration_hours=24,
-                expected_epoch=pending_preview.epoch,
-            )
-        self.assertEqual(approval_failure.exception.status, 409)
-        with self.assertRaises(GrantFailure) as trial_failure:
-            self.owner_service.trial_grant(self.owner, issued["grant_id"])
-        self.assertIn(trial_failure.exception.status, (409, 503))
+        self.assertEqual(self.mcp_call(runtime, issued["app_token"]).status, 401)
+
+        # A trusted owner rebind accepts only newly authorized replacement
+        # content; the revoked grant and pending approval stay invalid.
+        self.store.rebind_target(self.store.read().epoch)
+        self.assertEqual(self.store.read().requests, {})
+        self.assertEqual(self.store.read().grants, {})
+        new_request, new_preview = self.all_available(token)
+        new_ids = [entry.item_id for entry in new_preview.available_items]
+        self.assertEqual(
+            {entry.text for entry in new_preview.available_items},
+            {"IN-PLACE-REPLACEMENT。"},
+        )
+        selected = self.grants.owner_preview(self.owner, new_request["request_id"], item_ids=new_ids)
+        self.grants.owner_decide(
+            self.owner,
+            new_request["request_id"],
+            "approve",
+            item_ids=new_ids,
+            manifest_version=selected.manifest_version,
+            preview_version=selected.preview_version,
+            duration_hours=24,
+            expected_epoch=selected.epoch,
+        )
+        fresh = self.grants.exchange_grant(
+            new_request["request_id"], new_request["claim_code"], token
+        ).body
+        ready = self.mcp_call(runtime, fresh["app_token"])
+        self.assertEqual(ready.status, 200)
+        self.assertEqual(ready.data["result"]["structuredContent"]["status"], "ready")
+        self.assertIn("IN-PLACE-REPLACEMENT", ready.raw)
+        self.assertNotIn("OUTAGE-P1", ready.raw)
 
     def test_same_path_replacement_fails_closed_and_requires_owner_rebind(self):
         token, issued, runtime, ids = self._issue_baseline_grant()
@@ -1655,6 +1854,353 @@ class OutageAndReplacementTests(SQLiteTestBase):
         for forbidden in ("OUTAGE-P1-内容", "OUTAGE-P2-内容"):
             self.assertNotIn(forbidden, fresh_result.raw)
 
+    def test_observed_replacement_stays_invalid_after_reopen_and_original_restore(self):
+        token, issued, runtime, ids = self._issue_baseline_grant()
+        pending = self.create_grant_request(token, "inst-durable-pending", "Claude Code")
+        pending_preview = self.grants.owner_preview(
+            self.owner,
+            pending["request_id"],
+            item_ids=ids,
+        )
+        original_backup = self.root / "original-generation.db"
+        replacement = self.root / "independent-generation.db"
+        with closing(sqlite3.connect(str(self.db_path))) as source, closing(
+            sqlite3.connect(str(original_backup))
+        ) as target:
+            source.backup(target)
+        self.backend_for(replacement)
+        self.seed_doc(
+            "doc-replacement",
+            "preference",
+            "global",
+            "独立替换库",
+            "INDEPENDENT-REPLACEMENT。",
+            path=replacement,
+        )
+        with closing(sqlite3.connect(str(replacement))) as source, closing(
+            sqlite3.connect(str(self.db_path))
+        ) as target:
+            source.backup(target)
+
+        self.assertEqual(self.mcp_call(runtime, issued["app_token"]).status, 401)
+        self.assertTrue(self.store.read().target_invalidated)
+
+        reopened = StateStore(
+            self.private,
+            anchor_dir=self.anchor,
+            clock=self.clock,
+            target_provider=self.target_provider,
+        )
+        self.assertTrue(reopened.read().target_invalidated)
+        with closing(sqlite3.connect(str(original_backup))) as source, closing(
+            sqlite3.connect(str(self.db_path))
+        ) as target:
+            source.backup(target)
+        with self.assertRaises(TargetReplaced):
+            reopened.read_verified()
+        self.assertEqual(self.mcp_call(runtime, issued["app_token"]).status, 401)
+        with self.assertRaises(GrantFailure) as preview:
+            self.grants.owner_preview(self.owner, pending["request_id"], item_ids=ids)
+        self.assertEqual((preview.exception.status, preview.exception.code), (409, "target_mismatch"))
+        with self.assertRaises(GrantFailure) as approval:
+            self.grants.owner_decide(
+                self.owner,
+                pending["request_id"],
+                "approve",
+                item_ids=ids,
+                manifest_version=pending_preview.manifest_version,
+                preview_version=pending_preview.preview_version,
+                duration_hours=24,
+                expected_epoch=pending_preview.epoch,
+            )
+        self.assertEqual((approval.exception.status, approval.exception.code), (409, "target_mismatch"))
+
+    def test_observed_deletion_restore_requires_controlled_rebind(self):
+        token, issued, runtime, _ids = self._issue_baseline_grant()
+        backup = self.root / "before-deletion.db"
+        with closing(sqlite3.connect(str(self.db_path))) as source, closing(
+            sqlite3.connect(str(backup))
+        ) as target:
+            source.backup(target)
+
+        self.assertEqual(self.delete_doc("doc-p1"), 200)
+        partial = self.mcp_call(runtime, issued["app_token"]).data["result"]["structuredContent"]
+        self.assertEqual(partial["status"], "partial")
+        self.assertNotIn("OUTAGE-P1-内容", json.dumps(partial, ensure_ascii=False))
+
+        with closing(sqlite3.connect(str(backup))) as source, closing(
+            sqlite3.connect(str(self.db_path))
+        ) as target:
+            source.backup(target)
+        restored = self.mcp_call(runtime, issued["app_token"])
+        self.assertEqual(restored.status, 401)
+        self.assertNotIn("OUTAGE-P1-内容", restored.raw)
+        self.assertTrue(self.store.read().target_invalidated)
+
+        old_binding = self.store.read().target
+        rebound = self.store.rebind_target(self.store.read().epoch)
+        self.assertNotEqual(rebound.target_id, old_binding.target_id)
+        self.assertFalse(self.store.read().target_invalidated)
+        self.assertEqual(self.mcp_call(runtime, issued["app_token"]).status, 401)
+        self.assertEqual(self.store.read().grants, {})
+
+        request, preview = self.all_available(
+            token,
+            app_instance_id="inst-after-rebind",
+            app_label="Claude Code",
+        )
+        self.assertEqual(
+            {entry.text for entry in preview.available_items},
+            {"OUTAGE-P1-内容。", "OUTAGE-P2-内容。"},
+        )
+        self.assertEqual(self.store.read().requests[request["request_id"]]["status"], "pending")
+
+    def test_first_replacement_observed_by_approval_is_persisted(self):
+        token, issued, runtime, ids = self._issue_baseline_grant()
+        pending = self.create_grant_request(token, "inst-approval-observes", "Claude Code")
+        pending_preview = self.grants.owner_preview(
+            self.owner,
+            pending["request_id"],
+            item_ids=ids,
+        )
+        original_backup = self.root / "approval-original.db"
+        replacement = self.root / "approval-replacement.db"
+        with closing(sqlite3.connect(str(self.db_path))) as source, closing(
+            sqlite3.connect(str(original_backup))
+        ) as target:
+            source.backup(target)
+        self.backend_for(replacement)
+        self.seed_doc(
+            "doc-replacement",
+            "preference",
+            "global",
+            "替换库",
+            "APPROVAL-REPLACEMENT。",
+            path=replacement,
+        )
+        with closing(sqlite3.connect(str(replacement))) as source, closing(
+            sqlite3.connect(str(self.db_path))
+        ) as target:
+            source.backup(target)
+
+        with self.assertRaises(GrantFailure) as approval:
+            self.grants.owner_decide(
+                self.owner,
+                pending["request_id"],
+                "approve",
+                item_ids=ids,
+                manifest_version=pending_preview.manifest_version,
+                preview_version=pending_preview.preview_version,
+                duration_hours=24,
+                expected_epoch=pending_preview.epoch,
+            )
+        self.assertEqual((approval.exception.status, approval.exception.code), (409, "target_mismatch"))
+        self.assertTrue(self.store.read().target_invalidated)
+
+        with closing(sqlite3.connect(str(original_backup))) as source, closing(
+            sqlite3.connect(str(self.db_path))
+        ) as target:
+            source.backup(target)
+        self.assertEqual(self.mcp_call(runtime, issued["app_token"]).status, 401)
+        with self.assertRaises(GrantFailure) as retried:
+            self.grants.owner_decide(
+                self.owner,
+                pending["request_id"],
+                "approve",
+                item_ids=ids,
+                manifest_version=pending_preview.manifest_version,
+                preview_version=pending_preview.preview_version,
+                duration_hours=24,
+                expected_epoch=pending_preview.epoch,
+            )
+        self.assertEqual((retried.exception.status, retried.exception.code), (409, "target_mismatch"))
+
+    def test_concurrent_observation_retry_never_returns_restored_backup(self):
+        _, issued, runtime, _ = self._issue_baseline_grant()
+        saved = self.root / "concurrent-saved.db"
+        backup_sqlite(self.db_path, saved)
+        self.delete_doc("doc-p1")
+        original = self.source._scan_snapshot
+        observed_versions = []
+
+        def interleave(snapshot, scope, deadline):
+            if not observed_versions:
+                observed_versions.append(snapshot.target_observation_revision)
+                peer = SQLiteMemorySource(self.store, self.db_path)
+                with ThreadPoolExecutor(max_workers=1) as worker:
+                    self.assertTrue(worker.submit(peer.scan, scope).result(timeout=4).complete)
+                observed_versions.append(self.store.read().target_observation_revision)
+                backup_sqlite(saved, self.db_path)
+            return original(snapshot, scope, deadline)
+
+        with mock.patch.object(self.source, "_scan_snapshot", interleave):
+            response = self.mcp_call(runtime, issued["app_token"])
+        self.assertGreater(observed_versions[1], observed_versions[0])
+        self.assertEqual(response.status, 401)
+        self.assertNotIn("OUTAGE-P1", response.raw)
+
+    def test_concurrent_deletion_is_retried_and_tombstoned(self):
+        _, issued, runtime, _ = self._issue_baseline_grant()
+        self.seed_doc("extra", "preference", "global", "fixture", "EXTRA。")
+        saved = self.root / "concurrent-delete.db"
+        backup_sqlite(self.db_path, saved)
+        original = self.source._scan_snapshot
+        observed_versions = []
+
+        def interleave(snapshot, scope, deadline):
+            if not observed_versions:
+                observed_versions.append(snapshot.target_observation_revision)
+                peer = SQLiteMemorySource(self.store, self.db_path)
+                with ThreadPoolExecutor(max_workers=1) as worker:
+                    self.assertTrue(worker.submit(peer.scan, scope).result(timeout=4).complete)
+                observed_versions.append(self.store.read().target_observation_revision)
+                self.delete_doc("doc-p1")
+            return original(snapshot, scope, deadline)
+
+        with mock.patch.object(self.source, "_scan_snapshot", interleave):
+            first = self.mcp_call(runtime, issued["app_token"])
+        self.assertGreater(observed_versions[1], observed_versions[0])
+        self.assertEqual(first.status, 200)
+        self.assertNotIn("OUTAGE-P1", first.raw)
+        backup_sqlite(saved, self.db_path)
+        for _ in range(2):
+            after_restore = self.mcp_call(runtime, issued["app_token"])
+            self.assertEqual(after_restore.status, 401)
+            self.assertNotIn("OUTAGE-P1", after_restore.raw)
+
+    def test_end_of_scan_physical_replacement_persists_invalidation(self):
+        _, issued, runtime, _ = self._issue_baseline_grant()
+        replacement = self.root / "end-scan-replacement.db"
+        parked = self.root / "end-scan-parked.db"
+        self.backend_for(replacement)
+        original = self.source._load_rows
+
+        def swap_after_rows(*args, **kwargs):
+            rows = original(*args, **kwargs)
+            os.replace(self.db_path, parked)
+            os.replace(replacement, self.db_path)
+            return rows
+
+        with mock.patch.object(self.source, "_load_rows", swap_after_rows):
+            result = self.source.scan("global")
+        self.assertFalse(result.complete)
+        self.assertEqual(result.reason, "target_changed")
+        os.replace(parked, self.db_path)
+        response = self.mcp_call(runtime, issued["app_token"])
+        self.assertEqual(response.status, 401)
+        self.assertNotIn("OUTAGE-P1", response.raw)
+
+    def test_scope_only_edit_and_unrelated_deletion_do_not_invalidate(self):
+        self.seed_doc("side", "project", "Personal", "fixture", "SIDE。")
+        _, issued, runtime, _ = self._issue_baseline_grant()
+        before = self.get_doc("doc-p1")
+        self.update_doc("doc-p1", before["title"], "temporarily unscoped")
+        self.delete_doc("side")
+        partial = self.mcp_call(runtime, issued["app_token"])
+        self.assertNotIn("OUTAGE-P1", partial.raw)
+        self.assertIsNotNone(self.get_doc("doc-p1"))
+        self.update_doc("doc-p1", before["title"], before["content"])
+        recovered = self.mcp_call(runtime, issued["app_token"])
+        self.assertFalse(self.store.read().target_invalidated)
+        self.assertEqual(recovered.data["result"]["structuredContent"]["status"], "ready")
+        self.assertIn("OUTAGE-P1", recovered.raw)
+
+    def test_replacement_between_stat_and_open_invalidates_binding(self):
+        _, issued, runtime, _ = self._issue_baseline_grant()
+        replacement = self.root / "stat-open-replacement.db"
+        parked = self.root / "stat-open-original.db"
+        self.backend_for(replacement)
+        original_connect = sqlite3.connect
+        original_scan = self.source._scan_snapshot
+        before_open_inodes = []
+
+        def swap_before_connect(*args, **kwargs):
+            before_open_inodes.append(self.db_path.stat().st_ino)
+            os.replace(parked, self.db_path)
+            return original_connect(*args, **kwargs)
+
+        def interleave(*args, **kwargs):
+            os.replace(self.db_path, parked)
+            os.replace(replacement, self.db_path)
+            with mock.patch.object(sqlite3, "connect", swap_before_connect):
+                return original_scan(*args, **kwargs)
+
+        with mock.patch.object(self.source, "_scan_snapshot", interleave):
+            first = self.mcp_call(runtime, issued["app_token"])
+        self.assertTrue(before_open_inodes)
+        self.assertNotIn("OUTAGE-P1", first.raw)
+        self.assertTrue(self.store.read().target_invalidated)
+        second = self.mcp_call(runtime, issued["app_token"])
+        self.assertEqual(second.status, 401)
+        self.assertNotIn("OUTAGE-P1", second.raw)
+
+    def test_tombstone_survives_intermediate_same_id_revision(self):
+        _, issued, runtime, _ = self._issue_baseline_grant()
+        original = self.root / "tombstone-original.db"
+        changed = self.root / "tombstone-changed.db"
+        backup_sqlite(self.db_path, original)
+        backup_sqlite(original, changed)
+        before = self.get_doc("doc-p1")
+        self.update_doc(
+            "doc-p1",
+            before["title"],
+            before["content"].replace("OUTAGE-P1", "INTERMEDIATE"),
+            path=changed,
+        )
+        self.delete_doc("doc-p1")
+        deleted = self.mcp_call(runtime, issued["app_token"])
+        self.assertNotIn("OUTAGE-P1", deleted.raw)
+        lifecycle = self.store.read().requests["_target_lifecycle"]
+        self.assertEqual(len(lifecycle["deleted_rows"]), 1)
+
+        backup_sqlite(changed, self.db_path)
+        intermediate = self.mcp_call(runtime, issued["app_token"])
+        self.assertNotIn("INTERMEDIATE", intermediate.raw)
+        self.assertEqual(
+            len(self.store.read().requests["_target_lifecycle"]["deleted_rows"]),
+            1,
+        )
+        backup_sqlite(original, self.db_path)
+        for _ in range(2):
+            restored = self.mcp_call(runtime, issued["app_token"])
+            self.assertEqual(restored.status, 401)
+            self.assertNotIn("OUTAGE-P1", restored.raw)
+
+    def test_identity_resolution_replacement_during_authentication(self):
+        _, issued, runtime, _ = self._issue_baseline_grant()
+        with self._change_during_identity_resolution():
+            first = self.mcp_call(runtime, issued["app_token"])
+        self.assertEqual(first.status, 401)
+        self.assertNotIn("OUTAGE-P1", first.raw)
+        self.assertNotIn("OTHER-ONLY", first.raw)
+        self.assertTrue(self.store.read().target_invalidated)
+        self.assertEqual(self.mcp_call(runtime, issued["app_token"]).status, 401)
+
+    def test_identity_resolution_replacement_during_grant_creation(self):
+        device, issued, runtime, _ = self._issue_baseline_grant()
+        with self._change_during_identity_resolution():
+            with self.assertRaises(GrantFailure) as failed:
+                self.create_grant_request(device, "inst-during-resolution", "fixture")
+        self.assertEqual((failed.exception.status, failed.exception.code), (409, "target_mismatch"))
+        self.assertTrue(self.store.read().target_invalidated)
+        self.assertEqual(self.mcp_call(runtime, issued["app_token"]).status, 401)
+
+    def test_identity_resolution_replacement_during_pairing_creation(self):
+        self._issue_baseline_grant()
+        installation_id = self.store.read().installation.installation_id
+        with self._change_during_identity_resolution():
+            with self.assertRaises(PairingFailure) as failed:
+                self.pairing.create_pairing(
+                    "fixture",
+                    installation_id,
+                    "synthetic-source",
+                )
+        self.assertEqual(
+            (failed.exception.status, failed.exception.code),
+            (409, "target_mismatch"),
+        )
+        self.assertTrue(self.store.read().target_invalidated)
+
 
 class IsolationAndPackagingTests(SQLiteTestBase):
     def test_isolated_subprocess_imports_no_sqlite_until_sqlite_source_and_no_network(self):
@@ -1696,12 +2242,13 @@ from pathlib import Path
 from onemem_connect import SQLiteMemorySource, SQLiteTargetProvider, StateStore
 root = Path(sys.argv[1])
 db = root / "memory.db"
+from server import SQLiteBackend
+SQLiteBackend({"MEMORY_BACKEND": "sqlite", "MEMORY_DB_PATH": str(db)})
 conn = sqlite3.connect(str(db))
 title = "[L1-Pref] 隔离偏好"
 content = ("# " + title + "\n\n"
            "> Type: preference | Scope: global | Status: active | Updated: 2026-01-01\n"
            "> Tags: [] | Source-Agent: unknown\n\nISOLATED-SQLITE-PREFERENCE。\n")
-conn.execute("CREATE TABLE docs (id TEXT PRIMARY KEY, title TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)")
 conn.execute("INSERT INTO docs VALUES (?,?,?,?,?)", ("d1", title, content, "2026-01-01", "2026-01-01"))
 conn.commit()
 conn.close()

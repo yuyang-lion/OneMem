@@ -34,7 +34,7 @@ import stat
 import threading
 import time
 from types import MappingProxyType
-from typing import Any, Callable, Dict, Iterator, Mapping, MutableMapping, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, Mapping, MutableMapping, Optional, Tuple
 import unicodedata
 import weakref
 
@@ -60,6 +60,10 @@ TARGET_BACKENDS = frozenset({"sqlite", "weknora"})
 _ANCHOR_FORMAT = "onemem-connect-rollback-anchor"
 _SERVICE_AUTHORITY_FORMAT = "onemem-connect-service-authority"
 _SERVICE_AUTHORITY_VERSION = 2
+_TARGET_LIFECYCLE_KEY = "_target_lifecycle"
+_TARGET_OBSERVATION_LIMIT = 1024
+_TARGET_TOMBSTONE_LIMIT = 512
+_TARGET_INVALIDATION_REASONS = frozenset({"replaced", "rollback"})
 _STATE_FILENAME = "connect-state.json"
 _LOCK_FILENAME = "connect-state.lock"
 _ANCHOR_FILENAME = "rollback-anchor.json"
@@ -497,6 +501,8 @@ class StateSnapshot:
     grants: Mapping[str, Any]
     requests: Mapping[str, Any]
     updated_at: datetime
+    target_invalidated: bool = False
+    target_observation_revision: int = 0
 
 
 @dataclass(frozen=True)
@@ -637,6 +643,100 @@ def _parse_datetime(value: Any) -> datetime:
         raise StateCorrupt() from None
 
 
+def _validate_digest_mapping(value: Any, maximum: int) -> Dict[str, str]:
+    if type(value) is not dict or len(value) > maximum:
+        raise StateCorrupt()
+    for key, digest in value.items():
+        if (
+            type(key) is not str
+            or _HEX64_RE.fullmatch(key) is None
+            or type(digest) is not str
+            or _HEX64_RE.fullmatch(digest) is None
+        ):
+            raise StateCorrupt()
+    return value
+
+
+def _validate_tombstones(value: Any, maximum: int) -> None:
+    if type(value) is not list or len(value) > maximum:
+        raise StateCorrupt()
+    seen = set()
+    for item in value:
+        if type(item) is not list or len(item) != 2:
+            raise StateCorrupt()
+        row_id, content_digest = item
+        if (
+            type(row_id) is not str
+            or _HEX64_RE.fullmatch(row_id) is None
+            or type(content_digest) is not str
+            or _HEX64_RE.fullmatch(content_digest) is None
+        ):
+            raise StateCorrupt()
+        pair = (row_id, content_digest)
+        if pair in seen:
+            raise StateCorrupt()
+        seen.add(pair)
+
+
+def _validate_target_lifecycle(state: Dict[str, Any]) -> None:
+    requests = state["requests"]
+    if _TARGET_LIFECYCLE_KEY not in requests:
+        return
+    target = state["target"]
+    lifecycle = _require_exact_keys(
+        requests[_TARGET_LIFECYCLE_KEY],
+        (
+            "target_id",
+            "binding_version",
+            "physical_id_digest",
+            "scope",
+            "observation_revision",
+            "observed_doc_ids",
+            "observed_rows",
+            "deleted_rows",
+            "invalidated_at",
+            "invalidation_reason",
+        ),
+    )
+    if (
+        lifecycle["target_id"] != target["target_id"]
+        or lifecycle["binding_version"] != target["binding_version"]
+        or lifecycle["physical_id_digest"] != target["physical_id_digest"]
+        or lifecycle["scope"] != target["scope"]
+    ):
+        raise StateCorrupt()
+    observation_revision = lifecycle["observation_revision"]
+    if type(observation_revision) is not int or observation_revision < 0:
+        raise StateCorrupt()
+    observed_doc_ids = lifecycle["observed_doc_ids"]
+    observed_rows = _validate_digest_mapping(
+        lifecycle["observed_rows"],
+        _TARGET_OBSERVATION_LIMIT,
+    )
+    if type(observed_doc_ids) is not list or len(observed_doc_ids) != len(observed_rows):
+        raise StateCorrupt()
+    for doc_id in observed_doc_ids:
+        if (
+            type(doc_id) is not str
+            or not doc_id
+            or len(doc_id) > 256
+            or any(ord(char) < 32 or ord(char) == 127 for char in doc_id)
+        ):
+            raise StateCorrupt()
+    if len(set(observed_doc_ids)) != len(observed_doc_ids):
+        raise StateCorrupt()
+    _validate_tombstones(lifecycle["deleted_rows"], _TARGET_TOMBSTONE_LIMIT)
+    invalidated_at = lifecycle["invalidated_at"]
+    reason = lifecycle["invalidation_reason"]
+    if invalidated_at is None:
+        if reason is not None:
+            raise StateCorrupt()
+    else:
+        _parse_datetime(invalidated_at)
+        if reason not in _TARGET_INVALIDATION_REASONS:
+            raise StateCorrupt()
+
+
 def _validate_state(state: Any) -> Dict[str, Any]:
     if type(state) is not dict:
         raise StateCorrupt()
@@ -753,6 +853,7 @@ def _validate_state(state: Any) -> Dict[str, Any]:
 
     if type(state["grants"]) is not dict or type(state["requests"]) is not dict:
         raise StateCorrupt()
+    _validate_target_lifecycle(state)
     return state
 
 
@@ -832,6 +933,7 @@ def _parse_service_authority(data: bytes) -> Dict[str, Any]:
 def _snapshot(state: Dict[str, Any]) -> StateSnapshot:
     installation = state["installation"]
     target = state["target"]
+    lifecycle = state["requests"].get(_TARGET_LIFECYCLE_KEY)
     devices: Dict[str, DeviceRecord] = {}
     for device_id, raw in state["devices"].items():
         devices[device_id] = DeviceRecord(
@@ -870,6 +972,12 @@ def _snapshot(state: Dict[str, Any]) -> StateSnapshot:
         grants=_freeze_json(state["grants"]),
         requests=_freeze_json(state["requests"]),
         updated_at=_parse_utc(state["updated_at"]),
+        target_invalidated=(
+            lifecycle is not None and lifecycle["invalidated_at"] is not None
+        ),
+        target_observation_revision=(
+            lifecycle["observation_revision"] if lifecycle is not None else 0
+        ),
     )
 
 
@@ -962,6 +1070,127 @@ class StateStore:
         """Return the store's UTC time (or normalize an explicit test time)."""
 
         return self._now(value)
+
+    @staticmethod
+    def _lifecycle_for_state(
+        state: Dict[str, Any],
+        *,
+        create: bool = False,
+    ) -> Optional[Dict[str, Any]]:
+        lifecycle = state["requests"].get(_TARGET_LIFECYCLE_KEY)
+        if lifecycle is None and create:
+            target = state["target"]
+            lifecycle = {
+                "target_id": target["target_id"],
+                "binding_version": target["binding_version"],
+                "physical_id_digest": target["physical_id_digest"],
+                "scope": target["scope"],
+                "observation_revision": 0,
+                "observed_doc_ids": [],
+                "observed_rows": {},
+                "deleted_rows": [],
+                "invalidated_at": None,
+                "invalidation_reason": None,
+            }
+            state["requests"][_TARGET_LIFECYCLE_KEY] = lifecycle
+        return lifecycle
+
+    @staticmethod
+    def _mark_target_invalidated(
+        state: Dict[str, Any],
+        *,
+        reason: str,
+        now: datetime,
+    ) -> None:
+        if reason not in _TARGET_INVALIDATION_REASONS:
+            raise ValueError("invalid target invalidation reason")
+        lifecycle = StateStore._lifecycle_for_state(state, create=True)
+        assert lifecycle is not None
+        if lifecycle["invalidated_at"] is None:
+            lifecycle["invalidated_at"] = _format_utc(now)
+            lifecycle["invalidation_reason"] = reason
+
+    @staticmethod
+    def _lifecycle_target_matches(
+        state: Mapping[str, Any],
+        snapshot: StateSnapshot,
+    ) -> bool:
+        target = state["target"]
+        return (
+            target["target_id"] == snapshot.target.target_id
+            and target["binding_version"] == snapshot.target.binding_version
+            and target["physical_id_digest"] == snapshot.target.physical_id_digest
+            and target["scope"] == snapshot.target.scope
+        )
+
+    def _persist_target_invalidation(
+        self,
+        snapshot: StateSnapshot,
+        *,
+        reason: str = "replaced",
+    ) -> None:
+        """Persist a confirmed binding mismatch in the private state store."""
+
+        if snapshot.target_invalidated:
+            return
+        self._guard_directory_permissions()
+        state_exists = self._path_exists(self.state_path)
+        anchor_exists = self._path_exists(self.anchor_path)
+        if not state_exists and not anchor_exists:
+            raise StateNotEnabled()
+        if not self._path_exists(self.private_dir):
+            raise StateRecoveryRequired()
+        self._check_private_dir(self.private_dir, StateRecoveryRequired)
+        if not state_exists:
+            raise StateRecoveryRequired()
+        if not self._path_exists(self.lock_path):
+            raise StateRecoveryRequired()
+        self._ensure_service_ownership()
+        with self._lock(exclusive=True, create=False):
+            self._verify_service_ownership(required=True)
+            state, original_state, _anchor = self._read_locked()
+            if not self._lifecycle_target_matches(state, snapshot):
+                return
+            existing = self._lifecycle_for_state(state)
+            if existing is not None and existing["invalidated_at"] is not None:
+                return
+            candidate = copy.deepcopy(state)
+            transaction_now = self._now()
+            self._mark_target_invalidated(candidate, reason=reason, now=transaction_now)
+            candidate["epoch"] = state["epoch"] + 1
+            candidate["updated_at"] = _format_utc(transaction_now)
+            _validate_state(candidate)
+            self._verify_service_ownership(required=True)
+            self._commit(candidate, original_state=original_state)
+
+    def invalidate_target_binding(
+        self,
+        snapshot: StateSnapshot,
+        *,
+        reason: str = "replaced",
+    ) -> None:
+        """Persist invalidation only if ``snapshot`` still names the bound target."""
+
+        self._persist_target_invalidation(snapshot, reason=reason)
+
+    def observed_target_doc_ids(self, snapshot: StateSnapshot) -> Tuple[str, ...]:
+        """Return the bounded doc-ID references currently tracked for rollback."""
+
+        if not isinstance(snapshot, StateSnapshot):
+            raise ValueError("snapshot must be a StateSnapshot")
+        if snapshot.target_invalidated:
+            raise TargetReplaced()
+        lifecycle = snapshot.requests.get(_TARGET_LIFECYCLE_KEY)
+        if lifecycle is None:
+            return ()
+        if (
+            lifecycle.get("target_id") != snapshot.target.target_id
+            or lifecycle.get("binding_version") != snapshot.target.binding_version
+            or lifecycle.get("physical_id_digest") != snapshot.target.physical_id_digest
+            or lifecycle.get("scope") != snapshot.target.scope
+        ):
+            raise StateCorrupt()
+        return tuple(lifecycle.get("observed_doc_ids", ()))
 
     def _service_mode(self) -> str:
         return "process" if self._process_local_service else "shared"
@@ -1715,6 +1944,8 @@ class StateStore:
                 identity = resolve_until(effective)
             else:
                 identity = self._target_provider()
+        except TargetReplaced:
+            raise
         except Exception:
             raise TargetIdentityUnavailable() from None
         if not isinstance(identity, TargetIdentity):
@@ -1751,7 +1982,11 @@ class StateStore:
         if not hmac.compare_digest(physical_digest, expected_digest):
             raise TargetReplaced()
 
-    def capture_target_identity(self) -> TargetIdentity:
+    def capture_target_identity(
+        self,
+        *,
+        snapshot: Optional[StateSnapshot] = None,
+    ) -> TargetIdentity:
         """Resolve the target identity without holding the state lock.
 
         Callers that need a target check during a transaction must resolve the
@@ -1760,7 +1995,13 @@ class StateStore:
         lookups outside authorization write locks.
         """
 
-        return self._resolve_target_identity()
+        try:
+            return self._resolve_target_identity()
+        except TargetReplaced:
+            # Only invalidate the binding observed before the provider call.
+            if snapshot is not None:
+                self._persist_target_invalidation(snapshot)
+            raise
 
     def verify_resolved_target(
         self,
@@ -1769,12 +2010,18 @@ class StateStore:
     ) -> TargetRecord:
         """Compare an already-resolved identity without doing I/O."""
 
-        self._verify_identity_against_bound(
-            snapshot.target.backend,
-            snapshot.target.scope,
-            snapshot.target.physical_id_digest,
-            identity,
-        )
+        if snapshot.target_invalidated:
+            raise TargetReplaced()
+        try:
+            self._verify_identity_against_bound(
+                snapshot.target.backend,
+                snapshot.target.scope,
+                snapshot.target.physical_id_digest,
+                identity,
+            )
+        except TargetReplaced:
+            self._persist_target_invalidation(snapshot)
+            raise
         return snapshot.target
 
     def verify_target(
@@ -1788,12 +2035,18 @@ class StateStore:
         if self._target_provider is None:
             raise TargetIdentityUnavailable()
         current = snapshot or self.read()
-        self._verify_bound_target(
-            current.target.backend,
-            current.target.scope,
-            current.target.physical_id_digest,
-            deadline=deadline,
-        )
+        if current.target_invalidated:
+            raise TargetReplaced()
+        try:
+            self._verify_bound_target(
+                current.target.backend,
+                current.target.scope,
+                current.target.physical_id_digest,
+                deadline=deadline,
+            )
+        except TargetReplaced:
+            self._persist_target_invalidation(current)
+            raise
         return current.target
 
     def verify_target_state(self, state: Mapping[str, Any]) -> None:
@@ -1808,12 +2061,19 @@ class StateStore:
         if type(state) is not dict or type(state.get("target")) is not dict:
             raise StateCorrupt()
         target = state["target"]
+        lifecycle = state.get("requests", {}).get(_TARGET_LIFECYCLE_KEY)
+        if lifecycle is not None and lifecycle["invalidated_at"] is not None:
+            raise TargetReplaced()
+        snapshot = _snapshot(state)
         try:
             self._verify_bound_target(
                 target["backend"],
                 target["scope"],
                 target["physical_id_digest"],
             )
+        except TargetReplaced:
+            self._persist_target_invalidation(snapshot)
+            raise
         except KeyError:
             raise StateCorrupt() from None
 
@@ -1827,6 +2087,9 @@ class StateStore:
         if type(state) is not dict or type(state.get("target")) is not dict:
             raise StateCorrupt()
         target = state["target"]
+        lifecycle = state.get("requests", {}).get(_TARGET_LIFECYCLE_KEY)
+        if lifecycle is not None and lifecycle["invalidated_at"] is not None:
+            raise TargetReplaced()
         try:
             self._verify_identity_against_bound(
                 target["backend"],
@@ -1836,6 +2099,151 @@ class StateStore:
             )
         except KeyError:
             raise StateCorrupt() from None
+
+    def observe_target_rows(
+        self,
+        snapshot: StateSnapshot,
+        observed_rows: Mapping[str, str],
+        *,
+        observed_doc_ids: Iterable[str],
+        present_prior_row_hashes: Iterable[str],
+    ) -> bool:
+        """Record opaque row fingerprints and reject deleted-row resurrection.
+
+        A normal update keeps the same hashed row identity and therefore does
+        not invalidate the binding when its content is edited or reverted.  A
+        row is tombstoned only when the same read transaction proves that its
+        known document ID no longer exists in ``docs``.  Reappearance of that
+        same identity/content is a rollback signal and permanently invalidates
+        the current binding until the owner performs a controlled rebind.
+
+        Tracking is intentionally bounded.  Above the private-state budget the
+        source does not maintain a partial history; that recovery boundary is
+        resolved through the same explicit owner rebind.
+
+        Returns ``False`` instead of silently accepting a stale SQLite
+        snapshot when another scan has advanced the observation revision.
+        """
+
+        if not isinstance(snapshot, StateSnapshot):
+            raise ValueError("snapshot must be a StateSnapshot")
+        if not isinstance(observed_rows, Mapping) or len(observed_rows) > _TARGET_OBSERVATION_LIMIT:
+            return True
+        current_rows = dict(observed_rows)
+        _validate_digest_mapping(current_rows, _TARGET_OBSERVATION_LIMIT)
+        if not isinstance(observed_doc_ids, (list, tuple)):
+            raise ValueError("observed_doc_ids must be a sequence")
+        current_doc_ids = list(observed_doc_ids)
+        if (
+            len(current_doc_ids) != len(current_rows)
+            or len(current_doc_ids) > _TARGET_OBSERVATION_LIMIT
+            or len(set(current_doc_ids)) != len(current_doc_ids)
+        ):
+            raise ValueError("observed_doc_ids does not match observed_rows")
+        for doc_id in current_doc_ids:
+            if (
+                type(doc_id) is not str
+                or not doc_id
+                or len(doc_id) > 256
+                or any(ord(char) < 32 or ord(char) == 127 for char in doc_id)
+            ):
+                raise ValueError("invalid observed document id")
+        present_hashes = set(present_prior_row_hashes)
+        if (
+            len(present_hashes) > _TARGET_OBSERVATION_LIMIT
+            or any(
+                type(digest) is not str or _HEX64_RE.fullmatch(digest) is None
+                for digest in present_hashes
+            )
+        ):
+            raise ValueError("invalid present row hashes")
+        if snapshot.target_invalidated:
+            raise TargetReplaced()
+        self._guard_directory_permissions()
+        state_exists = self._path_exists(self.state_path)
+        anchor_exists = self._path_exists(self.anchor_path)
+        if not state_exists and not anchor_exists:
+            raise StateNotEnabled()
+        if not self._path_exists(self.private_dir):
+            raise StateRecoveryRequired()
+        self._check_private_dir(self.private_dir, StateRecoveryRequired)
+        if not state_exists:
+            raise StateRecoveryRequired()
+        if not self._path_exists(self.lock_path):
+            raise StateRecoveryRequired()
+        self._ensure_service_ownership()
+        with self._lock(exclusive=True, create=False):
+            self._verify_service_ownership(required=True)
+            state, original_state, _anchor = self._read_locked()
+            if not self._lifecycle_target_matches(state, snapshot):
+                raise TargetReplaced()
+            lifecycle = self._lifecycle_for_state(state)
+            if lifecycle is not None and lifecycle["invalidated_at"] is not None:
+                raise TargetReplaced()
+            if lifecycle is not None:
+                if lifecycle["observation_revision"] != snapshot.target_observation_revision:
+                    # A concurrent scan already recorded a newer observation.
+                    # Reject this snapshot so the source can retry with fresh
+                    # state and a new SQLite transaction.
+                    return False
+            transaction_now = self._now()
+            old_rows = {} if lifecycle is None else lifecycle["observed_rows"]
+            deleted_rows = [] if lifecycle is None else lifecycle["deleted_rows"]
+            old_doc_ids = [] if lifecycle is None else lifecycle["observed_doc_ids"]
+
+            deleted_pairs = {
+                (item[0], item[1])
+                for item in deleted_rows
+            }
+            resurrection = any(
+                (row_id, content_digest) in deleted_pairs
+                for row_id, content_digest in current_rows.items()
+            )
+            if resurrection:
+                candidate = copy.deepcopy(state)
+                self._mark_target_invalidated(
+                    candidate,
+                    reason="rollback",
+                    now=transaction_now,
+                )
+                candidate["epoch"] = state["epoch"] + 1
+                candidate["updated_at"] = _format_utc(transaction_now)
+                _validate_state(candidate)
+                self._verify_service_ownership(required=True)
+                self._commit(candidate, original_state=original_state)
+                raise TargetReplaced()
+
+            next_deleted = [list(item) for item in deleted_rows]
+            for row_id, content_digest in old_rows.items():
+                if row_id not in current_rows and row_id not in present_hashes:
+                    pair = (row_id, content_digest)
+                    if pair not in deleted_pairs:
+                        next_deleted.append([row_id, content_digest])
+                        deleted_pairs.add(pair)
+            while len(next_deleted) > _TARGET_TOMBSTONE_LIMIT:
+                next_deleted.pop(0)
+
+            if (
+                old_rows == current_rows
+                and deleted_rows == next_deleted
+                and old_doc_ids == current_doc_ids
+            ):
+                return True
+            candidate = copy.deepcopy(state)
+            candidate_lifecycle = self._lifecycle_for_state(candidate, create=True)
+            assert candidate_lifecycle is not None
+            candidate_lifecycle["observation_revision"] = (
+                (0 if lifecycle is None else lifecycle["observation_revision"]) + 1
+            )
+            candidate_lifecycle["observed_doc_ids"] = current_doc_ids
+            candidate_lifecycle["observed_rows"] = current_rows
+            candidate_lifecycle["deleted_rows"] = next_deleted
+            candidate["epoch"] = state["epoch"] + 1
+            candidate["updated_at"] = _format_utc(transaction_now)
+            _validate_state(candidate)
+            self._verify_service_ownership(required=True)
+            self._commit(candidate, original_state=original_state)
+            return True
 
     def _fresh_state(self, identity: TargetIdentity, now: datetime) -> Dict[str, Any]:
         state_id = _new_identifier("sta")
@@ -2058,7 +2466,28 @@ class StateStore:
                 raise StateConflict(expected_epoch, state["epoch"])
             transaction_now = self._mutation_now(now)
             candidate = copy.deepcopy(state)
-            result = change(candidate, transaction_now)
+            try:
+                result = change(candidate, transaction_now)
+            except TargetReplaced:
+                # The target was confirmed to be different from the binding.
+                # Commit only the private invalidation marker before returning
+                # the original failure, so a later restoration of the old
+                # database cannot make the binding valid again.
+                existing = self._lifecycle_for_state(state)
+                if existing is not None and existing["invalidated_at"] is not None:
+                    raise
+                invalidated = copy.deepcopy(state)
+                self._mark_target_invalidated(
+                    invalidated,
+                    reason="replaced",
+                    now=transaction_now,
+                )
+                invalidated["epoch"] = expected_epoch + 1
+                invalidated["updated_at"] = _format_utc(transaction_now)
+                _validate_state(invalidated)
+                self._verify_service_ownership(required=True)
+                self._commit(invalidated, original_state=original_state)
+                raise
             _assert_core_unchanged(state, candidate)
             candidate["epoch"] = expected_epoch + 1
             candidate["updated_at"] = _format_utc(transaction_now)
@@ -2078,7 +2507,9 @@ class StateStore:
 
         ``change`` receives the mutable raw candidate while the lock is held.
         The installation and target binding cannot be changed here.  A raised
-        exception discards the candidate; the epoch advances only on commit.
+        exception discards the candidate.  The sole exception is a confirmed
+        ``TargetReplaced``: a fresh copy of the original state commits only the
+        persistent invalidation marker before the failure is re-raised.
         """
 
         return self._run_transaction(expected_epoch, lambda state, _now: change(state), now=now)

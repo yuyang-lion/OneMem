@@ -70,9 +70,55 @@ REVIEW_REMINDER_MAX_PAGES = 100
 REVIEW_REMINDER_SECONDS = 60
 REVIEW_STALE_DAYS = 90
 REVIEW_ARCHIVE_TAGS = frozenset({"closed", "completed", "obsolete", "superseded", "已结项", "已废弃", "已替换"})
+_SQLITE_TARGET_IDENTITY_TABLE = "_onemem_target_identity"
 PROJECT_SCAN_LIMIT = 1000
 PROJECT_SQLITE_SCOPE_LIMIT = 10000
 PROJECT_INDEX_MATCH_LIMIT = 100
+
+
+def _validate_sqlite_target_identity_table(conn):
+    rows = conn.execute(
+        "SELECT type, tbl_name, sql FROM main.sqlite_schema WHERE name = ?",
+        (_SQLITE_TARGET_IDENTITY_TABLE,),
+    ).fetchall()
+    if len(rows) != 1 or rows[0][0] != "table" or rows[0][1] != _SQLITE_TARGET_IDENTITY_TABLE:
+        raise RuntimeError("SQLite target identity metadata is invalid")
+    raw_sql = rows[0][2]
+    if not isinstance(raw_sql, str):
+        raise RuntimeError("SQLite target identity metadata is invalid")
+    normalized = (
+        re.sub(r"\s+", "", raw_sql)
+        .replace('"', "")
+        .replace("`", "")
+        .replace("[", "")
+        .replace("]", "")
+        .lower()
+    )
+    expected = (
+        "createtable_onemem_target_identity("
+        "singletonintegerprimarykeycheck(singleton=1),"
+        "generationtextnotnull"
+        ")"
+    )
+    if normalized != expected:
+        raise RuntimeError("SQLite target identity metadata is invalid")
+    columns = conn.execute(
+        "PRAGMA main.table_info(" + _SQLITE_TARGET_IDENTITY_TABLE + ")"
+    ).fetchall()
+    if (
+        len(columns) != 2
+        or tuple(columns[0])[:6] != (0, "singleton", "INTEGER", 0, None, 1)
+        or tuple(columns[1])[:6] != (1, "generation", "TEXT", 1, None, 0)
+    ):
+        raise RuntimeError("SQLite target identity metadata is invalid")
+    related = conn.execute(
+        "SELECT type FROM main.sqlite_schema WHERE tbl_name = ? AND type IN ('index', 'trigger')",
+        (_SQLITE_TARGET_IDENTITY_TABLE,),
+    ).fetchall()
+    if related:
+        raise RuntimeError("SQLite target identity metadata is invalid")
+
+
 PROJECT_INDEX_SECONDS = 1.5
 PROJECT_INDEX_DETAIL_RESERVE = 10
 PROJECT_RERANK_LIMIT = 30
@@ -1310,6 +1356,11 @@ class SQLiteBackend:
                 "original_doc_id TEXT PRIMARY KEY, title TEXT NOT NULL, "
                 "content TEXT NOT NULL, archived_at TEXT NOT NULL)"
             )
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS " + _SQLITE_TARGET_IDENTITY_TABLE + " ("
+                "singleton INTEGER PRIMARY KEY CHECK(singleton = 1), "
+                "generation TEXT NOT NULL)"
+            )
             self.fts = True
             try:
                 conn.execute(
@@ -1318,6 +1369,28 @@ class SQLiteBackend:
             except self.driver.OperationalError:
                 self.fts = False  # FTS5/trigram unavailable -> LIKE fallback
             conn.commit()
+            _validate_sqlite_target_identity_table(conn)
+            identity_rows = conn.execute(
+                "SELECT singleton, generation FROM main." + _SQLITE_TARGET_IDENTITY_TABLE
+            ).fetchall()
+            if not identity_rows:
+                conn.execute(
+                    "INSERT OR IGNORE INTO main." + _SQLITE_TARGET_IDENTITY_TABLE
+                    + " (singleton, generation) VALUES (1, ?)",
+                    (secrets.token_hex(32),),
+                )
+                conn.commit()
+                identity_rows = conn.execute(
+                    "SELECT singleton, generation FROM main." + _SQLITE_TARGET_IDENTITY_TABLE
+                ).fetchall()
+            if (
+                len(identity_rows) != 1
+                or type(identity_rows[0][0]) is not int
+                or identity_rows[0][0] != 1
+                or type(identity_rows[0][1]) is not str
+                or re.fullmatch(r"[0-9a-f]{64}", identity_rows[0][1]) is None
+            ):
+                raise RuntimeError("SQLite target identity metadata is invalid")
             application_id = int(conn.execute("PRAGMA application_id").fetchone()[0])
             user_version = int(conn.execute("PRAGMA user_version").fetchone()[0])
             binding_changed = False

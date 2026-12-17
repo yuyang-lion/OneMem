@@ -629,11 +629,32 @@ class PairingFlowTests(PairingTestBase):
         self.assert_error(response, 410, "pairing_consumed", consumed["request_id"])
         self.assertEqual(len(self.store.read().devices), 1)
 
-    def test_resend_cancels_previous_request_before_creating_a_new_code(self):
+    def test_same_source_does_not_cancel_without_private_request_proof(self):
         first = self.create(source="synthetic-resend-source")
         self.approve(first["request_id"], first["user_code"])
         second = self.create(source="synthetic-resend-source")
         self.assertNotEqual(first["user_code"], second["user_code"])
+        self.assertEqual(self.raw_state()["requests"][first["request_id"]]["status"], "approved")
+        self.assertEqual(self.raw_state()["requests"][second["request_id"]]["status"], "pending")
+
+        wrong_code = self.api(
+            "POST",
+            "/requests/cancel",
+            payload={"request_id": first["request_id"]},
+            bearer="pdc_" + "x" * 43,
+            source="synthetic-resend-source",
+        )
+        self.assert_error(wrong_code, 401, "invalid_device_code", first["request_id"])
+        self.assertEqual(self.raw_state()["requests"][first["request_id"]]["status"], "approved")
+
+        cancelled = self.api(
+            "POST",
+            "/requests/cancel",
+            payload={"request_id": first["request_id"]},
+            bearer=first["device_code"],
+            source="synthetic-resend-source",
+        )
+        self.assertEqual(cancelled.status, 204)
         self.assertEqual(self.raw_state()["requests"][first["request_id"]]["status"], "cancelled")
         old_exchange = self.api(
             "POST",
@@ -770,7 +791,14 @@ class PairingFlowTests(PairingTestBase):
             view for view in self.service.owner_pending(self.owner)
             if view.request_id == replacement["request_id"]
         ][0]
-        self.create(source="synthetic-preview-epoch")
+        cancelled = self.api(
+            "POST",
+            "/requests/cancel",
+            payload={"request_id": replacement["request_id"]},
+            bearer=replacement["device_code"],
+            source="synthetic-preview-epoch",
+        )
+        self.assertEqual(cancelled.status, 204)
         with self.assertRaises(PairingFailure) as conflict:
             self.approve(
                 replacement["request_id"],

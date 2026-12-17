@@ -22,10 +22,12 @@ from .state import (
     DeviceRecord,
     StateConflict,
     StateCorrupt,
+    StateSnapshot,
     StateStore,
     TargetBindingError,
     TargetIdentity,
     TargetIdentityUnavailable,
+    TargetReplaced,
     normalize_utc,
 )
 
@@ -295,9 +297,13 @@ class PairingService:
         kept.sort()
         buckets[bucket] = [_format_time(moment) for moment in kept]
 
-    def _capture_target_identity(self, request_id: Optional[str]) -> TargetIdentity:
+    def _capture_target_identity(
+        self,
+        request_id: Optional[str],
+        snapshot: StateSnapshot,
+    ) -> TargetIdentity:
         try:
-            return self._store.capture_target_identity()
+            return self._store.capture_target_identity(snapshot=snapshot)
         except TargetIdentityUnavailable:
             raise PairingFailure("target_unavailable", 503, request_id) from None
         except TargetBindingError:
@@ -313,6 +319,10 @@ class PairingService:
             raise PairingFailure("target_unavailable", 503, request_id)
         try:
             self._store.verify_resolved_target_state(state, identity)
+        except TargetReplaced:
+            # Let StateStore.mutate commit the durable invalidation marker
+            # before the pairing API maps this to a stable conflict response.
+            raise
         except TargetIdentityUnavailable:
             raise PairingFailure("target_unavailable", 503, request_id) from None
         except TargetBindingError:
@@ -343,7 +353,7 @@ class PairingService:
                 # Target lookup may be a slow remote call.  Resolve it before
                 # taking the state write lock and compare the immutable result
                 # with the transaction candidate inside the lock.
-                identity = self._capture_target_identity(target_request_id)
+                identity = self._capture_target_identity(target_request_id, snapshot)
 
             def apply(candidate: Dict[str, Any]) -> Any:
                 if identity is not None:
@@ -354,6 +364,8 @@ class PairingService:
                 result = self._store.mutate(epoch, apply)
             except _ReturnWithoutWrite as stopped:
                 return stopped.value
+            except TargetReplaced:
+                raise PairingFailure("target_mismatch", 409, target_request_id) from None
             except StateConflict:
                 continue
             value = result.value
@@ -424,14 +436,6 @@ class PairingService:
             new_epoch = epoch + 1
             now_text = _format_time(now)
             self._expire_pairings(state, now, new_epoch)
-            for _old_id, record in self._pairing_records(requests):
-                if self._status(record) in _ACTIVE_STATUSES and hmac.compare_digest(
-                    record.get("source_digest", ""), source_digest
-                ):
-                    record["status"] = "cancelled"
-                    record["cancelled_at"] = now_text
-                    record["cancel_reason"] = "superseded"
-                    record["updated_epoch"] = new_epoch
             raw_user_code, user_code_digest = self._new_user_code(requests, now)
             user_code = _format_user_code(raw_user_code)
             device_code = "pdc_" + secrets.token_urlsafe(32)

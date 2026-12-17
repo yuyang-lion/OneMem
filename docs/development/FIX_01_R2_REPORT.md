@@ -12,8 +12,8 @@
 | 本轮复审基线 | `55eba81f8f8bfc56de75cb04788a34dfa8d95193`（FIX-01 首轮交付） |
 | 原始架构审查基线 | `b6c423629ea75983197ca60e814ffd9a9a563f09` |
 | 修复分支 | `codex/fix-01-auth-security`（未推送、未合并） |
-| 本轮代码与测试提交 | `5a88dab88e8e93bde08f855655c53a4d80b427a7` |
-| 本轮代码差异 | `git diff 55eba81f8f8bfc56de75cb04788a34dfa8d95193..5a88dab88e8e93bde08f855655c53a4d80b427a7` |
+| 本轮代码与测试提交 | `5a88dab88e8e93bde08f855655c53a4d80b427a7`；`309880f` 仅清理 `deadline.py` 末尾空白 |
+| 本轮代码差异 | `git diff 55eba81f8f8bfc56de75cb04788a34dfa8d95193..309880f` |
 | 完整复审差异 | `git diff b6c423629ea75983197ca60e814ffd9a9a563f09..HEAD` |
 
 复审文件来自只读工作树 `/Users/fanfan/.codex/worktrees/ddd7/OneMem/docs/development/`：
@@ -216,11 +216,12 @@
 
 - 上一轮审查版本：`55eba81f8f8bfc56de75cb04788a34dfa8d95193`
 - 本轮代码与测试提交：`5a88dab88e8e93bde08f855655c53a4d80b427a7`
+- 末尾空白清理提交：`309880f`
 - 分支：`codex/fix-01-auth-security`（未推送、未合并）
 - 本轮实现差异：
 
 ```bash
-git diff 55eba81f8f8bfc56de75cb04788a34dfa8d95193..5a88dab88e8e93bde08f855655c53a4d80b427a7
+git diff 55eba81f8f8bfc56de75cb04788a34dfa8d95193..309880f
 ```
 
 - 完整独立复审差异：

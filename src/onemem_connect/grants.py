@@ -84,6 +84,13 @@ class GrantFailure(ConnectStateError):
         super().__init__(code)
 
 
+class GrantTargetUnavailable(ConnectStateError):
+    """The grant is locally active, but its global target cannot be verified."""
+
+    code = "target_unavailable"
+    default_message = "memory target could not be verified"
+
+
 @dataclass(frozen=True)
 class ManifestEntry:
     """One owner-previewable statement supplied by the trusted manifest provider."""
@@ -1588,7 +1595,7 @@ class GrantsService:
         try:
             snapshot = self._store.read()
             now = self._now()
-            context = self._authenticated_app_context(
+            self._authenticated_app_context(
                 snapshot, digest, now, required_capability
             )
             try:
@@ -1619,19 +1626,41 @@ class GrantsService:
             try:
                 self._store.verify_target(snapshot)
             except TargetIdentityUnavailable:
-                pass
+                # Authorization may still be valid while the global target is
+                # temporarily unavailable.  Recheck local revocation/expiry
+                # first, then report a distinct unavailable state so callers
+                # discard already-assembled content instead of sending it.
+                fresh = self._store.read()
+                self._context_for_current_grant(fresh, context, self._now())
+                raise GrantTargetUnavailable()
             except TargetBindingError:
                 raise AuthenticationError() from None
             # The target check can block on a remote backend.  Always compare
             # against a new local snapshot after it returns.  This is the
-            # final authorization boundary before response construction.
+            # earliest failure signal; StateStore.commit_delivery is the
+            # ordered boundary shared with revocation.
             fresh = self._store.read()
             self._context_for_current_grant(fresh, context, self._now())
             return context
+        except GrantTargetUnavailable:
+            raise
         except AuthenticationError:
             raise
         except ConnectStateError:
             raise AuthenticationError() from None
+        except Exception:
+            raise AuthenticationError() from None
+
+    def commit_delivery(self, context: GrantAccessContext) -> GrantAccessContext:
+        """Atomically order local authorization with the response handoff."""
+
+        def validate(snapshot: StateSnapshot) -> GrantAccessContext:
+            return self._context_for_current_grant(snapshot, context, self._now())
+
+        try:
+            return self._store.commit_delivery(validate)
+        except AuthenticationError:
+            raise
         except Exception:
             raise AuthenticationError() from None
 

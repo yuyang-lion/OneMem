@@ -21,10 +21,12 @@ import re
 import time
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
+from .deadline import effective_deadline
 from .grants import (
     ApprovedItem,
     GrantAccessContext,
     GrantFailure,
+    GrantTargetUnavailable,
     GrantsService,
     ManifestEntry,
     ManifestSnapshot,
@@ -602,7 +604,7 @@ class SourceManifestProvider:
         return normalize_utc(self._clock())
 
     def _scan(self, scope: str) -> SourceScan:
-        deadline = time.monotonic() + self.deadline_seconds
+        deadline = effective_deadline(seconds=self.deadline_seconds)
         self.scan_count += 1
         try:
             scan = self.source.scan(scope, deadline=deadline)
@@ -881,35 +883,53 @@ class BootstrapService:
     def _now(self) -> datetime:
         return normalize_utc(self._clock())
 
-    def _execute(self, context: GrantAccessContext, max_chars: int, event_name: str) -> Dict[str, Any]:
+    def _execute(
+        self,
+        context: GrantAccessContext,
+        max_chars: int,
+        event_name: str,
+        *,
+        target_outage_returns_unavailable: bool,
+    ) -> Dict[str, Any]:
         started = time.monotonic()
+        target_unavailable = False
         try:
             self.grants.revalidate_grant(context)
-        except Exception:
-            raise
-        try:
-            built = self.provider.current_for(context)
-        except SourceUnavailable:
-            result = unavailable_bootstrap_result()
-        except TargetIdentityUnavailable:
-            # The store is momentarily missing or unreadable; return no
-            # content and allow a retry on the same valid grant after recovery.
-            result = unavailable_bootstrap_result()
-        except (GrantFailure, ConnectStateError):
-            raise
-        except Exception:
+        except GrantTargetUnavailable:
+            if not target_outage_returns_unavailable:
+                raise GrantFailure("target_unavailable", 503) from None
+            target_unavailable = True
+        if target_unavailable:
             result = unavailable_bootstrap_result()
         else:
-            result = render_bootstrap_result(
-                context,
-                built,
-                now=self._now(),
-                max_chars=max_chars,
-                policy_version=self.policy_version,
-            )
-        # Never return computed text after a revocation, expiry or rebind that
-        # happened while the source was being read.
-        self.grants.revalidate_grant(context)
+            try:
+                built = self.provider.current_for(context)
+            except SourceUnavailable:
+                result = unavailable_bootstrap_result()
+            except TargetIdentityUnavailable:
+                # The store is momentarily missing or unreadable; return no
+                # content and allow a retry on the same valid grant after recovery.
+                result = unavailable_bootstrap_result()
+            except (GrantFailure, ConnectStateError):
+                raise
+            except Exception:
+                result = unavailable_bootstrap_result()
+            else:
+                result = render_bootstrap_result(
+                    context,
+                    built,
+                    now=self._now(),
+                    max_chars=max_chars,
+                    policy_version=self.policy_version,
+                )
+            # Never return computed text after a revocation, expiry or rebind
+            # that happened while the source was being read.
+            try:
+                self.grants.revalidate_grant(context)
+            except GrantTargetUnavailable:
+                if not target_outage_returns_unavailable:
+                    raise GrantFailure("target_unavailable", 503) from None
+                result = unavailable_bootstrap_result()
         latency = _latency_bucket(time.monotonic() - started)
         self.grants.record_read_event(
             context.grant_id,
@@ -921,7 +941,12 @@ class BootstrapService:
 
     def handle_tool(self, context: GrantAccessContext, arguments: Dict[str, Any]) -> Dict[str, Any]:
         max_chars = validate_tool_arguments(arguments)
-        return self._execute(context, max_chars, "bootstrap.call")
+        return self._execute(
+            context,
+            max_chars,
+            "bootstrap.call",
+            target_outage_returns_unavailable=True,
+        )
 
     def owner_trial(
         self,
@@ -932,7 +957,12 @@ class BootstrapService:
     ) -> Dict[str, Any]:
         validated = _validate_max_chars(max_chars)
         context = self.grants.owner_trial_context(owner_context, grant_id)
-        return self._execute(context, validated, "bootstrap.trial")
+        return self._execute(
+            context,
+            validated,
+            "bootstrap.trial",
+            target_outage_returns_unavailable=False,
+        )
 
     handle = handle_tool
 

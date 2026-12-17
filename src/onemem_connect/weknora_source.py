@@ -25,6 +25,7 @@ from .bootstrap import (
     SourceScan,
     SourceUnavailable,
 )
+from .deadline import effective_deadline
 from .source_mapping import (
     SOURCE_BODY_LIMIT,
     SOURCE_KEY_LIMIT,
@@ -61,6 +62,23 @@ _DEFAULT_MAIN_KEYS = (
     "WEKNORA_VERIFY_SSL",
 )
 _PLACEHOLDERS = ("replace-with-your", "your-weknora-host")
+_REVISION_EVIDENCE_KEYS = (
+    "updated_at",
+    "updated_time",
+    "updatedAt",
+    "modified_at",
+    "modifiedAt",
+    "version",
+    "revision",
+    "content_hash",
+    "contentHash",
+    "hash",
+    "checksum",
+    "sha256",
+    "md5",
+    "etag",
+    "file_hash",
+)
 
 
 class _IncompleteScan(Exception):
@@ -346,7 +364,37 @@ class WeKnoraMemorySource(MemorySource):
         return hashlib.sha256(encoded).hexdigest()
 
     @staticmethod
-    def _catalog_row_version_evidence(row: Dict[str, Any], kb_id: str) -> bool:
+    def _version_evidence(source: Dict[str, Any]) -> Dict[str, Any]:
+        evidence: Dict[str, Any] = {}
+        metadata = source.get("metadata")
+        containers = [("", source)]
+        if isinstance(metadata, dict):
+            containers.append(("metadata.", metadata))
+        for prefix, container in containers:
+            for key in _REVISION_EVIDENCE_KEYS:
+                value = container.get(key)
+                if (
+                    value is not None
+                    and type(value) is not bool
+                    and type(value) in (str, int, float)
+                    and value != ""
+                ):
+                    evidence[prefix + key] = value
+        content = None
+        if isinstance(metadata, dict) and type(metadata.get("content")) is str:
+            content = metadata["content"]
+        elif type(source.get("content")) is str:
+            content = source["content"]
+        if content is not None:
+            evidence["content_sha256"] = hashlib.sha256(content.encode("utf-8")).hexdigest()
+        if type(source.get("title")) is str:
+            evidence["title"] = source["title"]
+        if type(source.get("knowledge_base_id")) is str:
+            evidence["knowledge_base_id"] = source["knowledge_base_id"]
+        return evidence
+
+    @classmethod
+    def _catalog_row_version_evidence(cls, row: Dict[str, Any], kb_id: str) -> bool:
         """Return true only when a list row can prove its original is stable.
 
         Inline original Markdown is direct evidence.  When the catalog omits
@@ -362,34 +410,44 @@ class WeKnoraMemorySource(MemorySource):
             and type(metadata.get("content")) is str
         ):
             return True
-        candidates = [row]
-        if isinstance(metadata, dict):
-            candidates.append(metadata)
-        revision_keys = (
-            "updated_at",
-            "updated_time",
-            "updatedAt",
-            "modified_at",
-            "modifiedAt",
-            "version",
-            "revision",
-            "content_hash",
-            "contentHash",
-            "hash",
-            "checksum",
-            "sha256",
-            "md5",
-            "etag",
-            "file_hash",
+        evidence = cls._version_evidence(row)
+        return any(
+            key == "content_sha256"
+            or key in _REVISION_EVIDENCE_KEYS
+            or (
+                key.startswith("metadata.")
+                and key[len("metadata."):] in _REVISION_EVIDENCE_KEYS
+            )
+            for key in evidence
         )
-        for candidate in candidates:
-            for key in revision_keys:
-                value = candidate.get(key)
-                if value is None or type(value) is bool:
-                    continue
-                if type(value) in (str, int, float) and value != "":
-                    return True
-        return False
+
+    @classmethod
+    def _versions_compatible(
+        cls,
+        catalog_row: Dict[str, Any],
+        original: Dict[str, Any],
+    ) -> bool:
+        catalog_evidence = cls._version_evidence(catalog_row)
+        original_evidence = original.get("_version_evidence")
+        if not isinstance(original_evidence, dict):
+            original_evidence = cls._version_evidence(original)
+        shared = set(catalog_evidence).intersection(original_evidence)
+        revision_shared = {
+            key for key in shared
+            if key == "content_sha256"
+            or key in _REVISION_EVIDENCE_KEYS
+            or (
+                key.startswith("metadata.")
+                and key[len("metadata."):] in _REVISION_EVIDENCE_KEYS
+            )
+        }
+        if not revision_shared:
+            # A title or knowledge-base match alone says nothing about the
+            # document revision.  Without a shared comparable revision field,
+            # the pair cannot prove that directory and original describe the
+            # same version.
+            return False
+        return all(catalog_evidence[key] == original_evidence[key] for key in shared)
 
     def _now(self) -> datetime:
         return normalize_utc(self._clock())
@@ -532,6 +590,7 @@ class WeKnoraMemorySource(MemorySource):
             "content": content,
             "updated_at": row.get("updated_at"),
             "knowledge_base_id": kb_id,
+            "_version_evidence": WeKnoraMemorySource._version_evidence(row),
         }
 
     def _detail_original(
@@ -572,6 +631,7 @@ class WeKnoraMemorySource(MemorySource):
             "content": content,
             "updated_at": detail.get("updated_at"),
             "knowledge_base_id": kb_id,
+            "_version_evidence": WeKnoraMemorySource._version_evidence(detail),
         }, detail_reads
 
     def _scan_bound(
@@ -619,6 +679,7 @@ class WeKnoraMemorySource(MemorySource):
                     raise _IncompleteScan("catalog_unavailable")
                 initial_fingerprints[row["id"]] = self._catalog_row_fingerprint(row)
             documents_with_original = []
+            originals_by_id = {}
             unverified_ids = set()
             for row in catalog_rows:
                 if time.monotonic() >= discovery_limit:
@@ -626,6 +687,7 @@ class WeKnoraMemorySource(MemorySource):
                 original = self._inline_original(row, kb_id)
                 if original is not None:
                     documents_with_original.append(original)
+                    originals_by_id[row["id"]] = original
                     continue
                 kind, original, detail_reads = self._detail_original(
                     main,
@@ -641,6 +703,7 @@ class WeKnoraMemorySource(MemorySource):
                     continue
                 if original is not None:
                     documents_with_original.append(original)
+                    originals_by_id[row["id"]] = original
 
             legacy = self._legacy_server()
             try:
@@ -656,9 +719,14 @@ class WeKnoraMemorySource(MemorySource):
                 record for record in initial_records
                 if record.get("type") in BOOTSTRAP_ELIGIBLE_TYPES
             ]
+            eligible_ids = {record["doc_id"] for record in eligible_records}
+            initial_records_by_id = {
+                record["doc_id"]: record for record in initial_records
+            }
             final_records_by_id = {
                 record["doc_id"]: record for record in initial_records
             }
+            final_originals_by_id = {}
             changed_ids = set()
             for initial_record in eligible_records:
                 if time.monotonic() >= final_detail_limit:
@@ -672,6 +740,7 @@ class WeKnoraMemorySource(MemorySource):
                 )
                 if kind != "document" or original is None:
                     raise _IncompleteScan("catalog_changed")
+                final_originals_by_id[initial_record["doc_id"]] = original
                 if time.monotonic() >= final_detail_limit:
                     raise _IncompleteScan("deadline")
                 try:
@@ -735,10 +804,12 @@ class WeKnoraMemorySource(MemorySource):
                     )
                     if kind == "foreign":
                         final_records_by_id.pop(doc_id, None)
+                        final_originals_by_id.pop(doc_id, None)
                         changed_ids.add(doc_id)
                         continue
                     if kind != "document" or original is None:
                         raise _IncompleteScan("catalog_changed")
+                final_originals_by_id[doc_id] = original
                 try:
                     parsed, _raw = parse_source_records(
                         [original], bound_scope, legacy, deadline=expires_at
@@ -754,6 +825,23 @@ class WeKnoraMemorySource(MemorySource):
                 else:
                     final_records_by_id[doc_id] = parsed[0]
                 changed_ids.add(doc_id)
+
+            # Directory, detail and final catalog evidence must describe the
+            # same version.  If they disagree or expose no shared comparable
+            # revision field, that item is not proven and cannot be returned.
+            # A lifecycle-affecting non-eligible document with this conflict
+            # invalidates overall coverage.
+            for doc_id in sorted(set(initial_records_by_id).intersection(final_rows_by_id)):
+                original = final_originals_by_id.get(doc_id)
+                if original is None:
+                    original = originals_by_id.get(doc_id)
+                if original is None:
+                    continue
+                if not self._versions_compatible(final_rows_by_id[doc_id], original):
+                    if doc_id in eligible_ids:
+                        changed_ids.add(doc_id)
+                    else:
+                        raise _IncompleteScan("catalog_changed")
 
             try:
                 final_current = legacy._current_project_records(
@@ -823,12 +911,22 @@ class WeKnoraMemorySource(MemorySource):
         if type(scope) is not str or not scope:
             raise SourceUnavailable()
         started = time.monotonic()
-        if deadline is None:
+        if deadline is not None and (
+            isinstance(deadline, bool)
+            or not isinstance(deadline, (int, float))
+            or not math.isfinite(deadline)
+        ):
+            raise SourceUnavailable()
+        try:
+            expires_at = effective_deadline(
+                started=started,
+                seconds=self.deadline_seconds,
+                deadline=deadline,
+            )
+        except ValueError:
+            raise SourceUnavailable() from None
+        if expires_at is None:  # pragma: no cover - seconds always supplies one
             expires_at = started + self.deadline_seconds
-        else:
-            if isinstance(deadline, bool) or not isinstance(deadline, (int, float)) or not math.isfinite(deadline):
-                raise SourceUnavailable()
-            expires_at = min(float(deadline), started + self.deadline_seconds)
 
         if time.monotonic() >= expires_at:
             return self._incomplete(self.store.read().target.scope, "deadline")

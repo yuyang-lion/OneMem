@@ -37,6 +37,8 @@ from types import MappingProxyType
 from typing import Any, Callable, Dict, Iterator, Mapping, MutableMapping, Optional, Tuple
 import unicodedata
 
+from .deadline import effective_deadline
+
 try:
     import fcntl  # type: ignore
 except ImportError:  # pragma: no cover - Windows
@@ -193,20 +195,24 @@ class TargetReplaced(TargetBindingError):
 
 
 class ContinuityWitness:
-    """Monotonic high-water marks for state rollback detection.
+    """Monotonic current-generation records for state rollback detection.
 
     Production embedders should provide a protected, backup-excluded local
     store (for example an OS secure store or equivalent monotonic service).
     Methods are called while the state lock is held and therefore must be
     bounded local operations, never long remote network calls.  Only the
-    opaque state identifier and its highest committed epoch are stored; no
-    credentials, target identity or memory content may be passed.
+    opaque installation key, current state identifier and its highest
+    committed epoch are stored; no credentials, target identity or memory
+    content may be passed.
     """
 
-    def observe(self, state_id: str) -> Optional[int]:
+    def observe(self, installation_key: str) -> Optional[Tuple[str, int]]:
         raise NotImplementedError
 
-    def advance(self, state_id: str, epoch: int) -> None:
+    def advance(self, installation_key: str, state_id: str, epoch: int) -> None:
+        raise NotImplementedError
+
+    def replace(self, installation_key: str, state_id: str, epoch: int) -> None:
         raise NotImplementedError
 
 
@@ -220,27 +226,40 @@ class ProcessContinuityWitness(ContinuityWitness):
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._epochs: Dict[str, int] = {}
+        self._current: Dict[str, Tuple[str, int]] = {}
 
-    def observe(self, state_id: str) -> Optional[int]:
+    def observe(self, installation_key: str) -> Optional[Tuple[str, int]]:
         with self._lock:
-            return self._epochs.get(state_id)
+            return self._current.get(installation_key)
 
-    def advance(self, state_id: str, epoch: int) -> None:
+    @staticmethod
+    def _validate(installation_key: str, state_id: str, epoch: int) -> None:
         if (
-            type(state_id) is not str
+            type(installation_key) is not str
+            or not installation_key
+            or type(state_id) is not str
             or not state_id
             or type(epoch) is not int
             or isinstance(epoch, bool)
             or epoch < 1
         ):
             raise ValueError("invalid continuity witness entry")
+
+    def advance(self, installation_key: str, state_id: str, epoch: int) -> None:
+        self._validate(installation_key, state_id, epoch)
         with self._lock:
-            current = self._epochs.get(state_id)
-            if current is not None and epoch < current:
+            current = self._current.get(installation_key)
+            if current is not None and current[0] != state_id:
                 raise StateRollbackDetected()
-            if current is None or epoch > current:
-                self._epochs[state_id] = epoch
+            if current is not None and epoch < current[1]:
+                raise StateRollbackDetected()
+            if current is None or epoch > current[1]:
+                self._current[installation_key] = (state_id, epoch)
+
+    def replace(self, installation_key: str, state_id: str, epoch: int) -> None:
+        self._validate(installation_key, state_id, epoch)
+        with self._lock:
+            self._current[installation_key] = (state_id, epoch)
 
 
 _PROCESS_CONTINUITY_WITNESS = ProcessContinuityWitness()
@@ -715,9 +734,16 @@ class StateStore:
         if continuity_witness is not None and (
             not callable(getattr(continuity_witness, "observe", None))
             or not callable(getattr(continuity_witness, "advance", None))
+            or not callable(getattr(continuity_witness, "replace", None))
         ):
-            raise ValueError("continuity_witness must implement observe and advance")
+            raise ValueError("continuity_witness must implement observe, advance and replace")
         self._continuity_witness = continuity_witness or _PROCESS_CONTINUITY_WITNESS
+        namespace = hashlib.sha256()
+        namespace.update(b"onemem-continuity-space-v1\x00")
+        namespace.update(str(private_resolved).encode("utf-8"))
+        namespace.update(b"\x00")
+        namespace.update(str(anchor_resolved).encode("utf-8"))
+        self._continuity_key = "sha256:" + namespace.hexdigest()
         self.state_path = self.private_dir / _STATE_FILENAME
         self.lock_path = self.private_dir / _LOCK_FILENAME
         self.anchor_path = self.anchor_dir / _ANCHOR_FILENAME
@@ -890,7 +916,7 @@ class StateStore:
         state_id = state["state_id"]
         epoch = state["epoch"]
         try:
-            observed = self._continuity_witness.observe(state_id)
+            observed = self._continuity_witness.observe(self._continuity_key)
         except Exception:
             raise StateRecoveryRequired() from None
         if observed is None:
@@ -900,16 +926,45 @@ class StateStore:
             if state["devices"] or state["grants"] or state["requests"] or epoch != 1:
                 raise StateRecoveryRequired()
             return
-        if type(observed) is not int or isinstance(observed, bool) or observed < 1:
+        if (
+            type(observed) is not tuple
+            or len(observed) != 2
+            or type(observed[0]) is not str
+            or not observed[0]
+            or type(observed[1]) is not int
+            or isinstance(observed[1], bool)
+            or observed[1] < 1
+        ):
             raise StateRecoveryRequired()
-        if observed > epoch:
+        if observed[0] != state_id:
             raise StateRollbackDetected()
-        if observed < epoch:
+        if observed[1] > epoch:
+            raise StateRollbackDetected()
+        if observed[1] < epoch:
             raise StateRecoveryRequired()
 
-    def _advance_continuity(self, state: Dict[str, Any]) -> None:
+    def _verify_empty_continuity(self) -> None:
         try:
-            self._continuity_witness.advance(state["state_id"], state["epoch"])
+            observed = self._continuity_witness.observe(self._continuity_key)
+        except Exception:
+            raise StateRecoveryRequired() from None
+        if observed is not None:
+            raise StateRecoveryRequired()
+
+    def _advance_continuity(self, state: Dict[str, Any], *, generation_change: bool = False) -> None:
+        try:
+            if generation_change:
+                self._continuity_witness.replace(
+                    self._continuity_key,
+                    state["state_id"],
+                    state["epoch"],
+                )
+            else:
+                self._continuity_witness.advance(
+                    self._continuity_key,
+                    state["state_id"],
+                    state["epoch"],
+                )
         except StateRollbackDetected:
             raise StateRecoveryRequired() from None
         except Exception:
@@ -951,18 +1006,48 @@ class StateStore:
         self.verify_target(snapshot, deadline=deadline)
         return snapshot
 
+    def commit_delivery(self, validate: Callable[[StateSnapshot], Any]) -> Any:
+        """Order local authorization validation with the delivery commitment.
+
+        The shared state lock is held only while ``validate`` performs local,
+        bounded checks.  Revocation uses the exclusive lock, so either a
+        revocation commits first and this check sees it, or this check commits
+        first and the response is already ordered as in-transit.  Network
+        reads and socket writes must happen outside this method.
+        """
+
+        state_exists = self._path_exists(self.state_path)
+        anchor_exists = self._path_exists(self.anchor_path)
+        if not state_exists and not anchor_exists:
+            raise StateNotEnabled()
+        if not self._path_exists(self.private_dir):
+            raise StateRecoveryRequired()
+        self._check_private_dir(self.private_dir, StateRecoveryRequired)
+        if not state_exists:
+            raise StateRecoveryRequired()
+        if not self._path_exists(self.lock_path):
+            raise StateRecoveryRequired()
+        with self._lock(exclusive=False, create=False):
+            state, _state_bytes, _anchor_bytes = self._read_locked()
+            return validate(_snapshot(state))
+
     def _resolve_target_identity(self, *, deadline: Optional[float] = None) -> TargetIdentity:
         if self._target_provider is None:
             raise TargetIdentityUnavailable()
+        effective = effective_deadline(deadline=deadline)
+        if effective is not None and time.monotonic() >= effective:
+            raise TargetIdentityUnavailable()
         try:
             resolve_until = getattr(self._target_provider, "resolve_until", None)
-            if deadline is not None and callable(resolve_until):
-                identity = resolve_until(deadline)
+            if effective is not None and callable(resolve_until):
+                identity = resolve_until(effective)
             else:
                 identity = self._target_provider()
         except Exception:
             raise TargetIdentityUnavailable() from None
         if not isinstance(identity, TargetIdentity):
+            raise TargetIdentityUnavailable()
+        if effective is not None and time.monotonic() >= effective:
             raise TargetIdentityUnavailable()
         return identity
 
@@ -1187,7 +1272,13 @@ class StateStore:
                 except OSError:
                     pass
 
-    def _commit(self, state: Dict[str, Any], original_state: Optional[bytes]) -> StateSnapshot:
+    def _commit(
+        self,
+        state: Dict[str, Any],
+        original_state: Optional[bytes],
+        *,
+        generation_change: bool = False,
+    ) -> StateSnapshot:
         state_bytes = _encode_json(state)
         anchor = self._anchor_for(state, state_bytes)
         anchor_bytes = _encode_json(anchor)
@@ -1208,7 +1299,7 @@ class StateStore:
             anchor_replaced = True
             self._fsync_directory(self.private_dir)
             self._fsync_directory(self.anchor_dir)
-            self._advance_continuity(state)
+            self._advance_continuity(state, generation_change=generation_change)
             return _snapshot(state)
         except OSError:
             if state_replaced and not anchor_replaced:
@@ -1257,6 +1348,7 @@ class StateStore:
                 raise AlreadyInitialized()
             if self._path_exists(self.state_path) or self._path_exists(self.anchor_path):
                 raise StateRecoveryRequired()
+            self._verify_empty_continuity()
             state = self._fresh_state(identity, now)
             _validate_state(state)
             return self._commit(state, original_state=None)
@@ -1599,4 +1691,8 @@ class StateStore:
                     original_state = None
             fresh = self._fresh_state(identity, now)
             _validate_state(fresh)
-            return self._commit(fresh, original_state=original_state)
+            return self._commit(
+                fresh,
+                original_state=original_state,
+                generation_change=True,
+            )

@@ -27,6 +27,7 @@ from onemem_connect import (
     PairingFailure,
     PolicyFailure,
     StateCorrupt,
+    StateRecoveryRequired,
     StateStore,
     StateRollbackDetected,
     TargetIdentity,
@@ -958,6 +959,47 @@ class RevocationAndRecoveryTests(AuthTestBase):
         self.assertEqual(context.grant_id, issued["grant_id"])
         self.assertEqual(context.device_id, device.device_id)
         self.assertEqual(context.allowed_item_ids, ("p1",))
+
+    def test_controlled_recovery_rejects_old_app_device_and_pending_snapshot(self):
+        device, token = self.register_device("恢复换代")
+        _request, issued = self.issue_app_token(
+            token, "inst-old-app", "Codex", item_ids=("p1",)
+        )
+        pending = self.create_grant_request(token, "inst-old-pending", "Claude Code")
+        old_state = self.store.state_path.read_bytes()
+        old_anchor = self.store.anchor_path.read_bytes()
+
+        self.store.anchor_path.unlink()
+        with self.assertRaises(StateRecoveryRequired):
+            self.store.read()
+        fresh = self.store.reset_for_recovery(confirm_rebind=True)
+        fresh_state = self.store.state_path.read_bytes()
+        fresh_anchor = self.store.anchor_path.read_bytes()
+
+        self.restore_paired_snapshot(old_state, old_anchor)
+        with self.assertRaises(StateRollbackDetected):
+            self.store.read()
+        with self.assertRaises(AuthenticationError):
+            self.grants.authenticate_app_token(issued["app_token"])
+        with self.assertRaises(StateRollbackDetected):
+            self.store.authenticate_device(token)
+        with self.assertRaises(GrantFailure) as denied_pending:
+            self.grants.exchange_grant(
+                pending["request_id"],
+                pending["claim_code"],
+                token,
+            )
+        self.assertEqual(denied_pending.exception.status, 401)
+
+        # The new generation itself survives a normal reopen; credentials
+        # belonging to the replaced installation remain invalid.
+        self.restore_paired_snapshot(fresh_state, fresh_anchor)
+        self.assertEqual(self.store.read().state_id, fresh.state_id)
+        with self.assertRaises(AuthenticationError):
+            self.grants.authenticate_app_token(issued["app_token"])
+        with self.assertRaises(AuthenticationError):
+            self.store.authenticate_device(token)
+        self.assertIsNotNone(device.device_id)
 
     def test_proven_app_revocation_keeps_other_device_grant_working(self):
         device_a, token_a = self.register_device("应用撤销")

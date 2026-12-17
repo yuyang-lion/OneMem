@@ -37,13 +37,22 @@ class FileContinuityWitness:
         if not self.path.exists():
             return {}
         raw = json.loads(self.path.read_text(encoding="utf-8"))
-        if not isinstance(raw, dict) or raw.get("version") != 1 or not isinstance(raw.get("epochs"), dict):
+        if not isinstance(raw, dict) or raw.get("version") != 2 or not isinstance(raw.get("current"), dict):
             raise ValueError("invalid synthetic witness")
         result = {}
-        for state_id, epoch in raw["epochs"].items():
-            if type(state_id) is not str or type(epoch) is not int or isinstance(epoch, bool) or epoch < 1:
+        for installation_key, record in raw["current"].items():
+            if (
+                type(installation_key) is not str
+                or not isinstance(record, dict)
+                or set(record) != {"state_id", "epoch"}
+                or type(record.get("state_id")) is not str
+                or not record["state_id"]
+                or type(record.get("epoch")) is not int
+                or isinstance(record["epoch"], bool)
+                or record["epoch"] < 1
+            ):
                 raise ValueError("invalid synthetic witness entry")
-            result[state_id] = epoch
+            result[installation_key] = (record["state_id"], record["epoch"])
         return result
 
     @contextmanager
@@ -78,9 +87,15 @@ class FileContinuityWitness:
                             pass
                 os.close(descriptor)
 
-    def _write_unlocked(self, epochs):
+    def _write_unlocked(self, current):
         payload = json.dumps(
-            {"version": 1, "epochs": epochs},
+            {
+                "version": 2,
+                "current": {
+                    key: {"state_id": value[0], "epoch": value[1]}
+                    for key, value in current.items()
+                },
+            },
             ensure_ascii=False,
             sort_keys=True,
             separators=(",", ":"),
@@ -101,16 +116,24 @@ class FileContinuityWitness:
             except FileNotFoundError:
                 pass
 
-    def observe(self, state_id):
+    def observe(self, installation_key):
         with self._locked():
-            return self._read_unlocked().get(state_id)
+            return self._read_unlocked().get(installation_key)
 
-    def advance(self, state_id, epoch):
+    def advance(self, installation_key, state_id, epoch):
         with self._locked():
-            epochs = self._read_unlocked()
-            current = epochs.get(state_id)
-            if current is not None and epoch < current:
+            current = self._read_unlocked()
+            previous = current.get(installation_key)
+            if previous is not None and previous[0] != state_id:
+                raise RuntimeError("synthetic witness detected generation rollback")
+            if previous is not None and epoch < previous[1]:
                 raise RuntimeError("synthetic witness detected rollback")
-            if current is None or epoch > current:
-                epochs[state_id] = epoch
-                self._write_unlocked(epochs)
+            if previous is None or epoch > previous[1]:
+                current[installation_key] = (state_id, epoch)
+                self._write_unlocked(current)
+
+    def replace(self, installation_key, state_id, epoch):
+        with self._locked():
+            current = self._read_unlocked()
+            current[installation_key] = (state_id, epoch)
+            self._write_unlocked(current)

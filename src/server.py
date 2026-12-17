@@ -4236,6 +4236,9 @@ class MCPHTTPHandler(BaseHTTPRequestHandler):
 
     def _send_json(self, status: int, payload: dict, *, no_store: bool = False):
         raw = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        self._send_json_raw(status, raw, no_store=no_store)
+
+    def _send_json_raw(self, status: int, raw: bytes, *, no_store: bool = False):
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(raw)))
@@ -4359,38 +4362,22 @@ class MCPHTTPHandler(BaseHTTPRequestHandler):
         if len(parts) != 2 or parts[0].lower() != "bearer":
             self._send_json(401, {"error": "unauthorized"}, no_store=True)
             return
-        try:
-            session = runtime.authenticate_mcp(parts[1])
-        except Exception:
-            self._send_json(401, {"error": "unauthorized"}, no_store=True)
-            return
-        body = self._read_body(limit=8192)
-        if body is None:
-            self._send_json(413, {"error": "payload_too_large"}, no_store=True)
-            return
-        try:
-            parsed = self._strict_json(body)
-        except (UnicodeDecodeError, json.JSONDecodeError, ValueError, TypeError, RecursionError):
-            self._send_json(
-                400,
-                {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}},
-                no_store=True,
+        from onemem_connect.deadline import request_deadline
+        from onemem_connect.grants import GrantTargetUnavailable
+        from onemem_connect.policy import unavailable_bootstrap_rpc_response
+
+        def is_bootstrap_result(payload):
+            if not isinstance(payload, dict) or not isinstance(payload.get("result"), dict):
+                return False
+            structured = payload["result"].get("structuredContent")
+            return (
+                isinstance(structured, dict)
+                and structured.get("schema_version") == 1
+                and "items" in structured
+                and "coverage" in structured
             )
-            return
-        if type(parsed) is not dict:
-            self._send_json(
-                400,
-                {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}},
-                no_store=True,
-            )
-            return
-        try:
-            response = handle_rpc(parsed, restricted=session)
-            # The final version/revocation check happens before any response
-            # bytes are handed to the transport.  If the grant or parent device
-            # changed while a tool was working, discard the computed payload.
-            runtime.revalidate_mcp(session)
-        except Exception as exc:
+
+        def send_restricted_error(exc):
             status = getattr(exc, "status", None)
             try:
                 from onemem_connect.state import ConnectStateError
@@ -4404,16 +4391,75 @@ class MCPHTTPHandler(BaseHTTPRequestHandler):
                 self._send_json(503, {"error": "service_unavailable"}, no_store=True)
             else:
                 self._send_json(500, {"error": "internal_error"}, no_store=True)
-            return
-        if response is None:
-            self.send_response(202)
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Pragma", "no-cache")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Content-Length", "0")
-            self.end_headers()
-            return
-        self._send_json(200, response, no_store=True)
+
+        with request_deadline(seconds=runtime.request_budget_seconds()):
+            try:
+                session = runtime.authenticate_mcp(parts[1])
+            except Exception:
+                self._send_json(401, {"error": "unauthorized"}, no_store=True)
+                return
+            body = self._read_body(limit=8192)
+            if body is None:
+                self._send_json(413, {"error": "payload_too_large"}, no_store=True)
+                return
+            try:
+                parsed = self._strict_json(body)
+            except (UnicodeDecodeError, json.JSONDecodeError, ValueError, TypeError, RecursionError):
+                self._send_json(
+                    400,
+                    {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}},
+                    no_store=True,
+                )
+                return
+            if type(parsed) is not dict:
+                self._send_json(
+                    400,
+                    {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}},
+                    no_store=True,
+                )
+                return
+            try:
+                response = handle_rpc(parsed, restricted=session)
+            except GrantTargetUnavailable:
+                response = unavailable_bootstrap_rpc_response(parsed)
+                if response is None:
+                    self._send_json(503, {"error": "service_unavailable"}, no_store=True)
+                    return
+            except Exception as exc:
+                send_restricted_error(exc)
+                return
+            else:
+                try:
+                    # Target/version checks may use the network, but never hold
+                    # the authorization write lock.
+                    runtime.revalidate_mcp(session)
+                except GrantTargetUnavailable:
+                    if is_bootstrap_result(response):
+                        response = unavailable_bootstrap_rpc_response(parsed) or response
+                except Exception as exc:
+                    send_restricted_error(exc)
+                    return
+            if response is None:
+                self.send_response(202)
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Pragma", "no-cache")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+
+            # Serialize before taking the delivery fence.  The fence shares
+            # the state lock with revocation: revocation first discards this
+            # payload; fence first orders the response as already committed
+            # for transport.  Neither the network nor a slow client is held
+            # inside the lock.
+            raw = json.dumps(response, ensure_ascii=False, allow_nan=False).encode("utf-8")
+            try:
+                runtime.commit_mcp_delivery(session)
+            except Exception:
+                self._send_json(401, {"error": "unauthorized"}, no_store=True)
+                return
+            self._send_json_raw(200, raw, no_store=True)
 
     def do_OPTIONS(self):
         self.send_response(204)

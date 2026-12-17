@@ -9,6 +9,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -734,6 +735,136 @@ result_path.write_text(json.dumps(outcome), encoding="utf-8")
         self.store.state_path.write_bytes(other.state_path.read_bytes())
         with self.assertRaises(StateRollbackDetected):
             self.store.read()
+
+    def test_previous_generation_snapshot_is_rejected_after_controlled_recovery(self):
+        device = self.register()
+        old_state = self.store.state_path.read_bytes()
+        old_anchor = self.store.anchor_path.read_bytes()
+        old_state_id = self.store.read().state_id
+        self.store.anchor_path.unlink()
+        with self.assertRaises(StateRecoveryRequired):
+            self.store.read()
+
+        fresh = self.store.reset_for_recovery(confirm_rebind=True)
+        self.assertNotEqual(fresh.state_id, old_state_id)
+        fresh_state = self.store.state_path.read_bytes()
+        fresh_anchor = self.store.anchor_path.read_bytes()
+
+        # The new generation survives an ordinary restart with the same
+        # trusted witness and storage namespace.
+        restarted = StateStore(
+            self.private,
+            anchor_dir=self.anchor,
+            clock=self.clock,
+            target_provider=self.provider,
+            continuity_witness=FileContinuityWitness(self.witness_path),
+        )
+        self.assertEqual(restarted.read().state_id, fresh.state_id)
+
+        # Restoring the previous installation's complete last snapshot must
+        # not make the replaced installation current again.
+        self.store.state_path.write_bytes(old_state)
+        self.store.anchor_path.write_bytes(old_anchor)
+        os.chmod(self.store.state_path, 0o600)
+        os.chmod(self.store.anchor_path, 0o600)
+        with self.assertRaises(StateRollbackDetected):
+            self.store.read()
+        with self.assertRaises(StateRollbackDetected):
+            restarted.authenticate_device(TOKEN_A)
+
+        self.store.state_path.write_bytes(fresh_state)
+        self.store.anchor_path.write_bytes(fresh_anchor)
+        os.chmod(self.store.state_path, 0o600)
+        os.chmod(self.store.anchor_path, 0o600)
+        self.assertEqual(restarted.read().state_id, fresh.state_id)
+        with self.assertRaises(AuthenticationError):
+            restarted.authenticate_device(TOKEN_A)
+        self.assertIsNotNone(device.device_id)
+
+    def test_recovery_crash_between_file_commit_and_witness_advance_fails_closed(self):
+        self.register()
+        self.store.anchor_path.unlink()
+        with mock.patch.object(
+            self.witness,
+            "replace",
+            side_effect=OSError("synthetic witness outage"),
+        ):
+            with self.assertRaises(StateWriteError):
+                self.store.reset_for_recovery(confirm_rebind=True)
+
+        # Files already contain a new generation while the witness still names
+        # the replaced one.  Reads fail closed until recovery is retried.
+        with self.assertRaises(StateRollbackDetected):
+            self.store.read()
+        recovered = self.store.reset_for_recovery(confirm_rebind=True)
+        self.assertEqual(self.store.read().state_id, recovered.state_id)
+
+    def test_corrupt_state_recovery_does_not_accept_restored_old_snapshot(self):
+        self.register()
+        old_state = self.store.state_path.read_bytes()
+        old_anchor = self.store.anchor_path.read_bytes()
+        self.store.state_path.write_bytes(b"{synthetic-corrupt")
+        with self.assertRaises(StateCorrupt):
+            self.store.read()
+
+        fresh = self.store.reset_for_recovery(confirm_rebind=True)
+        fresh_state = self.store.state_path.read_bytes()
+        fresh_anchor = self.store.anchor_path.read_bytes()
+
+        self.store.state_path.write_bytes(old_state)
+        self.store.anchor_path.write_bytes(old_anchor)
+        os.chmod(self.store.state_path, 0o600)
+        os.chmod(self.store.anchor_path, 0o600)
+        with self.assertRaises(StateRollbackDetected):
+            self.store.read()
+
+        self.store.state_path.write_bytes(fresh_state)
+        self.store.anchor_path.write_bytes(fresh_anchor)
+        os.chmod(self.store.state_path, 0o600)
+        os.chmod(self.store.anchor_path, 0o600)
+        self.assertEqual(self.store.read().state_id, fresh.state_id)
+
+    def test_removed_files_cannot_silently_reinitialize_an_existing_generation(self):
+        self.store.state_path.unlink()
+        self.store.anchor_path.unlink()
+        with self.assertRaises(StateRecoveryRequired):
+            self.store.initialize()
+
+    def test_delivery_commit_and_revocation_share_one_ordered_lock(self):
+        device = self.register()
+        entered = threading.Event()
+        release = threading.Event()
+        committed = {}
+
+        def validate(snapshot):
+            entered.set()
+            self.assertTrue(release.wait(5))
+            return snapshot.epoch
+
+        def commit():
+            committed["epoch"] = self.store.commit_delivery(validate)
+
+        committer = threading.Thread(target=commit)
+        committer.start()
+        self.assertTrue(entered.wait(5))
+        revoked = threading.Event()
+
+        def revoke():
+            self.store.revoke_device(self.store.read().epoch, device.device_id)
+            revoked.set()
+
+        revoker = threading.Thread(target=revoke)
+        revoker.start()
+        time.sleep(0.1)
+        self.assertFalse(revoked.is_set())
+        release.set()
+        committer.join(5)
+        revoker.join(5)
+        self.assertFalse(committer.is_alive())
+        self.assertFalse(revoker.is_alive())
+        self.assertTrue(revoked.is_set())
+        self.assertEqual(committed["epoch"], self.store.read().epoch - 1)
+        self.assertIsNotNone(self.store.read().devices[device.device_id].revoked_at)
 
     def test_mutation_with_missing_state_never_recreates_it(self):
         device = self.register()

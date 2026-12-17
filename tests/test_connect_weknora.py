@@ -1231,6 +1231,103 @@ class PaginationAndDeadlineTests(WeKnoraTestBase):
         self.assertEqual(scan.reason, "catalog_unavailable")
         self.assertEqual(scan.documents, ())
 
+    def test_catalog_and_detail_version_conflicts_isolate_only_affected_items(self):
+        cases = ("detail_lag", "catalog_lag", "same_version", "no_shared_field")
+        for case in cases:
+            with self.subTest(case=case):
+                remote = FakeWeKnoraTransport()
+                self.remote = remote
+                self.install(
+                    remote=remote,
+                    private_name="version-%s-private" % case,
+                    anchor_name="version-%s-anchor" % case,
+                )
+                self.seed_doc(
+                    "p1", "preference", "global", "语言", "VERSION-P1。",
+                    updated_at="2026-01-01T08:00:00Z",
+                )
+                self.seed_doc(
+                    "p2", "preference", "global", "结构", "VERSION-P2。",
+                    updated_at="2026-08-01T00:00:00Z",
+                )
+                issued = self.issue_for_texts(["VERSION-P1。", "VERSION-P2。"])
+                runtime = self.make_runtime()
+                remote.inline = False
+                remote.list_calls = 0
+
+                if case == "detail_lag":
+                    remote.list_transform = lambda rows: [
+                        dict(row, updated_at="2026-08-01T00:00:00Z") for row in rows
+                    ]
+                elif case == "catalog_lag":
+                    remote.update_doc("p1", updated_at="2026-08-01T00:00:00Z")
+                    remote.list_transform = lambda rows: [
+                        dict(
+                            row,
+                            updated_at=(
+                                "2026-01-01T08:00:00Z"
+                                if row["id"] == "p1"
+                                else "2026-08-01T00:00:00Z"
+                            ),
+                        )
+                        for row in rows
+                    ]
+                elif case == "same_version":
+                    remote.update_doc("p1", updated_at="2026-08-01T00:00:00Z")
+                else:
+                    remote.update_doc("p1", updated_at=None)
+                    remote.list_transform = lambda rows: [
+                        dict(row, updated_at="2026-08-01T00:00:00Z") for row in rows
+                    ]
+
+                response = self.mcp_call(runtime, issued["app_token"])
+                result = response.data["result"]["structuredContent"]
+                self.assertEqual(remote.list_calls, 2)
+                if case == "same_version":
+                    self.assertEqual(result["status"], "ready")
+                    self.assertEqual(
+                        sorted(item["text"] for item in result["items"]),
+                        ["VERSION-P1。", "VERSION-P2。"],
+                    )
+                else:
+                    self.assertEqual(result["status"], "partial")
+                    self.assertEqual(
+                        [item["text"] for item in result["items"]],
+                        ["VERSION-P2。"],
+                    )
+                    self.assertNotIn("VERSION-P1", response.raw)
+
+    def test_end_to_end_request_deadline_is_shared_by_all_remote_checks(self):
+        self.seed_doc("p1", "preference", "global", "语言", "DEADLINE-END-TO-END。")
+        issued = self.issue_for_texts(["DEADLINE-END-TO-END。"])
+        runtime = self.make_runtime()
+        self.remote.kb_calls = 0
+        self.assertEqual(self.mcp_call(runtime, issued["app_token"]).status, 200)
+        kb_count = self.remote.kb_calls
+        self.assertGreater(kb_count, 1)
+        budget = self.manifest_provider.deadline_seconds
+        delay = budget * 1.20 / kb_count
+        self.remote.kb_calls = 0
+        self.remote.calls.clear()
+
+        def latency(_call):
+            timeout = self.remote.calls[-1]["timeout"]
+            time.sleep(min(delay, timeout))
+            if timeout < delay:
+                raise TimeoutError("synthetic shared deadline exceeded")
+
+        self.remote.on_kb = latency
+        started = time.monotonic()
+        response = self.mcp_call(runtime, issued["app_token"])
+        elapsed = time.monotonic() - started
+        self.remote.on_kb = None
+        result = response.data["result"]["structuredContent"]
+        self.assertLessEqual(elapsed, budget + 0.10)
+        self.assertEqual(result["status"], "unavailable")
+        self.assertEqual(result["items"], [])
+        self.assertIsNone(result["context_revision"])
+        self.assertNotIn("DEADLINE-END-TO-END", response.raw)
+
     def test_concurrent_change_recomputes_lifecycle_and_keeps_independent_item(self):
         self.seed_doc("p1", "preference", "global", "旧规则", "OLD-LIFECYCLE。")
         self.seed_doc("p2", "preference", "global", "新规则", "NEW-LIFECYCLE。", predecessor="p1")
@@ -1777,6 +1874,145 @@ class EndToEndWeKnoraTests(WeKnoraTestBase):
                 device_d.device_id, device_e.device_id, device_f.device_id,
             }),
             6,
+        )
+
+    def test_delivery_fence_rejects_revoke_device_and_expiry_after_final_snapshot(self):
+        self.seed_doc("p1", "preference", "global", "语言", "FENCE-P1。")
+        self.seed_doc("p2", "preference", "global", "结构", "FENCE-P2。")
+        runtime = self.make_runtime()
+
+        def issue(device_label, text):
+            device, token = self.register_device(device_label)
+            _device_token, issued = self._grant_for_texts([text], token=token)
+            return device, issued["app_token"], issued
+
+        def baseline(token):
+            self.remote.kb_calls = 0
+            response = self.mcp_call(runtime, token)
+            self.assertEqual(response.status, 200)
+            count = self.remote.kb_calls
+            self.assertGreater(count, 1)
+            self.remote.kb_calls = 0
+            return count
+
+        def request_with_pause(token, count, action):
+            ready = threading.Event()
+            resume = threading.Event()
+            original_clock = self.grants._clock
+            captured = {}
+
+            def pause_clock():
+                if self.remote.kb_calls == count and not ready.is_set():
+                    captured["now"] = original_clock()
+                    ready.set()
+                    if not resume.wait(5):
+                        raise RuntimeError("delivery fence synchronization timed out")
+                    return captured["now"]
+                return original_clock()
+
+            holder = {}
+
+            def worker():
+                try:
+                    holder["response"] = self.mcp_call(runtime, token)
+                except BaseException as error:  # pragma: no cover - asserted below
+                    holder["error"] = error
+
+            with mock.patch.object(self.grants, "_clock", pause_clock):
+                thread = threading.Thread(target=worker)
+                thread.start()
+                self.assertTrue(ready.wait(5))
+                action()
+                self.assertTrue(thread.is_alive())
+                resume.set()
+                thread.join(5)
+                self.assertFalse(thread.is_alive())
+            self.assertNotIn("error", holder, holder.get("error"))
+            return holder["response"]
+
+        device_a, token_a, issued_a = issue("应用撤销", "FENCE-P1。")
+        _device_b, token_b, issued_b = issue("正常设备", "FENCE-P2。")
+        count_a = baseline(token_a)
+        baseline(token_b)
+        first = request_with_pause(
+            token_a,
+            count_a,
+            lambda: self.owner_service.revoke(
+                self.owner,
+                "grant",
+                issued_a["grant_id"],
+                epoch=self.store.read().epoch,
+                request_id="op-fence-app-revoke",
+            ),
+        )
+        self.assertEqual(first.status, 401)
+        self.assertNotIn("FENCE-P1", first.raw)
+
+        other = self.mcp_call(runtime, token_b)
+        self.assertEqual(other.status, 200)
+        self.assertEqual(
+            [item["text"] for item in other.data["result"]["structuredContent"]["items"]],
+            ["FENCE-P2。"],
+        )
+
+        device_c, token_c, _issued_c = issue("设备撤销", "FENCE-P2。")
+        count_c = baseline(token_c)
+        second = request_with_pause(
+            token_c,
+            count_c,
+            lambda: self.owner_service.revoke(
+                self.owner,
+                "device",
+                device_c.device_id,
+                epoch=self.store.read().epoch,
+                request_id="op-fence-device-revoke",
+            ),
+        )
+        self.assertEqual(second.status, 401)
+        self.assertNotIn("FENCE-P2", second.raw)
+
+        _device_d, token_d, _issued_d = issue("最后到期", "FENCE-P2。")
+        count_d = baseline(token_d)
+        expired = request_with_pause(
+            token_d,
+            count_d,
+            lambda: self.clock.advance(hours=25),
+        )
+        self.assertEqual(expired.status, 401)
+        self.assertNotIn("FENCE-P2", expired.raw)
+        self.assertIsNotNone(issued_b["grant_id"])
+
+    def test_last_target_unavailable_returns_empty_and_recovers_same_grant(self):
+        self.seed_doc("p1", "preference", "global", "语言", "TARGET-OUTAGE-P1。")
+        _device, issued = self._grant_for_texts(["TARGET-OUTAGE-P1。"])
+        runtime = self.make_runtime()
+        self.remote.kb_calls = 0
+        baseline = self.mcp_call(runtime, issued["app_token"])
+        self.assertEqual(baseline.status, 200)
+        kb_count = self.remote.kb_calls
+        self.remote.kb_calls = 0
+
+        def outage(call):
+            if call == kb_count:
+                self.remote.kb_status = 503
+
+        self.remote.on_kb = outage
+        response = self.mcp_call(runtime, issued["app_token"])
+        self.assertEqual(self.remote.kb_status, 503)
+        result = response.data["result"]["structuredContent"]
+        self.assertEqual(response.status, 200)
+        self.assertEqual(result["status"], "unavailable")
+        self.assertEqual(result["items"], [])
+        self.assertIsNone(result["context_revision"])
+        self.assertNotIn("TARGET-OUTAGE-P1", response.raw)
+
+        self.remote.on_kb = None
+        self.remote.kb_status = 200
+        recovered = self.mcp_call(runtime, issued["app_token"])
+        self.assertEqual(recovered.status, 200)
+        self.assertEqual(
+            [item["text"] for item in recovered.data["result"]["structuredContent"]["items"]],
+            ["TARGET-OUTAGE-P1。"],
         )
 
     def test_blocked_target_verification_does_not_hold_authorization_write_lock(self):

@@ -20,10 +20,12 @@ import json
 from typing import Any, Callable, Dict, Mapping, Optional, Tuple
 
 from .control import ConnectControl, ControlRequest, ControlResponse
+from .deadline import DEFAULT_REQUEST_DEADLINE_SECONDS
 from .grants import (
     GRANT_CAPABILITY_BOOTSTRAP_READ,
     GrantAccessContext,
     GrantFailure,
+    GrantTargetUnavailable,
     GrantsService,
 )
 from .state import ConnectStateError
@@ -84,6 +86,32 @@ def _rpc_error(req_id: Any, code: int, message: str) -> Dict[str, Any]:
     return {"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}}
 
 
+def unavailable_bootstrap_rpc_response(msg: Any) -> Optional[Dict[str, Any]]:
+    """Build the safe zero-content response for an unverifiable target."""
+
+    if not isinstance(msg, dict) or msg.get("method") != "tools/call":
+        return None
+    params = msg.get("params")
+    if not isinstance(params, dict) or params.get("name") != "memory_bootstrap":
+        return None
+    from .bootstrap import unavailable_bootstrap_result
+
+    result = unavailable_bootstrap_result()
+    return {
+        "jsonrpc": "2.0",
+        "id": msg.get("id"),
+        "result": {
+            "content": [
+                {
+                    "type": "text",
+                    "text": json.dumps(result, ensure_ascii=False, indent=2),
+                }
+            ],
+            "structuredContent": result,
+        },
+    }
+
+
 def _contains_identity_claim(value: Any, *, _depth: int = 0) -> bool:
     if _depth > 8:
         return True
@@ -108,11 +136,38 @@ class RestrictedMCPPolicy:
         enabled: bool = False,
         tool_handlers: Optional[Mapping[str, Callable[[GrantAccessContext, Dict[str, Any]], Dict[str, Any]]]] = None,
         server_version: str = "1.1.0",
+        request_deadline_seconds: Optional[float] = None,
     ) -> None:
+        if request_deadline_seconds is not None and (
+            isinstance(request_deadline_seconds, bool)
+            or not isinstance(request_deadline_seconds, (int, float))
+            or request_deadline_seconds <= 0
+        ):
+            raise ValueError("request_deadline_seconds must be positive")
         self.grants = grants
         self.enabled = enabled is True
         self._tool_handlers = dict(tool_handlers or {})
         self.server_version = server_version
+        self._request_deadline_seconds = (
+            float(request_deadline_seconds)
+            if request_deadline_seconds is not None
+            else None
+        )
+
+    def request_budget_seconds(self) -> float:
+        """Return one budget shared by all remote checks in a request."""
+
+        if self._request_deadline_seconds is not None:
+            return self._request_deadline_seconds
+        provider = getattr(self.grants, "_manifest_provider", None)
+        value = getattr(provider, "deadline_seconds", None)
+        if (
+            isinstance(value, (int, float))
+            and not isinstance(value, bool)
+            and value > 0
+        ):
+            return float(value)
+        return DEFAULT_REQUEST_DEADLINE_SECONDS
 
     def authenticate(self, token: str) -> "RestrictedSession":
         if not self.enabled:
@@ -153,6 +208,16 @@ class RestrictedMCPPolicy:
             raise PolicyFailure("unauthorized", 401)
         try:
             self.grants.revalidate_grant(session.context)
+        except GrantTargetUnavailable:
+            raise
+        except Exception:
+            raise PolicyFailure("unauthorized", 401) from None
+
+    def commit_delivery(self, session: "RestrictedSession") -> None:
+        if not self.enabled or not isinstance(session, RestrictedSession) or session._policy is not self:
+            raise PolicyFailure("unauthorized", 401)
+        try:
+            self.grants.commit_delivery(session.context)
         except Exception:
             raise PolicyFailure("unauthorized", 401) from None
 
@@ -315,10 +380,17 @@ class ConnectRuntime:
         mcp: Optional[RestrictedMCPPolicy] = None,
         server_version: str = "1.1.0",
         source_resolver: Optional[Callable[[Any], str]] = None,
+        request_deadline_seconds: Optional[float] = None,
     ) -> "ConnectRuntime":
         control_obj = control if control is not None else ConnectControl(pairing, grants=grants, enabled=enabled)
         mcp_obj = mcp if mcp is not None else (
-            RestrictedMCPPolicy(grants, enabled=enabled, tool_handlers=mcp_handlers, server_version=server_version)
+            RestrictedMCPPolicy(
+                grants,
+                enabled=enabled,
+                tool_handlers=mcp_handlers,
+                server_version=server_version,
+                request_deadline_seconds=request_deadline_seconds,
+            )
             if grants is not None
             else None
         )
@@ -360,6 +432,16 @@ class ConnectRuntime:
         if self.mcp is None:
             raise PolicyFailure("unauthorized", 401)
         self.mcp.revalidate_session(session)
+
+    def commit_mcp_delivery(self, session: RestrictedSession) -> None:
+        if self.mcp is None:
+            raise PolicyFailure("unauthorized", 401)
+        self.mcp.commit_delivery(session)
+
+    def request_budget_seconds(self) -> float:
+        if self.mcp is None:
+            return DEFAULT_REQUEST_DEADLINE_SECONDS
+        return self.mcp.request_budget_seconds()
 
     def legacy_post_allowed(self, authorization: str) -> bool:
         if not self.restrict_legacy:

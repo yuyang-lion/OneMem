@@ -96,6 +96,8 @@ flowchart TB
 
 ## 3. MCP 协议规范（JSON-RPC 2.0）
 
+接入与采集、设备列表及应用授权的拟议接口见 [v0.5 管理中心整合](MEMORY_BOOTSTRAP_SPEC.md#0-接入现有管理中心)，验收见[测试计划](MEMORY_BOOTSTRAP_TESTS.md)。另见[新设备首次接入技术提案](MEMORY_BOOTSTRAP_SPEC.md)。受限授权与 `memory_bootstrap` 尚未实现，本节保留现行协议。
+
 - **协议版本**：`2024-11-05`
 - **Server Info**：`{"name": "personal-memory-mcp", "version": "1.1.0"}`。版本号与 Python 包一致。升级后通过 `tools/list` 和只读工具调用验证功能。
 - **支持方法**：

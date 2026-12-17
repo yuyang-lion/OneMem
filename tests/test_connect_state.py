@@ -1,0 +1,738 @@
+"""Synthetic tests for the private B1 connection state package (T01)."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+
+from onemem_connect import (  # noqa: E402
+    AlreadyInitialized,
+    AuthenticationError,
+    DEVICE_LIFETIME,
+    DeviceExpired,
+    DeviceNotFound,
+    DeviceRevoked,
+    InsecurePermissions,
+    InvalidCredential,
+    InvalidDeviceLabel,
+    RecoveryNotConfirmed,
+    StateConflict,
+    StateCorrupt,
+    StateNotEnabled,
+    StateRecoveryRequired,
+    StateRollbackDetected,
+    StateStore,
+    StateWriteError,
+    TargetBackendMismatch,
+    TargetIdentity,
+    TargetIdentityUnavailable,
+    TargetReplaced,
+    TargetScopeMismatch,
+    UnsupportedStateVersion,
+)
+
+
+UTC = timezone.utc
+T0 = datetime(2026, 12, 15, 8, 0, 0, tzinfo=UTC)
+TOKEN_A = "mmcp_" + "synthetic-device-credential-alpha-0001"
+TOKEN_B = "mmcp_" + "synthetic-device-credential-bravo-0002"
+
+
+class Clock:
+    def __init__(self, value=T0):
+        self.value = value
+
+    def __call__(self):
+        return self.value
+
+    def advance(self, **kwargs):
+        self.value += timedelta(**kwargs)
+        return self.value
+
+
+class TargetProvider:
+    def __init__(self):
+        self.identity = TargetIdentity(
+            backend="sqlite",
+            physical_id="/synthetic/private/memory.db#inode-101",
+            scope="global",
+        )
+        self.error = None
+        self.calls = 0
+
+    def __call__(self):
+        self.calls += 1
+        if self.error is not None:
+            raise self.error
+        return self.identity
+
+
+class ConnectStateTestBase(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.private = self.root / "private"
+        self.anchor = self.root / "rollback-anchor"
+        self.clock = Clock()
+        self.provider = TargetProvider()
+        self.store = self.make_store()
+
+    def make_store(self, private=None, anchor=None, provider=None, clock=None):
+        return StateStore(
+            private or self.private,
+            anchor_dir=anchor or self.anchor,
+            clock=clock or self.clock,
+            target_provider=provider or self.provider,
+        )
+
+    def initialize(self):
+        return self.store.initialize()
+
+    def register(self, label="公司电脑", token=TOKEN_A):
+        snapshot = self.store.read()
+        return self.store.register_device(snapshot.epoch, label=label, token=token)
+
+    def raw_state(self):
+        return json.loads(self.store.state_path.read_text(encoding="utf-8"))
+
+    def raw_anchor(self):
+        return json.loads(self.store.anchor_path.read_text(encoding="utf-8"))
+
+    def temp_files(self):
+        paths = []
+        for directory in (self.private, self.anchor):
+            if directory.exists():
+                paths.extend(p for p in directory.rglob("*") if p.is_file() and p.name.endswith(".tmp"))
+        return paths
+
+
+class InitializationTests(ConnectStateTestBase):
+    def test_disabled_store_creates_nothing_on_read(self):
+        with self.assertRaises(StateNotEnabled):
+            self.store.read()
+        self.assertFalse(self.private.exists())
+        self.assertFalse(self.anchor.exists())
+        self.assertFalse(list(self.root.rglob("*.db")))
+
+    def test_explicit_initialization_is_stable_private_and_permissionless(self):
+        snapshot = self.initialize()
+        self.assertEqual(snapshot.schema_version, 1)
+        self.assertTrue(snapshot.installation.installation_id.startswith("ins_"))
+        self.assertTrue(snapshot.target.target_id.startswith("tgt_"))
+        self.assertEqual(snapshot.target.backend, "sqlite")
+        self.assertEqual(snapshot.target.scope, "global")
+        self.assertEqual(snapshot.target.binding_version, 1)
+        self.assertEqual(snapshot.epoch, 1)
+        self.assertEqual(dict(snapshot.devices), {})
+        self.assertEqual(dict(snapshot.grants), {})
+        self.assertEqual(dict(snapshot.requests), {})
+
+        raw = self.raw_state()
+        self.assertEqual(raw["grants"], {})
+        self.assertEqual(raw["requests"], {})
+        self.assertNotIn("physical_id", raw["target"])
+        stored = self.store.state_path.read_text(encoding="utf-8") + self.store.anchor_path.read_text(encoding="utf-8")
+        self.assertNotIn(self.provider.identity.physical_id, stored)
+
+        if os.name != "nt":
+            self.assertEqual(stat.S_IMODE(self.private.stat().st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE(self.anchor.stat().st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE(self.store.state_path.stat().st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE(self.store.lock_path.stat().st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE(self.store.anchor_path.stat().st_mode), 0o600)
+
+        before = (self.store.state_path.stat().st_mtime_ns, self.store.anchor_path.stat().st_mtime_ns)
+        reopened = self.make_store().read()
+        after = (self.store.state_path.stat().st_mtime_ns, self.store.anchor_path.stat().st_mtime_ns)
+        self.assertEqual(reopened.installation.installation_id, snapshot.installation.installation_id)
+        self.assertEqual(reopened.target.target_id, snapshot.target.target_id)
+        self.assertEqual(reopened.epoch, 1)
+        self.assertEqual(before, after)
+
+        with self.assertRaises(AlreadyInitialized):
+            self.store.initialize()
+        self.assertEqual(self.store.read().installation.installation_id, snapshot.installation.installation_id)
+
+    def test_two_installations_have_independent_random_identities(self):
+        first = self.initialize()
+        second_store = self.make_store(
+            private=self.root / "second-private",
+            anchor=self.root / "second-anchor",
+        )
+        second = second_store.initialize()
+        self.assertNotEqual(first.installation.installation_id, second.installation.installation_id)
+        self.assertNotEqual(first.target.target_id, second.target.target_id)
+
+    def test_target_provider_failure_leaves_no_partial_state(self):
+        self.provider.error = RuntimeError("synthetic provider failure /private/path")
+        with self.assertRaises(TargetIdentityUnavailable) as caught:
+            self.initialize()
+        self.assertNotIn("/private/path", str(caught.exception))
+        self.assertFalse(self.private.exists())
+        self.assertFalse(self.anchor.exists())
+
+    def test_failed_initialization_replace_leaves_no_state_and_can_retry(self):
+        with mock.patch("onemem_connect.state.os.replace", side_effect=OSError("synthetic write failure")):
+            with self.assertRaises(StateWriteError):
+                self.initialize()
+        self.assertFalse(self.store.state_path.exists())
+        self.assertFalse(self.store.anchor_path.exists())
+        self.assertEqual(self.temp_files(), [])
+        with self.assertRaises(StateNotEnabled):
+            self.store.read()
+        snapshot = self.store.initialize()
+        self.assertEqual(snapshot.epoch, 1)
+        self.assertEqual(snapshot.installation.installation_id, self.store.read().installation.installation_id)
+
+    def test_anchor_must_be_outside_private_state_directory(self):
+        with self.assertRaises(ValueError):
+            StateStore(self.private, anchor_dir=self.private / "rollback")
+
+
+class BindingAndCorruptionTests(ConnectStateTestBase):
+    def setUp(self):
+        super().setUp()
+        self.initialize()
+
+    def test_target_identity_checks_detect_same_path_replacement_scope_and_backend(self):
+        bound = self.store.verify_target()
+        self.assertEqual(bound.target_id, self.raw_state()["target"]["target_id"])
+
+        self.provider.identity = TargetIdentity("sqlite", "/synthetic/private/memory.db#inode-202", "global")
+        with self.assertRaises(TargetReplaced):
+            self.store.read_verified()
+
+        self.provider.identity = TargetIdentity("sqlite", "/synthetic/private/memory.db#inode-101", "project:demo")
+        with self.assertRaises(TargetScopeMismatch):
+            self.store.verify_target()
+
+        self.provider.identity = TargetIdentity("weknora", "/synthetic/private/memory.db#inode-101", "global")
+        with self.assertRaises(TargetBackendMismatch):
+            self.store.verify_target()
+
+    def test_provider_error_is_sanitized_and_fails_closed(self):
+        self.provider.error = RuntimeError("secret-provider-detail")
+        with self.assertRaises(TargetIdentityUnavailable) as caught:
+            self.store.verify_target()
+        self.assertNotIn("secret-provider-detail", str(caught.exception))
+
+    def test_missing_provider_cannot_prove_target_binding(self):
+        store = StateStore(self.private, anchor_dir=self.anchor, clock=self.clock)
+        with self.assertRaises(TargetIdentityUnavailable):
+            store.verify_target()
+
+    def test_corrupt_or_unknown_state_is_not_reset_or_recreated(self):
+        state_path = self.store.state_path
+        original_state_bytes = state_path.read_bytes()
+        original_raw = self.raw_state()
+        corrupt = b"{synthetic-corrupt"
+        state_path.write_bytes(corrupt)
+        with self.assertRaises(StateCorrupt):
+            self.store.read()
+        self.assertEqual(state_path.read_bytes(), corrupt)
+
+        original_raw["schema_version"] = 999
+        state_path.write_text(json.dumps(original_raw), encoding="utf-8")
+        with self.assertRaises(UnsupportedStateVersion):
+            self.store.read()
+        self.assertFalse(list(self.root.rglob("*.db")))
+
+        state_path.write_bytes(original_state_bytes)
+        raw_anchor = self.raw_anchor()
+        raw_anchor["version"] = 999
+        self.store.anchor_path.write_text(json.dumps(raw_anchor), encoding="utf-8")
+        with self.assertRaises(UnsupportedStateVersion):
+            self.store.read()
+
+    def test_corrupt_anchor_and_missing_files_fail_closed(self):
+        corrupt = b"not-json"
+        self.store.anchor_path.write_bytes(corrupt)
+        with self.assertRaises(StateCorrupt):
+            self.store.read()
+        self.assertEqual(self.store.anchor_path.read_bytes(), corrupt)
+
+        self.store.anchor_path.unlink()
+        with self.assertRaises(StateRecoveryRequired):
+            self.store.read()
+        self.assertFalse(self.store.anchor_path.exists())
+
+        self.store.anchor_path.write_text("{}", encoding="utf-8")
+        state_bytes = self.store.state_path.read_bytes()
+        self.store.state_path.unlink()
+        with self.assertRaises(StateRecoveryRequired):
+            self.store.read()
+        self.assertFalse(self.store.state_path.exists())
+        self.assertEqual(state_bytes[:1], b"{")
+
+    def test_missing_lock_is_not_created_by_read(self):
+        self.store.lock_path.unlink()
+        with self.assertRaises(StateRecoveryRequired):
+            self.store.read()
+        self.assertFalse(self.store.lock_path.exists())
+
+    def test_insecure_permissions_are_rejected_without_repair(self):
+        if os.name == "nt":
+            self.skipTest("POSIX mode bits only")
+        os.chmod(self.private, 0o755)
+        before = self.store.state_path.read_bytes()
+        with self.assertRaises(InsecurePermissions):
+            self.store.read()
+        self.assertEqual(stat.S_IMODE(self.private.stat().st_mode), 0o755)
+        self.assertEqual(self.store.state_path.read_bytes(), before)
+        os.chmod(self.private, 0o700)
+        for path in (self.store.state_path, self.store.anchor_path, self.store.lock_path):
+            previous = stat.S_IMODE(path.stat().st_mode)
+            try:
+                os.chmod(path, 0o644)
+                with self.subTest(path=path.name), self.assertRaises(InsecurePermissions):
+                    self.store.read()
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o644)
+            finally:
+                os.chmod(path, previous)
+
+
+class DeviceLifecycleTests(ConnectStateTestBase):
+    def setUp(self):
+        super().setUp()
+        self.initialize()
+
+    def test_register_reopen_same_name_and_label_change(self):
+        first = self.register("公司电脑", TOKEN_A)
+        second = self.register("公司电脑", TOKEN_B)
+        self.assertNotEqual(first.device_id, second.device_id)
+        self.assertEqual(first.installation_id, second.installation_id)
+        self.assertEqual(first.owner_id, self.store.read().installation.owner_id)
+        self.assertEqual(first.expires_at, T0 + DEVICE_LIFETIME)
+        self.assertEqual(DEVICE_LIFETIME, timedelta(days=30))
+        self.assertIsNone(first.revoked_at)
+        self.assertIsNone(first.revocation_version)
+        self.assertNotIn(TOKEN_A, str(first))
+
+        combined = self.store.state_path.read_text(encoding="utf-8") + self.store.anchor_path.read_text(encoding="utf-8")
+        self.assertNotIn(TOKEN_A, combined)
+        self.assertNotIn(TOKEN_B, combined)
+
+        reopened = self.make_store().read()
+        self.assertEqual(set(reopened.devices), {first.device_id, second.device_id})
+        renamed = self.store.rename_device(reopened.epoch, first.device_id, "总部电脑")
+        self.assertEqual(renamed.label, "总部电脑")
+        self.assertEqual(self.store.read().epoch, reopened.epoch + 1)
+        self.assertEqual(self.store.read().devices[second.device_id].label, "公司电脑")
+
+    def test_invalid_labels_and_duplicate_or_short_credentials_do_not_write(self):
+        device = self.register()
+        before_state = self.store.state_path.read_bytes()
+        before_anchor = self.store.anchor_path.read_bytes()
+        epoch = self.store.read().epoch
+        for label in ("", "x" * 65, "bad\nlabel", "bad\x00label"):
+            with self.subTest(label=label), self.assertRaises(InvalidDeviceLabel):
+                self.store.register_device(epoch, label=label, token=TOKEN_B)
+        for label in ("", "x" * 65, "bad\nlabel", "bad\x00label"):
+            with self.subTest(rename_label=label), self.assertRaises(InvalidDeviceLabel):
+                self.store.rename_device(epoch, device.device_id, label)
+        with self.assertRaises(InvalidCredential) as caught:
+            self.store.register_device(epoch, label="重复", token=TOKEN_A)
+        self.assertNotIn(TOKEN_A, str(caught.exception))
+        with self.assertRaises(InvalidCredential):
+            self.store.register_device(epoch, label="过短", token="mmcp_short")
+        self.assertEqual(self.store.read().epoch, epoch)
+        self.assertEqual(self.store.state_path.read_bytes(), before_state)
+        self.assertEqual(self.store.anchor_path.read_bytes(), before_anchor)
+
+    def test_expiry_has_an_exact_utc_boundary_and_authentication_is_constant_space(self):
+        device = self.register()
+        self.assertEqual(self.store.device_status(device.device_id, at=T0 + timedelta(days=30, seconds=-1)), "active")
+        self.assertEqual(self.store.validate_device(device.device_id, at=T0 + timedelta(days=30, seconds=-1)).device_id, device.device_id)
+        self.clock.value = T0 + timedelta(days=30, seconds=-1)
+        self.assertEqual(self.store.authenticate_device(TOKEN_A).device_id, device.device_id)
+
+        boundary = device.expires_at
+        self.assertEqual(self.store.device_status(device.device_id, at=boundary), "expired")
+        with self.assertRaises(DeviceExpired):
+            self.store.validate_device(device.device_id, at=boundary)
+        self.clock.value = boundary
+        with self.assertRaises(DeviceExpired):
+            self.store.authenticate_device(TOKEN_A)
+        with self.assertRaises(AuthenticationError) as caught:
+            self.store.authenticate_device("mmcp_" + "wrong-credential-not-in-state-0000000000")
+        self.assertNotIn("wrong-credential", str(caught.exception))
+
+    def test_revocation_is_monotonic_and_idempotent(self):
+        device = self.register()
+        epoch = self.store.read().epoch
+        revoked = self.store.revoke_device(epoch, device.device_id, now=T0 + timedelta(hours=1))
+        self.assertEqual(revoked.revocation_version, epoch + 1)
+        self.assertEqual(revoked.revoked_at, T0 + timedelta(hours=1))
+        self.assertEqual(self.store.read().epoch, epoch + 1)
+        before = (self.store.state_path.read_bytes(), self.store.anchor_path.read_bytes())
+
+        repeated = self.store.revoke_device(epoch, device.device_id)
+        self.assertEqual(repeated, revoked)
+        self.assertEqual(self.store.read().epoch, epoch + 1)
+        self.assertEqual(
+            (self.store.state_path.read_bytes(), self.store.anchor_path.read_bytes()),
+            before,
+        )
+        self.assertEqual(self.store.device_status(device.device_id), "revoked")
+        with self.assertRaises(DeviceRevoked):
+            self.store.validate_device(device.device_id)
+        with self.assertRaises(DeviceRevoked):
+            self.store.authenticate_device(TOKEN_A)
+        with self.assertRaises(DeviceNotFound):
+            self.store.revoke_device(self.store.read().epoch, "dev_missing_device_identifier")
+
+    def test_revocation_reserves_same_transaction_invalidation_for_grants_and_requests(self):
+        device = self.register()
+        epoch = self.store.read().epoch
+
+        def seed(state):
+            state["grants"]["grant-demo"] = {"device_id": device.device_id, "active": True}
+            state["requests"]["request-demo"] = {"device_id": device.device_id, "state": "approved"}
+            state["grants"]["other"] = {"device_id": "dev_other", "active": True}
+            return "seeded"
+
+        result = self.store.mutate(epoch, seed)
+        self.assertEqual(result.value, "seeded")
+        self.assertEqual(dict(result.snapshot.grants)["grant-demo"]["active"], True)
+        epoch = result.snapshot.epoch
+        seen = []
+
+        def invalidate(state, device_id, revoked_at, version):
+            seen.append((device_id, revoked_at, version))
+            self.assertEqual(state["epoch"], version)
+            for grant in state["grants"].values():
+                if grant["device_id"] == device_id:
+                    grant["active"] = False
+            for request in state["requests"].values():
+                if request["device_id"] == device_id:
+                    request["state"] = "cancelled"
+
+        revoked = self.store.revoke_device(epoch, device.device_id, invalidator=invalidate)
+        raw = self.raw_state()
+        self.assertEqual(seen, [(device.device_id, revoked.revoked_at.isoformat().replace("+00:00", "Z"), epoch + 1)])
+        self.assertFalse(raw["grants"]["grant-demo"]["active"])
+        self.assertTrue(raw["grants"]["other"]["active"])
+        self.assertEqual(raw["requests"]["request-demo"]["state"], "cancelled")
+
+        second = self.register("第二台", TOKEN_B)
+        epoch = self.store.read().epoch
+        before = (self.store.state_path.read_bytes(), self.store.anchor_path.read_bytes())
+
+        def fail_invalidation(*args):
+            raise RuntimeError("synthetic transaction failure")
+
+        with self.assertRaises(RuntimeError):
+            self.store.revoke_device(epoch, second.device_id, invalidator=fail_invalidation)
+        self.assertEqual(
+            (self.store.state_path.read_bytes(), self.store.anchor_path.read_bytes()),
+            before,
+        )
+        self.assertEqual(self.store.read().devices[second.device_id].revoked_at, None)
+        self.assertEqual(self.temp_files(), [])
+
+    def test_invalidator_cannot_change_installation_or_target_binding(self):
+        device = self.register()
+        epoch = self.store.read().epoch
+        before = (self.store.state_path.read_bytes(), self.store.anchor_path.read_bytes())
+
+        def tamper(state, *_args):
+            state["target"]["scope"] = "project:unexpected"
+
+        with self.assertRaises(ValueError):
+            self.store.revoke_device(epoch, device.device_id, invalidator=tamper)
+        self.assertEqual(
+            (self.store.state_path.read_bytes(), self.store.anchor_path.read_bytes()),
+            before,
+        )
+        self.assertEqual(self.store.read().epoch, epoch)
+        self.assertIsNone(self.store.read().devices[device.device_id].revoked_at)
+
+    def test_target_binding_is_independent_of_device_validity(self):
+        device = self.register()
+        self.assertEqual(self.store.authenticate_device(TOKEN_A, verify_target=True).device_id, device.device_id)
+        self.provider.identity = TargetIdentity("sqlite", "/synthetic/private/memory.db#inode-303", "global")
+        with self.assertRaises(TargetReplaced):
+            self.store.authenticate_device(TOKEN_A, verify_target=True)
+        self.assertEqual(self.store.validate_device(device.device_id, verify_target=False).device_id, device.device_id)
+
+    def test_explicit_target_rebind_rotates_binding_and_clears_permissions(self):
+        device = self.register()
+        epoch = self.store.read().epoch
+
+        def seed(state):
+            state["grants"]["g1"] = {"device_id": device.device_id, "binding_version": 1}
+            state["requests"]["r1"] = {"device_id": device.device_id}
+
+        epoch = self.store.mutate(epoch, seed).snapshot.epoch
+        old_target = self.store.read().target
+        self.provider.identity = TargetIdentity("weknora", "replacement-blue-instance", "project:demo")
+        with self.assertRaises(TargetBackendMismatch):
+            self.store.read_verified()
+        rebound = self.store.rebind_target(epoch)
+        self.assertNotEqual(rebound.target_id, old_target.target_id)
+        self.assertEqual(rebound.installation_id, old_target.installation_id)
+        self.assertEqual(rebound.backend, "weknora")
+        self.assertEqual(rebound.scope, "project:demo")
+        self.assertEqual(rebound.binding_version, old_target.binding_version + 1)
+        self.assertEqual(self.raw_state()["grants"], {})
+        self.assertEqual(self.raw_state()["requests"], {})
+        self.assertEqual(self.store.read_verified().target.target_id, rebound.target_id)
+        self.assertEqual(self.store.authenticate_device(TOKEN_A, verify_target=True).device_id, device.device_id)
+
+
+class ConcurrencyAndRecoveryTests(ConnectStateTestBase):
+    def setUp(self):
+        super().setUp()
+        self.initialize()
+
+    def test_two_processes_with_same_epoch_do_not_overwrite_each_other(self):
+        device = self.register()
+        expected = self.store.read().epoch
+        race = self.root / "race"
+        race.mkdir()
+        ready = race / "ready"
+        ready.mkdir()
+        go = race / "go"
+        script = r'''
+import json, sys, time
+from datetime import datetime, timezone
+from pathlib import Path
+sys.path.insert(0, sys.argv[7])
+from onemem_connect import StateConflict, StateStore, TargetIdentity
+private, anchor, expected, device_id, label, ready_dir = sys.argv[1:7]
+result_path = Path(sys.argv[8])
+clock = lambda: datetime(2026, 12, 15, 8, 0, tzinfo=timezone.utc)
+provider = lambda: TargetIdentity("sqlite", "/synthetic/private/memory.db#inode-101", "global")
+store = StateStore(private, anchor_dir=anchor, clock=clock, target_provider=provider)
+(Path(ready_dir) / label).write_text("ready", encoding="utf-8")
+deadline = time.monotonic() + 10
+while not Path(sys.argv[9]).exists() and time.monotonic() < deadline:
+    time.sleep(0.01)
+try:
+    record = store.rename_device(int(expected), device_id, label)
+    outcome = {"status": "ok", "label": record.label}
+except StateConflict:
+    outcome = {"status": "conflict"}
+result_path.write_text(json.dumps(outcome), encoding="utf-8")
+'''
+        processes = []
+        for label in ("A", "B"):
+            processes.append(
+                subprocess.Popen(
+                    [
+                        sys.executable,
+                        "-B",
+                        "-c",
+                        script,
+                        str(self.private),
+                        str(self.anchor),
+                        str(expected),
+                        device.device_id,
+                        label,
+                        str(ready),
+                        str(ROOT / "src"),
+                        str(race / (label + ".json")),
+                        str(go),
+                    ],
+                    env={"PYTHONDONTWRITEBYTECODE": "1"},
+                )
+            )
+        deadline = time.monotonic() + 10
+        while len(list(ready.iterdir())) < 2 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(len(list(ready.iterdir())), 2)
+        go.write_text("go", encoding="utf-8")
+        for process in processes:
+            self.assertEqual(process.wait(timeout=10), 0)
+        outcomes = [json.loads((race / (label + ".json")).read_text(encoding="utf-8")) for label in ("A", "B")]
+        self.assertEqual([item["status"] for item in outcomes].count("ok"), 1)
+        self.assertEqual([item["status"] for item in outcomes].count("conflict"), 1)
+        winner = next(item["label"] for item in outcomes if item["status"] == "ok")
+        final = self.store.read()
+        self.assertEqual(final.epoch, expected + 1)
+        self.assertEqual(final.devices[device.device_id].label, winner)
+
+    def test_failure_before_replace_preserves_original_and_cleans_temp_files(self):
+        device = self.register()
+        epoch = self.store.read().epoch
+        before = (self.store.state_path.read_bytes(), self.store.anchor_path.read_bytes())
+        with mock.patch("onemem_connect.state.os.replace", side_effect=OSError("synthetic sensitive path")):
+            with self.assertRaises(StateWriteError) as caught:
+                self.store.rename_device(epoch, device.device_id, "不能提交")
+        self.assertNotIn("sensitive path", str(caught.exception))
+        self.assertEqual(
+            (self.store.state_path.read_bytes(), self.store.anchor_path.read_bytes()),
+            before,
+        )
+        self.assertEqual(self.temp_files(), [])
+        self.assertEqual(self.store.read().devices[device.device_id].label, "公司电脑")
+
+    def test_anchor_replace_failure_restores_previous_state_file(self):
+        device = self.register()
+        epoch = self.store.read().epoch
+        before = (self.store.state_path.read_bytes(), self.store.anchor_path.read_bytes())
+        original_replace = os.replace
+        calls = {"count": 0}
+
+        def flaky_replace(source, destination):
+            calls["count"] += 1
+            if calls["count"] == 2:
+                raise OSError("synthetic anchor replacement failure")
+            return original_replace(source, destination)
+
+        with mock.patch("onemem_connect.state.os.replace", side_effect=flaky_replace):
+            with self.assertRaises(StateWriteError):
+                self.store.rename_device(epoch, device.device_id, "不能只改一半")
+        self.assertGreaterEqual(calls["count"], 3)
+        self.assertEqual(
+            (self.store.state_path.read_bytes(), self.store.anchor_path.read_bytes()),
+            before,
+        )
+        self.assertEqual(self.temp_files(), [])
+        self.assertEqual(self.store.read().devices[device.device_id].label, "公司电脑")
+
+    def test_restoring_old_state_copy_is_blocked_by_independent_anchor(self):
+        device = self.register()
+        old_state = self.store.state_path.read_bytes()
+        epoch = self.store.read().epoch
+        self.store.rename_device(epoch, device.device_id, "已更新")
+        current_epoch = self.store.read().epoch
+        self.store.revoke_device(current_epoch, device.device_id)
+        current_anchor = self.store.anchor_path.read_bytes()
+
+        self.store.state_path.write_bytes(old_state)
+        with self.assertRaises(StateRollbackDetected):
+            self.store.read()
+        with self.assertRaises(StateRollbackDetected):
+            self.store.authenticate_device(TOKEN_A)
+        self.assertEqual(self.store.state_path.read_bytes(), old_state)
+        self.assertEqual(self.store.anchor_path.read_bytes(), current_anchor)
+
+    def test_same_epoch_state_tampering_fails_anchor_digest(self):
+        device = self.register()
+        raw = self.raw_state()
+        raw["devices"][device.device_id]["label"] = "合法但被篡改"
+        self.store.state_path.write_text(
+            json.dumps(raw, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
+            encoding="utf-8",
+        )
+        with self.assertRaises(StateRollbackDetected):
+            self.store.read()
+        with self.assertRaises(StateRollbackDetected):
+            self.store.authenticate_device(TOKEN_A)
+
+    def test_next_transaction_cleans_stale_temporary_files(self):
+        device = self.register()
+        epoch = self.store.read().epoch
+        stale_state = self.private / ".connect-state.json.999.crashed.tmp"
+        stale_anchor = self.anchor / ".rollback-anchor.json.999.crashed.tmp"
+        stale_state.write_bytes(b"partial")
+        stale_anchor.write_bytes(b"partial")
+        self.assertEqual(set(self.temp_files()), {stale_state, stale_anchor})
+        self.store.rename_device(epoch, device.device_id, "临时文件已清理")
+        self.assertEqual(self.temp_files(), [])
+        self.assertEqual(self.store.read().devices[device.device_id].label, "临时文件已清理")
+
+    def test_missing_anchor_or_mismatched_fresh_copy_requires_controlled_recovery(self):
+        device = self.register()
+        old_token = TOKEN_A
+        old_installation = self.store.read().installation.installation_id
+        old_target = self.store.read().target.target_id
+        self.store.anchor_path.unlink()
+        with self.assertRaises(StateRecoveryRequired):
+            self.store.authenticate_device(old_token)
+
+        with self.assertRaises(RecoveryNotConfirmed):
+            self.store.reset_for_recovery()
+        recovered = self.store.reset_for_recovery(confirm_rebind=True)
+        self.assertNotEqual(recovered.installation.installation_id, old_installation)
+        self.assertNotEqual(recovered.target.target_id, old_target)
+        self.assertEqual(recovered.epoch, 1)
+        self.assertEqual(dict(recovered.devices), {})
+        self.assertEqual(self.raw_state()["grants"], {})
+        self.assertEqual(self.raw_state()["requests"], {})
+        with self.assertRaises(AuthenticationError):
+            self.store.authenticate_device(old_token)
+
+        other_private = self.root / "other-private"
+        other_anchor = self.root / "other-anchor"
+        other = self.make_store(private=other_private, anchor=other_anchor)
+        other.initialize()
+        self.store.state_path.write_bytes(other.state_path.read_bytes())
+        with self.assertRaises(StateRollbackDetected):
+            self.store.read()
+
+    def test_mutation_with_missing_state_never_recreates_it(self):
+        device = self.register()
+        epoch = self.store.read().epoch
+        self.store.state_path.unlink()
+        with self.assertRaises(StateRecoveryRequired):
+            self.store.rename_device(epoch, device.device_id, "不应重建")
+        self.assertFalse(self.store.state_path.exists())
+        with self.assertRaises(StateRecoveryRequired):
+            self.store.register_device(epoch, label="不应重建", token=TOKEN_B)
+        self.assertFalse(self.store.state_path.exists())
+
+    def test_state_package_needs_neither_sqlite_nor_network(self):
+        script = r'''
+import sys
+from datetime import datetime, timezone
+blocked = []
+def audit(event, args):
+    if event == "import" and args[0] in {"sqlite3", "_sqlite3"}:
+        blocked.append(event)
+        raise AssertionError("sqlite import blocked")
+    if event == "socket.connect":
+        blocked.append(event)
+        raise AssertionError("network blocked")
+sys.addaudithook(audit)
+sys.path.insert(0, sys.argv[2])
+from onemem_connect import StateStore, TargetIdentity
+root = __import__("pathlib").Path(sys.argv[1])
+token = "mmcp_" + "isolated-synthetic-credential-000000003"
+clock = lambda: datetime(2026, 12, 15, 8, 0, tzinfo=timezone.utc)
+provider = lambda: TargetIdentity("weknora", "isolated-remote-identity", "global")
+store = StateStore(root / "private", anchor_dir=root / "anchor", clock=clock, target_provider=provider)
+snapshot = store.initialize()
+device = store.register_device(snapshot.epoch, label="隔离测试", token=token)
+store.authenticate_device(token, verify_target=True)
+store.revoke_device(store.read().epoch, device.device_id)
+assert not blocked and "sqlite3" not in sys.modules and "_sqlite3" not in sys.modules
+'''
+        result = subprocess.run(
+            [sys.executable, "-S", "-B", "-c", script, str(self.root / "isolated"), str(ROOT / "src")],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
+class PackagingManifestTests(unittest.TestCase):
+    def test_python_docker_and_desktop_manifests_include_connect_package(self):
+        pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        self.assertIn('packages = ["onemem_console", "onemem_connect"]', pyproject)
+        dockerfile = (ROOT / "deploy/Dockerfile").read_text(encoding="utf-8")
+        self.assertIn("COPY src/onemem_connect/*.py /app/onemem_connect/", dockerfile)
+        self.assertIn("src/onemem_console/*.css /app/onemem_console/", dockerfile)
+        ignore = (ROOT / ".dockerignore").read_text(encoding="utf-8")
+        for pattern in ("**/__pycache__", "**/*.pyc", "**/*.db", "**/.env", "**/*.pem"):
+            self.assertIn(pattern, ignore)
+        desktop = (ROOT / "deploy/desktop/build.py").read_text(encoding="utf-8")
+        self.assertIn('"onemem_connect"', desktop)
+
+
+if __name__ == "__main__":
+    unittest.main()

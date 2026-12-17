@@ -134,7 +134,7 @@ $("#modeWrite").onclick=()=>chooseMode("write");
 $(".readonly").onclick=()=>showModes(state.session);
 $("#modeHint").onclick=()=>{projectPicker.close();showModes(state.session)};
 function logout(){
-  stopCapture();
+  stopCapture();if(typeof stopMemoryConnect==="function")stopMemoryConnect();
   clearSelection();state.session=null;state.events=[];state.messages=[];$("#lastImport").replaceChildren();
   clearTimeout(expiry);modes.close();launcher=launchCsrf=token=null;
   for(const key of [sessionKey,launchKey,"one-return"])sessionStorage.removeItem(key);
@@ -149,7 +149,18 @@ async function api(action,args={},control=false){
     body:JSON.stringify(args),credentials:"omit"});
   if(response.status===401){if(!choosing||control)logout();throw Error("会话已过期")}
   if(response.status===409)throw Error((await response.json()).message);
-  if(!response.ok)throw Error(({403:"当前会话无权查看此范围",400:"请求无效，请检查范围、格式和长度",413:action.startsWith("import_")?"导入请求超过 16 MiB，请使用命令行导入":"草稿请求超过 256 KiB，请缩短内容"})[response.status]||"暂时无法读取数据，请检查服务连接");
+  if(!response.ok){
+    let message="";
+    if([403,429,503].includes(response.status)){
+      try{
+        const detail=await response.json();
+        if(detail&&typeof detail.message==="string"&&detail.message.length<=240)message=detail.message;
+      }catch{}
+    }
+    const fallback={403:"当前会话无权查看此范围",400:"请求无效，请检查范围、格式和长度",413:action.startsWith("import_")?"导入请求超过 16 MiB，请使用命令行导入":"草稿请求超过 256 KiB，请缩短内容"}[response.status]||
+      (action.startsWith("connect_")?"记忆目标或服务暂不可用；已有授权仍保留，请稍后重试。":"暂时无法读取数据，请检查服务连接");
+    throw Error(message||fallback);
+  }
   return action==="download"?response.blob():response.json();
 }
 function chip(r){

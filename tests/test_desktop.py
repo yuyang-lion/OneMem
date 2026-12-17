@@ -135,3 +135,39 @@ class DesktopTests(unittest.TestCase):
             prompt.assert_called_once()
             start.assert_called_once_with(["--env-file", str(launcher.settings_path()), "--desktop"])
         self.assertIn(b"MEMORY_BACKEND=sqlite", launcher.settings_path().read_bytes())
+
+    def test_stage_includes_connect_package_and_excludes_private_files(self):
+        spec = importlib.util.spec_from_file_location("desktop_build", ROOT/"deploy/desktop/build.py")
+        build = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(build)
+        app = self.home/"app"
+        app.mkdir()
+        with mock.patch.object(build, "copy_runtime"):
+            build.stage(app, "linux-x64", self.home/"unused-runtime")
+        for relative in build.package_files("onemem_connect"):
+            self.assertEqual(
+                (app/"src/onemem_connect"/relative).read_bytes(),
+                (ROOT/"src/onemem_connect"/relative).read_bytes(),
+            )
+        self.assertFalse(list((app/"src").rglob("__pycache__")))
+        self.assertFalse(list((app/"src").rglob("*.db")))
+        self.assertFalse(list((app/"src").rglob(".env")))
+        self.assertFalse(list((app/"src").rglob("*.pem")))
+
+    def test_desktop_package_rule_rejects_credentials_and_test_stores(self):
+        spec = importlib.util.spec_from_file_location("desktop_build", ROOT/"deploy/desktop/build.py")
+        build = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(build)
+        fixture = self.home/"src/onemem_connect"
+        (fixture/"__pycache__").mkdir(parents=True)
+        (fixture/"__init__.py").write_text("", encoding="utf-8")
+        (fixture/"future.py").write_text("", encoding="utf-8")
+        (fixture/"__pycache__/future.cpython-312.pyc").write_bytes(b"cache")
+        with mock.patch.object(build, "ROOT", self.home):
+            self.assertEqual(build.package_files("onemem_connect"), ("__init__.py", "future.py"))
+            for name in ("fixture.db", ".env", "credentials.pem"):
+                path = fixture/name
+                path.write_bytes(b"synthetic-only")
+                with self.subTest(name=name), self.assertRaises(ValueError):
+                    build.package_files("onemem_connect")
+                path.unlink()

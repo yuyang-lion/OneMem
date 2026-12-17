@@ -1,10 +1,18 @@
 # OneMem 新设备与新 Agent 首次接入
 
-产品需求 v0.5 · 2026-12-15 · [Paseo 对照研究](PASEO_CONNECTION_RESEARCH.md) · 基线 `29fcd72` · **待评审，未上线**
+产品需求 v0.6 · 2026-12-18 · [Paseo 对照研究](PASEO_CONNECTION_RESEARCH.md) · 实现基线 `2f67220` · B1 默认关闭
 
-[蓝色 · WeKnora 知识库](memory-bootstrap.html#weknora)　 /　[绿色 · SQLite 单文件](memory-bootstrap.html#sqlite)
+[SQLite 主机截图](assets/console-connect-sqlite-1280.png) · [WeKnora 主机截图](assets/console-connect-weknora-1280.png)
 
-[交互原型](memory-bootstrap.html) · [工程规格](MEMORY_BOOTSTRAP_SPEC.md) · [测试计划](MEMORY_BOOTSTRAP_TESTS.md) · [试用手册](MEMORY_BOOTSTRAP_GUIDE.md) · [现有产品需求](PRD.md) · [项目简报需求](PROJECT_BRIEF_PRD.md) · [当前接入方法](USER_MANUAL.md#6-多端客户端接入配置)
+[工程规格](MEMORY_BOOTSTRAP_SPEC.md) · [测试计划](MEMORY_BOOTSTRAP_TESTS.md) · [试用手册](MEMORY_BOOTSTRAP_GUIDE.md) · [现有产品需求](PRD.md) · [项目简报需求](PROJECT_BRIEF_PRD.md) · [当前接入方法](USER_MANUAL.md#6-多端客户端接入配置)
+
+## 当前交付与验收
+
+用户可以在[隔离测试环境](MEMORY_BOOTSTRAP_GUIDE.md#本机手动复测)核对短码、登记设备、选择分享内容、批准应用、试读和撤销。B1 代码已合入，FIX-01 和 FIX-02 已通过复审。常规安装不自动开放新入口。后文的跨设备页面、手机审批和自动首轮属于分阶段产品设计。
+
+- **只批准看过的内容。** 登记后可读条目为零。同名应用的不同实例分别申请。所有者只选一条时，应用不得取得其他偏好、目录、历史或写权限。预览过时应要求重新核对。
+- **失败时保留用户的选择。** 切换安装后不向新主机发送旧凭据。取消结果未知时保留原申请。原库短暂离线可重试。确认换库或回滚则持续停用旧授权，要求所有者换绑后重新批准。
+- **分别验收服务和用户体验。** 本机试读证明内容可交付。真实客户端是否调用、模型是否采用分别记录。[T09](development/T09_ACCEPTANCE_REPORT.md)覆盖临时 SQLite 和模拟 WeKnora。正式发布仍需 FIX-03 验证真实隔离库、系统凭据存储、客户端与安装包。
 
 ## 版本 0.5 的整合决策
 
@@ -18,7 +26,7 @@
 
 配色沿用管理中心，同时在页签、来源和核对步骤展示文字。两套方案都能部署到服务器。演示使用两台不同主机，便于核对连接目标。家庭电脑关机后能否继续读取，取决于 OneMem 服务及实际存储是否仍在线。界面顶部切换只用于比较原型，正式产品跟随当前安装。
 
-![WeKnora 蓝色方案](assets/bootstrap-weknora-welcome.png)
+![WeKnora 主机管理页示例](assets/console-connect-weknora-1280.png)
 
 ### 配对入口
 
@@ -43,7 +51,7 @@
 
 参考 Paseo 的方式选择、设备分组和中继详情。OneMem 仍以 HTTPS 为首版入口，已有 VPN 可承载直连。B2 邀请和手机扫码、B3 中继只展示交互预览。当前不提供 SSH 登录，也不把主机共用密码当作应用授权。
 
-![设备与访问原型](assets/bootstrap-devices.png)
+![SQLite 新设备与访问管理页示例](assets/console-connect-sqlite-1280.png)
 
 ## 1. 要交付的第一次体验
 
@@ -199,4 +207,4 @@
 - 从打开连接页到首次成功试读，报告中位数和 P95。服务地址已知、可信端在线且已有清单的用户目标中位数 60 秒内。单独记录准备清单、客户端重启、手动救援时间和失败人数，不能只统计成功样本。
 - 用户反馈「它为什么这样回答」时，可信端能查到这句话的来源与授权版本。日常遥测不采集记忆全文、任务或回答。
 
-下一步可按[工程规格中的开发顺序](MEMORY_BOOTSTRAP_SPEC.md#8-实施与验收)拆分工作。当前版本没有提供文中新增工具、设备授权或登录入口。
+发布前按[开发计划](development/MASTER_PLAN.md)完成 FIX-03。账号登录、中继与自动加载仍按分批交付顺序另行验收。

@@ -1,8 +1,10 @@
 # OneMem 配对与记忆初始化测试计划
 
-v0.5 · 2026-12-15 · [Paseo 对照研究](PASEO_CONNECTION_RESEARCH.md) · 基线 `29fcd72` · [需求](MEMORY_BOOTSTRAP_PRD.md) · [规格](MEMORY_BOOTSTRAP_SPEC.md) · [原型](memory-bootstrap.html) · [手册](MEMORY_BOOTSTRAP_GUIDE.md)
+v0.5 · 2026-12-15 · [Paseo 对照研究](PASEO_CONNECTION_RESEARCH.md) · 基线 `29fcd72` · [需求](MEMORY_BOOTSTRAP_PRD.md) · [规格](MEMORY_BOOTSTRAP_SPEC.md) · [手册](MEMORY_BOOTSTRAP_GUIDE.md)
 
-[蓝色 · WeKnora 知识库](memory-bootstrap.html#weknora)　 /　[绿色 · SQLite 单文件](memory-bootstrap.html#sqlite)
+[SQLite 主机截图](assets/console-connect-sqlite-1280.png) · [WeKnora 主机截图](assets/console-connect-weknora-1280.png)
+
+**复测当前主线**　请从[本机手动复测](MEMORY_BOOTSTRAP_GUIDE.md#本机手动复测)开始。实际 B1 覆盖见 [T09 验收](development/T09_ACCEPTANCE_REPORT.md)和 [FIX-02-R5 复审](development/FIX_02_R5_REPORT.md)。以下为 `29fcd72` 时期的原型记录和测试计划。
 
 ## 1. 这一轮验证了什么
 
@@ -23,15 +25,15 @@ python3.12 -B tests/project_brief_replay.py
 python3.12 -B tests/bootstrap_baseline.py
 ```
 
-### 重跑原型测试
+### 历史原型测试环境
 
-已安装 Playwright CLI 和浏览器时，在仓库或解压后的评审目录执行。第一个终端只在本机提供 docs 目录，测试完用 Ctrl+C 停止。
+以下命令仅适用于包含 `memory-bootstrap.html` 和 `tests/bootstrap_prototype.js` 的旧评审包。当前主线不含这两个文件，请改用[本机手动复测](MEMORY_BOOTSTRAP_GUIDE.md#本机手动复测)。旧包中已安装 Playwright CLI 和浏览器时，可在解压后的目录执行。第一个终端只在本机提供 docs 目录，测试完用 Ctrl+C 停止。
 
 ```bash
 python3 -m http.server 49886 --bind 127.0.0.1 --directory docs
 ```
 
-在同一目录的第二个终端运行[原型回归脚本](../tests/bootstrap_prototype.js)。脚本按场景分组，在四个宽度重置演示数据，断言关键状态、禁用按钮、未选内容、溢出和页面异常。文案及布局仍需人工复核。
+在同一目录的第二个终端运行原型回归脚本 `tests/bootstrap_prototype.js`。脚本按场景分组，在四个宽度重置演示数据，断言关键状态、禁用按钮、未选内容、溢出和页面异常。文案及布局仍需人工复核。
 
 ```bash
 playwright-cli -s=onemem-review open http://127.0.0.1:49886/memory-bootstrap.html

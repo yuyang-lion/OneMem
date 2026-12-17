@@ -1,8 +1,10 @@
-# OneMem（一忆 · 跨端 AI 长期记忆中枢） — 产品使用手册（User Manual v2.2）
+# OneMem（一忆 · 跨端 AI 长期记忆中枢） — 产品使用手册（User Manual v2.3）
 
 > 适用项目：**OneMem (Cross-Client AI Long-Term Memory MCP)**（`personal-memory-mcp` v1.1.0）
 > 开源仓库：`https://github.com/yuyang-lion/OneMem`
 > 在线安装向导：`https://yuyang-lion.github.io/OneMem/install-wizard.html`
+
+更新于 2026 年 12 月 18 日。想验证新设备配对、只分享一条偏好和撤销效果，可直接看[第 6 节复测步骤](#复测新设备只读接入)。
 
 图关系检索、项目专属权限、历史对话导入和后台生成的配置见 [项目功能指南](PROJECT_FEATURES.md)。扩展能力的实际验证状态见 [项目验收矩阵](PROJECT_BRIEF_SPEC.md#54-扩展能力验收)。
 
@@ -172,11 +174,33 @@ python3 src/server.py --check   # 检查所选后端
 ### 换了电脑，怎样找回已有记忆
 
 1. **确认原库在哪里。** 如果唯一一份 SQLite 在家里，家中服务需要开机且新设备能访问它。已有常驻 OneMem 服务时，连接同一个服务即可。在公司新建 SQLite 库不会带回旧记录。不要用网盘并发同步正在使用的数据库文件。
-2. **先确认愿意分享的范围。** 共享令牌可访问共享库，画像首读还会返回最近的目录标题。`scope` 仅用于筛选。使用[独立项目凭据](PROJECT_FEATURES.md#启用项目权限)时，客户端能读写对应项目，无法据此加载另一套个人库。管理页只读模式不限制 MCP 客户端。若只允许公司端读取几条偏好，当前版本请在本次对话中手动提供这几条，保留原库凭据。
+2. **先确认愿意分享的范围。** 共享令牌可访问共享库，画像首读还会返回最近的目录标题。`scope` 仅用于筛选。使用[独立项目凭据](PROJECT_FEATURES.md#启用项目权限)时，客户端能读写对应项目，无法据此加载另一套个人库。管理页只读模式不限制 MCP 客户端。若只允许公司端读取几条偏好，默认安装下请在本次对话中手动提供这几条，保留原库凭据。
 3. **连接并核对工具。** 对可信客户端，按下文选用与原安装对应的本地配置或远程 HTTPS 地址。远程客户端需支持当前服务的认证方式，在专用凭据入口配置令牌，避免把令牌粘贴进聊天。重连后确认工具列表。健康检查成功只能证明服务可达。
 4. **在新会话做只读试验。** 如果授权包含个人画像，可以说「请调用 `memory_get_core_profile`，只总结有依据的沟通偏好。如果画像还有下一页，请继续读取。不要写入。」若偏好单独保存，可再按已知关键词搜索。若仅接入项目，可说「请用 `memory_get_project_brief` 读取 Demo 的开工简报，列出有来源的下一步，不要写入。」将 Demo 换成准确项目名。
 
-若返回空白，依次检查是否连到了新空库、项目是否匹配、是否存在画像、`profile_lookup_complete` 是否为真，以及相关习惯是否只保存在历史对话中。首次自动触发取决于客户端规则。拟议的「接入与采集 → 添加连接」和「设备与访问 → 配对设备」见[试用手册](MEMORY_BOOTSTRAP_GUIDE.md)和[绿色 SQLite 原型](memory-bootstrap.html#sqlite)、[蓝色 WeKnora 原型](memory-bootstrap.html#weknora)，当前版本尚未提供。
+若返回空白，依次检查是否连到了新空库、项目是否匹配、是否存在画像、`profile_lookup_complete` 是否为真，以及相关习惯是否只保存在历史对话中。首次自动触发取决于客户端规则。
+
+### 复测新设备只读接入
+
+`main` 已包含受限接入代码，默认安装尚未开放。直接启动桌面、管理页或 `--http` 时，看不到「新设备与访问」或访问受限路由得到 404 属于预期。不要把全库令牌交给新设备，也不要为了测试替换正在使用的数据库。
+
+**想亲手批准和撤销？** 在有 Python 3.12 的电脑上按[本机手动复测](MEMORY_BOOTSTRAP_GUIDE.md#本机手动复测)启动临时服务。终端扮演新电脑，浏览器打开真实本机管理页。登记后应显示零个有效授权。只批准「先给结论，再列风险。」后，试读应只返回这一句。撤销后再次试读应被拒绝。全程使用合成数据，无需配置真实 Agent。
+
+**只想看操作流程？** 可先查看[设备管理](assets/console-connect-sqlite-1280.png)、[逐项审批](assets/console-connect-sqlite-approval.png)和[试读结果](assets/console-connect-sqlite-trial.png)的示例截图。旧版手机扫码和邀请演示仅作设计参考。
+
+**复查换库与异常恢复。** 在仓库根目录执行以下命令。每条都应显示 `OK`，并核对实际运行的测试数。第二条需要允许本机回环端口。
+
+```bash
+python3.12 -B -m unittest discover -s tests -p 'test_connect_sqlite.py' -k test_identity_resolution_replacement -v
+python3.12 -B -m unittest discover -s tests -p 'test_connect_integration.py' -k test_real_loopback_full_flow_isolation_restart_and_redaction -v
+python3.12 -B -m unittest discover -s tests -p 'test_connect_client.py' -k test_cross_installation_profile_rebind -v
+```
+
+1. **3 项换库检查。** 在认证、创建应用授权和创建设备配对时更换临时库，确认不会返回记忆，旧授权持续失效。
+2. **1 项本机全流程。** 检查默认关闭、双设备隔离、服务重启、撤销和敏感信息保护。
+3. **1 项跨安装取消。** 主机安装标识变化后，连接器不向新安装发送旧配对凭据。
+
+**结果怎么看？** `ready` 表示已读到全部获批条目，`partial` 表示只交付能核验且符合长度限制的条目。`empty` 只说明清单没有选中项。`unavailable` 表示暂时无法核验，先检查原库是否在线。遇到 401 就停止重试并核对授权。试读成功只能证明连接器拿到了内容，模型是否采用还要另行验证。
 
 ### 6.1 Antigravity / Claude Desktop / Cursor / Gemini / Muse AI / dsh（本地 stdio）
 
@@ -339,10 +363,14 @@ python3 src/server.py --env-file .env --refresh-project 蓝仓 --refresh-interva
 
 ---
 
+### 受限接入的数据库恢复
+
+临时缺库时，先恢复同一份原文件及访问权限。有效授权可在重新核验后继续使用。若已确认换库或回滚，放回旧文件和重启都不会恢复旧授权。即便没有自动告警，恢复历史备份后也应暂停受限接入，由安装所有者核实目标、完成[受控换绑](MEMORY_BOOTSTRAP_SPEC.md#已合入的故障处理规则)，再逐个应用批准。当前没有面向普通用户的换绑按钮。不要删除授权状态文件来绕过检查。
+
 ### 更新后的连接验证
 
 1. 更新客户端实际启动的 OneMem 安装目录。扩展版的对话导入会使用同目录的 `history_import.py`。本地 stdio 客户端重新连接 MCP 或启动新会话，HTTP 部署重启 OneMem 服务。
-2. 用 `tools/list` 核对当前部署。首版试点有 16 个工具，扩展版有 21 个，并新增 `memory_graph_retrieve`、`memory_history_search`、`memory_read_history`、`memory_queue_generation` 和 `memory_generation_status`。`/health` 用于在线检查。
+2. 用 `tools/list` 核对常规入口。受限入口只列出 `memory_bootstrap`，不适用下述项目工具验证。首版试点有 16 个工具，扩展版有 21 个，并新增 `memory_graph_retrieve`、`memory_history_search`、`memory_read_history`、`memory_queue_generation` 和 `memory_generation_status`。`/health` 用于在线检查。
 3. 用一个已有项目调用 `memory_get_project_brief({"scope":"project-A"})`，检查来源与读取状态。用简报中的范围、文档 ID 和版本调用 `memory_read_active`，核对原文。远程客户端使用已配置的 HTTPS 地址及 Bearer Token。
 
 ## 9. 常见问题排查（FAQ）

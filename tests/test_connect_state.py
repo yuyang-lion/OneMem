@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
 import subprocess
 import sys
@@ -1263,6 +1264,266 @@ print(json.dumps(outcome))
         result = self._child(authenticate, self.private, self.anchor)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout), {"status": "recovery_required"})
+
+    def test_replacing_private_directory_does_not_create_second_service_authority(self):
+        store = self._track(
+            StateStore(
+                self.private,
+                anchor_dir=self.anchor,
+                clock=self.clock,
+                target_provider=self.provider,
+            )
+        )
+        snapshot = store.initialize()
+        store.register_device(snapshot.epoch, label="原服务 A", token=TOKEN_A)
+        private_backup = self.root / "private-before-restore"
+        self.private.rename(private_backup)
+        shutil.copytree(private_backup, self.private)
+        store.anchor_path.unlink()
+        before_state = store.state_path.read_bytes()
+        script = r'''
+import json, sys
+from pathlib import Path
+sys.path[:0] = [sys.argv[1], sys.argv[2]]
+from onemem_connect import ServiceOwnershipUnavailable, StateStore, TargetIdentity
+provider = lambda: TargetIdentity("sqlite", "/synthetic/private/memory.db#inode-101", "global")
+store = StateStore(
+    Path(sys.argv[3]),
+    anchor_dir=Path(sys.argv[4]),
+    target_provider=provider,
+)
+try:
+    store.reset_for_recovery(confirm_rebind=True)
+    outcome = {"status": "unexpected_success"}
+except ServiceOwnershipUnavailable as error:
+    outcome = {"status": "refused", "code": error.code}
+finally:
+    store.close()
+print(json.dumps(outcome))
+'''
+        result = self._child(script, self.private, self.anchor)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            json.loads(result.stdout),
+            {"status": "refused", "code": "service_ownership_unavailable"},
+        )
+        self.assertEqual(store.state_path.read_bytes(), before_state)
+        self.assertFalse(store.anchor_path.exists())
+
+    def test_replacing_service_authority_inode_permanently_invalidates_live_store(self):
+        witness = ProcessContinuityWitness()
+        store = self._track(
+            StateStore(
+                self.private,
+                anchor_dir=self.anchor,
+                clock=self.clock,
+                target_provider=self.provider,
+                continuity_witness=witness,
+            )
+        )
+        snapshot = store.initialize()
+        store.register_device(snapshot.epoch, label="原服务", token=TOKEN_A)
+        before_state = store.state_path.read_bytes()
+        before_anchor = store.anchor_path.read_bytes()
+        witness_before = witness.observe(store._continuity_key)
+        anchor_backup = self.root / "anchor-before-restore"
+        self.anchor.rename(anchor_backup)
+        shutil.copytree(anchor_backup, self.anchor)
+
+        with self.assertRaises(ServiceOwnershipUnavailable):
+            store.read()
+        with self.assertRaises(ServiceOwnershipUnavailable):
+            store.authenticate_device(TOKEN_A)
+        self.assertIsNone(witness.observe(store._continuity_key))
+        self.assertNotEqual(witness_before, None)
+        self.assertEqual(store.state_path.read_bytes(), before_state)
+        self.assertEqual(store.anchor_path.read_bytes(), before_anchor)
+
+    def test_missing_service_authority_refuses_recovery_without_recreating_it(self):
+        store = self._track(
+            StateStore(
+                self.private,
+                anchor_dir=self.anchor,
+                clock=self.clock,
+                target_provider=self.provider,
+            )
+        )
+        snapshot = store.initialize()
+        store.register_device(snapshot.epoch, label="原服务", token=TOKEN_A)
+        original = (store.state_path.read_bytes(), store.anchor_path.read_bytes())
+        store.close()
+        store.service_path.unlink()
+
+        replacement = self._track(
+            StateStore(
+                self.private,
+                anchor_dir=self.anchor,
+                clock=self.clock,
+                target_provider=self.provider,
+            )
+        )
+        with self.assertRaises(ServiceOwnershipUnavailable):
+            replacement.reset_for_recovery(confirm_rebind=True)
+        self.assertFalse(store.service_path.exists())
+        self.assertEqual(
+            (store.state_path.read_bytes(), store.anchor_path.read_bytes()),
+            original,
+        )
+
+    def test_process_local_instances_share_only_one_witness_authority(self):
+        witness = ProcessContinuityWitness()
+        first = self._track(
+            StateStore(
+                self.private,
+                anchor_dir=self.anchor,
+                clock=self.clock,
+                target_provider=self.provider,
+                continuity_witness=witness,
+            )
+        )
+        snapshot = first.initialize()
+        registered = first.register_device(snapshot.epoch, label="权威实例", token=TOKEN_A)
+        original = (
+            first.state_path.read_bytes(),
+            first.anchor_path.read_bytes(),
+            first.service_path.read_bytes(),
+        )
+        peer = self._track(
+            StateStore(
+                self.private,
+                anchor_dir=self.anchor,
+                clock=self.clock,
+                target_provider=self.provider,
+                continuity_witness=witness,
+            )
+        )
+        self.assertEqual(peer.read().state_id, first.read().state_id)
+        peer.close()
+        self.assertEqual(first.authenticate_device(TOKEN_A).device_id, registered.device_id)
+
+        conflicting = self._track(
+            StateStore(
+                self.private,
+                anchor_dir=self.anchor,
+                clock=self.clock,
+                target_provider=self.provider,
+                continuity_witness=ProcessContinuityWitness(),
+            )
+        )
+        with self.assertRaises(ServiceOwnershipUnavailable):
+            conflicting.reset_for_recovery(confirm_rebind=True)
+        self.assertEqual(
+            (
+                first.state_path.read_bytes(),
+                first.anchor_path.read_bytes(),
+                first.service_path.read_bytes(),
+            ),
+            original,
+        )
+        self.assertEqual(first.authenticate_device(TOKEN_A).device_id, registered.device_id)
+
+    def test_shared_authority_mode_cannot_switch_through_stopped_service(self):
+        witness = FileContinuityWitness(self.root / "external-witness.json")
+        store = self._track(
+            StateStore(
+                self.private,
+                anchor_dir=self.anchor,
+                clock=self.clock,
+                target_provider=self.provider,
+                continuity_witness=witness,
+            )
+        )
+        snapshot = store.initialize()
+        registered = store.register_device(snapshot.epoch, label="共享服务", token=TOKEN_A)
+        original = (
+            store.state_path.read_bytes(),
+            store.anchor_path.read_bytes(),
+            store.service_path.read_bytes(),
+        )
+        store.close()
+
+        default_store = self._track(
+            StateStore(
+                self.private,
+                anchor_dir=self.anchor,
+                clock=self.clock,
+                target_provider=self.provider,
+            )
+        )
+        with self.assertRaises(ServiceOwnershipUnavailable):
+            default_store.reset_for_recovery(confirm_rebind=True)
+        self.assertEqual(
+            (
+                store.state_path.read_bytes(),
+                store.anchor_path.read_bytes(),
+                store.service_path.read_bytes(),
+            ),
+            original,
+        )
+
+        reopened = self._track(
+            StateStore(
+                self.private,
+                anchor_dir=self.anchor,
+                clock=self.clock,
+                target_provider=self.provider,
+                continuity_witness=FileContinuityWitness(self.root / "external-witness.json"),
+            )
+        )
+        self.assertEqual(reopened.authenticate_device(TOKEN_A).device_id, registered.device_id)
+        fresh = reopened.reset_for_recovery(confirm_rebind=True)
+        with self.assertRaises(AuthenticationError):
+            reopened.authenticate_device(TOKEN_A)
+        self.assertNotEqual(fresh.state_id, snapshot.state_id)
+
+    def test_different_external_witness_cannot_reclaim_same_installation(self):
+        first_witness = FileContinuityWitness(self.root / "witness-a.json")
+        store = self._track(
+            StateStore(
+                self.private,
+                anchor_dir=self.anchor,
+                clock=self.clock,
+                target_provider=self.provider,
+                continuity_witness=first_witness,
+            )
+        )
+        snapshot = store.initialize()
+        registered = store.register_device(snapshot.epoch, label="外部见证 A", token=TOKEN_A)
+        original = (
+            store.state_path.read_bytes(),
+            store.anchor_path.read_bytes(),
+            store.service_path.read_bytes(),
+        )
+        store.close()
+        other = self._track(
+            StateStore(
+                self.private,
+                anchor_dir=self.anchor,
+                clock=self.clock,
+                target_provider=self.provider,
+                continuity_witness=FileContinuityWitness(self.root / "witness-b.json"),
+            )
+        )
+        with self.assertRaises(ServiceOwnershipUnavailable):
+            other.reset_for_recovery(confirm_rebind=True)
+        self.assertEqual(
+            (
+                store.state_path.read_bytes(),
+                store.anchor_path.read_bytes(),
+                store.service_path.read_bytes(),
+            ),
+            original,
+        )
+        reopened = self._track(
+            StateStore(
+                self.private,
+                anchor_dir=self.anchor,
+                clock=self.clock,
+                target_provider=self.provider,
+                continuity_witness=FileContinuityWitness(self.root / "witness-a.json"),
+            )
+        )
+        self.assertEqual(reopened.authenticate_device(TOKEN_A).device_id, registered.device_id)
 
 
 class PackagingManifestTests(unittest.TestCase):

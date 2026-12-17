@@ -8,6 +8,7 @@ an approved external witness or remain fail-closed.
 from __future__ import annotations
 
 from contextlib import contextmanager
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -32,6 +33,10 @@ class FileContinuityWitness:
         self.path = Path(path)
         self.lock_path = self.path.with_name(self.path.name + ".lock")
         self._thread_lock = threading.Lock()
+
+    def authority_id(self):
+        canonical = str(self.path.resolve(strict=False)).encode("utf-8")
+        return "file:" + hashlib.sha256(canonical).hexdigest()
 
     def _read_unlocked(self):
         if not self.path.exists():

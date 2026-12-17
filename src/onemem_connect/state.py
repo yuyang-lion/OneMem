@@ -58,10 +58,12 @@ DEVICE_LIFETIME = timedelta(days=30)
 TARGET_BACKENDS = frozenset({"sqlite", "weknora"})
 
 _ANCHOR_FORMAT = "onemem-connect-rollback-anchor"
+_SERVICE_AUTHORITY_FORMAT = "onemem-connect-service-authority"
+_SERVICE_AUTHORITY_VERSION = 1
 _STATE_FILENAME = "connect-state.json"
 _LOCK_FILENAME = "connect-state.lock"
 _ANCHOR_FILENAME = "rollback-anchor.json"
-_SERVICE_FILENAME = "connect-state.service.lock"
+_SERVICE_FILENAME = "connect-service-authority.json"
 _IDENTIFIER_RE = re.compile(r"^(?:ins|tgt|dev|sta)_[A-Za-z0-9_-]{20,100}$")
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 _TOKEN_DIGEST_RE = re.compile(r"^sha256-v1:[0-9a-f]{64}$")
@@ -227,6 +229,17 @@ class ContinuityWitness:
     def replace(self, installation_key: str, state_id: str, epoch: int) -> None:
         raise NotImplementedError
 
+    def authority_id(self) -> str:
+        """Return a stable, non-secret identity for a shared witness namespace.
+
+        Implementations reused by multiple processes must override this
+        method with an identifier derived from their protected backing store.
+        The fallback binds one in-process object only and therefore fails
+        closed when a separate process tries to reuse the installation.
+        """
+
+        return "object:%x" % id(self)
+
 
 class ProcessContinuityWitness(ContinuityWitness):
     """Process-local witness used when no external witness is supplied.
@@ -321,11 +334,23 @@ class _InstallationServiceLease:
     def __init__(
         self,
         descriptor: int,
-        witness: Optional[ProcessContinuityWitness] = None,
+        *,
+        mode: str,
+        witness_id: Optional[str],
+        authority_id: str,
+        record_bytes: bytes,
+        identity: Tuple[int, int],
+        witness: Optional[ContinuityWitness] = None,
     ) -> None:
         self.descriptor = descriptor
         self.references = 0
+        self.mode = mode
+        self.witness_id = witness_id
+        self.authority_id = authority_id
+        self.record_bytes = record_bytes
+        self.identity = identity
         self.witness = witness
+        self.invalidated = False
 
     def close(self) -> None:
         if self.descriptor < 0:
@@ -351,8 +376,10 @@ def _release_service_lease(
             lease.references -= 1
             if lease.references > 0:
                 return
-            if key[1] == "default" and lease.witness is not None:
-                lease.witness.forget(key[0])
+            if key[1] == "process" and lease.witness is not None:
+                forget = getattr(lease.witness, "forget", None)
+                if callable(forget):
+                    forget(key[0])
             if _SERVICE_LEASES.get(key) is lease:
                 _SERVICE_LEASES.pop(key, None)
             lease.close()
@@ -709,12 +736,45 @@ def _validate_anchor(anchor: Any) -> Dict[str, Any]:
     return anchor
 
 
+def _validate_service_authority(record: Any) -> Dict[str, Any]:
+    if type(record) is not dict:
+        raise StateCorrupt()
+    version = record.get("version")
+    if type(version) is not int:
+        raise StateCorrupt()
+    if version != _SERVICE_AUTHORITY_VERSION:
+        raise UnsupportedStateVersion()
+    _require_exact_keys(
+        record,
+        ("format", "version", "mode", "witness_id", "authority_id"),
+    )
+    if record["format"] != _SERVICE_AUTHORITY_FORMAT:
+        raise StateCorrupt()
+    mode = record["mode"]
+    if mode not in ("process", "shared"):
+        raise StateCorrupt()
+    witness_id = record["witness_id"]
+    if mode == "process":
+        if witness_id is not None:
+            raise StateCorrupt()
+    else:
+        _validate_plain_text(witness_id, 512, StateCorrupt)
+    authority_id = _validate_plain_text(record["authority_id"], 128, StateCorrupt)
+    if not authority_id.startswith("authority_"):
+        raise StateCorrupt()
+    return record
+
+
 def _parse_state(data: bytes) -> Dict[str, Any]:
     return _validate_state(_decode_json(data))
 
 
 def _parse_anchor(data: bytes) -> Dict[str, Any]:
     return _validate_anchor(_decode_json(data))
+
+
+def _parse_service_authority(data: bytes) -> Dict[str, Any]:
+    return _validate_service_authority(_decode_json(data))
 
 
 def _snapshot(state: Dict[str, Any]) -> StateSnapshot:
@@ -846,10 +906,11 @@ class StateStore:
         self.state_path = self.private_dir / _STATE_FILENAME
         self.lock_path = self.private_dir / _LOCK_FILENAME
         self.anchor_path = self.anchor_dir / _ANCHOR_FILENAME
-        self.service_path = self.private_dir / _SERVICE_FILENAME
+        self.service_path = self.anchor_dir / _SERVICE_FILENAME
         self._service_lease: Optional[_InstallationServiceLease] = None
         self._service_finalizer: Any = None
         self._service_state_lock = threading.Lock()
+        self._service_compromised = False
 
     def _now(self, value: Optional[datetime] = None) -> datetime:
         return normalize_utc(self._clock() if value is None else value)
@@ -859,75 +920,248 @@ class StateStore:
 
         return self._now(value)
 
-    def _open_service_descriptor(self, path: Path) -> int:
-        flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+    def _service_mode(self) -> str:
+        return "process" if self._process_local_service else "shared"
+
+    def _witness_authority_id(self) -> Optional[str]:
+        if self._process_local_service:
+            return None
+        resolver = getattr(self._continuity_witness, "authority_id", None)
+        if not callable(resolver):
+            raise ServiceOwnershipUnavailable()
         try:
-            descriptor = os.open(str(path), flags, 0o600)
-        except PermissionError:
-            raise InsecurePermissions() from None
-        except OSError:
-            raise StateCorrupt() from None
+            value = resolver()
+            _validate_plain_text(value, 512, StateCorrupt)
+        except Exception:
+            raise ServiceOwnershipUnavailable() from None
+        return value
+
+    @staticmethod
+    def _validate_service_descriptor(descriptor: int):
         try:
             info = os.fstat(descriptor)
-            if not stat.S_ISREG(info.st_mode):
+        except OSError:
+            raise StateCorrupt() from None
+        if not stat.S_ISREG(info.st_mode):
+            raise StateCorrupt()
+        if os.name != "nt":
+            if hasattr(os, "geteuid") and info.st_uid != os.geteuid():
+                raise InsecurePermissions()
+            if stat.S_IMODE(info.st_mode) & 0o077:
+                raise InsecurePermissions()
+        return info
+
+    @staticmethod
+    def _read_service_descriptor(descriptor: int) -> bytes:
+        try:
+            os.lseek(descriptor, 0, os.SEEK_SET)
+        except OSError:
+            raise StateCorrupt() from None
+        chunks = []
+        total = 0
+        while True:
+            try:
+                chunk = os.read(descriptor, 4096)
+            except OSError:
+                raise StateCorrupt() from None
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+            if total > 16 * 1024:
                 raise StateCorrupt()
-            if os.name != "nt":
-                if hasattr(os, "geteuid") and info.st_uid != os.geteuid():
-                    raise InsecurePermissions()
-                if stat.S_IMODE(info.st_mode) & 0o077:
-                    raise InsecurePermissions()
-            return descriptor
+        return b"".join(chunks)
+
+    def _service_path_matches(self, descriptor: int, identity: Tuple[int, int]) -> bool:
+        try:
+            path_info = os.lstat(str(self.service_path))
+            held_info = os.fstat(descriptor)
+        except OSError:
+            return False
+        return (
+            stat.S_ISREG(path_info.st_mode)
+            and path_info.st_dev == identity[0]
+            and path_info.st_ino == identity[1]
+            and held_info.st_dev == identity[0]
+            and held_info.st_ino == identity[1]
+        )
+
+    def _lease_matches_installation(self, lease: _InstallationServiceLease) -> bool:
+        if lease.invalidated or lease.descriptor < 0:
+            return False
+        if not self._service_path_matches(lease.descriptor, lease.identity):
+            return False
+        try:
+            return self._read_service_descriptor(lease.descriptor) == lease.record_bytes
         except Exception:
-            os.close(descriptor)
+            return False
+
+    def _lose_service_ownership(self, lease: _InstallationServiceLease) -> None:
+        lease.invalidated = True
+        if lease.mode == "process" and lease.witness is not None:
+            forget = getattr(lease.witness, "forget", None)
+            if callable(forget):
+                forget(self._continuity_key)
+        with self._service_state_lock:
+            self._service_compromised = True
+            finalizer = self._service_finalizer
+            self._service_finalizer = None
+            self._service_lease = None
+        if finalizer is not None:
+            finalizer()
+
+    def _acquire_service_lease(self, *, create: bool) -> _InstallationServiceLease:
+        mode = self._service_mode()
+        witness_id = self._witness_authority_id()
+        flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+        created = False
+        descriptor = -1
+        locked = False
+        try:
+            try:
+                if create:
+                    descriptor = os.open(
+                        str(self.service_path),
+                        flags | os.O_CREAT | os.O_EXCL,
+                        0o600,
+                    )
+                    created = True
+                else:
+                    descriptor = os.open(str(self.service_path), flags)
+            except FileExistsError:
+                descriptor = os.open(str(self.service_path), flags)
+            except FileNotFoundError:
+                raise ServiceOwnershipUnavailable() from None
+            except PermissionError:
+                raise InsecurePermissions() from None
+            except OSError:
+                raise StateCorrupt() from None
+
+            self._validate_service_descriptor(descriptor)
+            if created:
+                if not _try_service_lock(descriptor, exclusive=True):
+                    raise ServiceOwnershipUnavailable()
+                locked = True
+                record = {
+                    "format": _SERVICE_AUTHORITY_FORMAT,
+                    "version": _SERVICE_AUTHORITY_VERSION,
+                    "mode": mode,
+                    "witness_id": witness_id,
+                    "authority_id": _new_identifier("authority"),
+                }
+                raw = _encode_json(record)
+                try:
+                    os.lseek(descriptor, 0, os.SEEK_SET)
+                    view = memoryview(raw)
+                    while view:
+                        written = os.write(descriptor, view)
+                        if written <= 0:
+                            raise OSError("short service authority write")
+                        view = view[written:]
+                    os.fsync(descriptor)
+                except OSError:
+                    raise StateWriteError() from None
+                if mode == "shared" and fcntl is not None:
+                    if not _try_service_lock(descriptor, exclusive=False):
+                        raise StateWriteError()
+            else:
+                exclusive = mode == "process"
+                if not _try_service_lock(descriptor, exclusive=exclusive):
+                    raise ServiceOwnershipUnavailable()
+                locked = True
+                raw = self._read_service_descriptor(descriptor)
+                record = _parse_service_authority(raw)
+                if (
+                    record["mode"] != mode
+                    or record["witness_id"] != witness_id
+                ):
+                    raise ServiceOwnershipUnavailable()
+
+            info = self._validate_service_descriptor(descriptor)
+            identity = (info.st_dev, info.st_ino)
+            if not self._service_path_matches(descriptor, identity):
+                raise ServiceOwnershipUnavailable()
+            return _InstallationServiceLease(
+                descriptor,
+                mode=mode,
+                witness_id=witness_id,
+                authority_id=record["authority_id"],
+                record_bytes=raw,
+                identity=identity,
+                witness=self._continuity_witness if mode == "process" else None,
+            )
+        except Exception:
+            if descriptor >= 0:
+                if locked:
+                    _release_service_lock(descriptor)
+                os.close(descriptor)
             raise
 
-    def _ensure_service_ownership(self) -> None:
-        """Claim this process's allowed service role for the installation.
-
-        Process-local continuity can safely serve only one live principal.
-        Shared-witness services take a shared role and rely on that witness
-        to synchronize generations.  Recovery separately excludes the other
-        mode before touching state or anchor files.
-        """
-
-        if self._service_lease is not None:
-            return
-        self._check_private_dir(self.private_dir, StateRecoveryRequired)
-        mode = "default" if self._process_local_service else "shared"
-        key = (self._continuity_key, mode)
+    def _verify_service_ownership(self, *, required: bool) -> bool:
+        if self._service_compromised:
+            raise ServiceOwnershipUnavailable()
         with self._service_state_lock:
-            if self._service_lease is not None:
-                return
-            with _SERVICE_LEASES_LOCK:
-                lease = _SERVICE_LEASES.get(key)
-                if lease is None:
-                    descriptor = self._open_service_descriptor(self.service_path)
-                    try:
-                        acquired = _try_service_lock(
-                            descriptor,
-                            exclusive=self._process_local_service,
-                        )
-                    except Exception:
-                        os.close(descriptor)
-                        raise
-                    if not acquired:
-                        os.close(descriptor)
-                        raise ServiceOwnershipUnavailable()
-                    witness = (
-                        self._continuity_witness
-                        if self._process_local_service
-                        else None
+            lease = self._service_lease
+            if lease is not None and not self._lease_matches_installation(lease):
+                matches = False
+            else:
+                matches = True
+        if lease is None:
+            if required:
+                raise ServiceOwnershipUnavailable()
+            return False
+        if not matches:
+            self._lose_service_ownership(lease)
+            raise ServiceOwnershipUnavailable()
+        return True
+
+    def _ensure_service_ownership(self, *, create: bool = False) -> None:
+        """Bind the store to the installation's single continuity authority."""
+
+        if self._verify_service_ownership(required=False):
+            return
+
+        self._check_private_dir(self.private_dir, StateRecoveryRequired)
+        self._check_private_dir(self.anchor_dir, StateRecoveryRequired)
+        mode = self._service_mode()
+        witness_id = self._witness_authority_id()
+        key = (self._continuity_key, mode)
+        lost_lease: Optional[_InstallationServiceLease] = None
+        with self._service_state_lock:
+            if self._service_compromised:
+                raise ServiceOwnershipUnavailable()
+            lease = self._service_lease
+            if lease is not None and not self._lease_matches_installation(lease):
+                lost_lease = lease
+            elif lease is None:
+                with _SERVICE_LEASES_LOCK:
+                    lease = _SERVICE_LEASES.get(key)
+                    if lease is not None:
+                        if (
+                            lease.invalidated
+                            or not self._lease_matches_installation(lease)
+                        ):
+                            lease.invalidated = True
+                            raise ServiceOwnershipUnavailable()
+                        if mode == "process":
+                            if lease.witness is not self._continuity_witness:
+                                raise ServiceOwnershipUnavailable()
+                        elif lease.witness_id != witness_id:
+                            raise ServiceOwnershipUnavailable()
+                    else:
+                        lease = self._acquire_service_lease(create=create)
+                        _SERVICE_LEASES[key] = lease
+                    lease.references += 1
+                    self._service_lease = lease
+                    self._service_finalizer = weakref.finalize(
+                        self,
+                        _release_service_lease,
+                        key,
+                        lease,
                     )
-                    lease = _InstallationServiceLease(descriptor, witness)
-                    _SERVICE_LEASES[key] = lease
-                lease.references += 1
-                self._service_lease = lease
-                self._service_finalizer = weakref.finalize(
-                    self,
-                    _release_service_lease,
-                    key,
-                    lease,
-                )
+        if lost_lease is not None:
+            self._lose_service_ownership(lost_lease)
+            raise ServiceOwnershipUnavailable()
 
     def close(self) -> None:
         """Release this store's in-process service-role reference."""
@@ -1215,7 +1449,9 @@ class StateStore:
             raise StateRecoveryRequired()
         self._ensure_service_ownership()
         with self._lock(exclusive=False, create=False, deadline=effective):
+            self._verify_service_ownership(required=True)
             state, _state_bytes, _anchor_bytes = self._read_locked()
+            self._verify_service_ownership(required=True)
             if effective is not None and time.monotonic() >= effective:
                 raise StateAccessTimeout()
             return _snapshot(state)
@@ -1256,10 +1492,13 @@ class StateStore:
             raise StateRecoveryRequired()
         self._ensure_service_ownership()
         with self._lock(exclusive=False, create=False, deadline=effective):
+            self._verify_service_ownership(required=True)
             state, _state_bytes, _anchor_bytes = self._read_locked()
+            self._verify_service_ownership(required=True)
             if effective is not None and time.monotonic() >= effective:
                 raise StateAccessTimeout()
             value = validate(_snapshot(state))
+            self._verify_service_ownership(required=True)
             if effective is not None and time.monotonic() >= effective:
                 raise StateAccessTimeout()
             return value
@@ -1578,8 +1817,9 @@ class StateStore:
         now = self._now()
         self._ensure_private_dir(self.private_dir)
         self._ensure_private_dir(self.anchor_dir)
-        self._ensure_service_ownership()
+        self._ensure_service_ownership(create=True)
         with self._lock(exclusive=True, create=True):
+            self._verify_service_ownership(required=True)
             if self._path_exists(self.state_path) and self._path_exists(self.anchor_path):
                 raise AlreadyInitialized()
             if self._path_exists(self.state_path) or self._path_exists(self.anchor_path):
@@ -1587,6 +1827,7 @@ class StateStore:
             self._verify_empty_continuity()
             state = self._fresh_state(identity, now)
             _validate_state(state)
+            self._verify_service_ownership(required=True)
             return self._commit(state, original_state=None)
 
     def _mutation_now(self, now: Optional[datetime]) -> datetime:
@@ -1608,6 +1849,7 @@ class StateStore:
             raise StateRecoveryRequired()
         self._ensure_service_ownership()
         with self._lock(exclusive=True, create=False):
+            self._verify_service_ownership(required=True)
             state, original_state, _anchor = self._read_locked()
             if state["epoch"] != expected_epoch:
                 raise StateConflict(expected_epoch, state["epoch"])
@@ -1618,6 +1860,7 @@ class StateStore:
             candidate["epoch"] = expected_epoch + 1
             candidate["updated_at"] = _format_utc(transaction_now)
             _validate_state(candidate)
+            self._verify_service_ownership(required=True)
             snapshot = self._commit(candidate, original_state=original_state)
             return MutationResult(snapshot=snapshot, value=result)
 
@@ -1755,6 +1998,7 @@ class StateStore:
             raise StateRecoveryRequired()
         self._ensure_service_ownership()
         with self._lock(exclusive=True, create=False):
+            self._verify_service_ownership(required=True)
             state, original_state, _anchor = self._read_locked()
             raw = state["devices"].get(device_id)
             if raw is None:
@@ -1780,6 +2024,7 @@ class StateStore:
             candidate["epoch"] = new_version
             candidate["updated_at"] = revoked_at_text
             _validate_state(candidate)
+            self._verify_service_ownership(required=True)
             snapshot = self._commit(candidate, original_state=original_state)
             return snapshot.devices[device_id]
 
@@ -1808,6 +2053,7 @@ class StateStore:
         self._ensure_service_ownership()
         identity = self._resolve_target_identity()
         with self._lock(exclusive=True, create=False):
+            self._verify_service_ownership(required=True)
             state, original_state, _anchor = self._read_locked()
             if state["epoch"] != expected_epoch:
                 raise StateConflict(expected_epoch, state["epoch"])
@@ -1825,6 +2071,7 @@ class StateStore:
             candidate["epoch"] = expected_epoch + 1
             candidate["updated_at"] = _format_utc(transaction_now)
             _validate_state(candidate)
+            self._verify_service_ownership(required=True)
             snapshot = self._commit(candidate, original_state=original_state)
             return snapshot.target
 
@@ -1918,10 +2165,15 @@ class StateStore:
             self._check_private_dir(self.anchor_dir, InsecurePermissions)
         self._ensure_private_dir(self.private_dir)
         self._ensure_private_dir(self.anchor_dir)
-        self._ensure_service_ownership()
+        create_authority = (
+            not self._path_exists(self.state_path)
+            and not self._path_exists(self.anchor_path)
+        )
+        self._ensure_service_ownership(create=create_authority)
         identity = self._resolve_target_identity()
         now = self._now()
         with self._lock(exclusive=True, create=True):
+            self._verify_service_ownership(required=True)
             original_state: Optional[bytes] = None
             if self._path_exists(self.state_path):
                 self._check_regular_file(self.state_path, StateRecoveryRequired)
@@ -1931,6 +2183,7 @@ class StateStore:
                     original_state = None
             fresh = self._fresh_state(identity, now)
             _validate_state(fresh)
+            self._verify_service_ownership(required=True)
             return self._commit(
                 fresh,
                 original_state=original_state,

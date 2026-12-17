@@ -35,6 +35,7 @@ from .state import (
     StateStore,
     TargetBackendMismatch,
     TargetBindingError,
+    TargetIdentity,
     TargetIdentityUnavailable,
     TargetReplaced,
     TargetScopeMismatch,
@@ -546,9 +547,24 @@ class GrantsService:
         except Exception:
             raise GrantFailure("invalid_device_token", 401) from None
 
-    def _verify_target_in_transaction(self, state: Mapping[str, Any], request_id: Optional[str]) -> None:
+    def _capture_target_identity(self, request_id: Optional[str]) -> TargetIdentity:
         try:
-            self._store.verify_target_state(state)
+            return self._store.capture_target_identity()
+        except TargetIdentityUnavailable:
+            raise GrantFailure("target_unavailable", 503, request_id) from None
+        except TargetBindingError:
+            raise GrantFailure("target_mismatch", 409, request_id) from None
+
+    def _verify_resolved_target(
+        self,
+        state: Mapping[str, Any],
+        identity: Optional[TargetIdentity],
+        request_id: Optional[str],
+    ) -> None:
+        if identity is None:
+            raise GrantFailure("target_unavailable", 503, request_id)
+        try:
+            self._store.verify_resolved_target_state(state, identity)
         except TargetIdentityUnavailable:
             raise GrantFailure("target_unavailable", 503, request_id) from None
         except TargetBindingError:
@@ -564,15 +580,30 @@ class GrantsService:
         ):
             raise GrantFailure("target_mismatch", 409, request_id)
 
-    def _mutate(self, change: Callable[[Dict[str, Any], int, datetime], Any]) -> Any:
+    def _mutate(
+        self,
+        change: Callable[[Dict[str, Any], int, datetime], Any],
+        *,
+        target_requirement: Optional[Callable[[Any], bool]] = None,
+        target_request_id: Optional[str] = None,
+    ) -> Any:
         for _attempt in range(_MAX_TRANSACTION_ATTEMPTS):
             snapshot = self._store.read()
             epoch = snapshot.epoch
+            identity: Optional[TargetIdentity] = None
+            if target_requirement is not None and target_requirement(snapshot):
+                # Never call the target provider while holding the state write
+                # lock.  An immutable identity is captured first and compared
+                # with the candidate after the epoch check under the lock.
+                identity = self._capture_target_identity(target_request_id)
+
+            def apply(candidate: Dict[str, Any]) -> Any:
+                if identity is not None:
+                    self._verify_resolved_target(candidate, identity, target_request_id)
+                return change(candidate, epoch, self._now())
+
             try:
-                result = self._store.mutate(
-                    epoch,
-                    lambda state: change(state, epoch, self._now()),
-                )
+                result = self._store.mutate(epoch, apply)
             except _ReturnWithoutWrite as stopped:
                 return stopped.value
             except StateConflict:
@@ -844,7 +875,6 @@ class GrantsService:
 
         def change(state: Dict[str, Any], epoch: int, now: datetime) -> GrantOperation:
             raw_device = self._active_device_raw(state, device.device_id, now, None)
-            self._verify_target_in_transaction(state, None)
             requests = state["requests"]
             new_epoch = epoch + 1
             now_text = _format_time(now)
@@ -908,7 +938,7 @@ class GrantsService:
                 "expires_at": _format_time(expires_at),
             })
 
-        return self._mutate(change)
+        return self._mutate(change, target_requirement=lambda _snapshot: True)
 
     def exchange_grant(self, request_id: str, claim_code: str, device_token: str) -> GrantOperation:
         request_id = _validate_request_id(request_id)
@@ -944,7 +974,6 @@ class GrantsService:
             if status == "consumed":
                 raise GrantFailure("grant_consumed", 410, request_id)
             self._active_device_raw(state, device.device_id, now, request_id)
-            self._verify_target_in_transaction(state, request_id)
             self._verify_record_binding(record, state, request_id)
             if status == "pending":
                 raise _ReturnWithoutWrite(GrantOperation(202, {"request_id": request_id, "status": "pending"}))
@@ -1006,7 +1035,26 @@ class GrantsService:
                 "expires_at": _format_time(grant_expires_at),
             })
 
-        operation = self._mutate(change)
+        def needs_target(snapshot: Any) -> bool:
+            record = snapshot.requests.get(request_id)
+            if not isinstance(record, Mapping) or record.get("kind") != "grant":
+                return False
+            stored = record.get("claim_code_digest")
+            if type(stored) is not str or not hmac.compare_digest(stored, supplied_digest):
+                return False
+            if record.get("device_id") != device.device_id:
+                return False
+            status = record.get("status")
+            return (
+                status in _ACTIVE_REQUEST_STATUSES
+                and self._now() < _require_time(record.get("expires_at"))
+            )
+
+        operation = self._mutate(
+            change,
+            target_requirement=needs_target,
+            target_request_id=request_id,
+        )
         if operation.status == 200:
             self._before_delivery()
             self._revalidate_issued_grant(operation.body["grant_id"], operation.body["app_token"])
@@ -1291,7 +1339,6 @@ class GrantsService:
                 raise GrantFailure("grant_consumed", 410, request_id)
             device_id = _require_str(record.get("device_id"), 128)
             raw_device = self._active_device_raw(state, device_id, now, request_id)
-            self._verify_target_in_transaction(state, request_id)
             self._verify_record_binding(record, state, request_id)
             if (
                 manifest.target_id != state["target"]["target_id"]
@@ -1336,7 +1383,22 @@ class GrantsService:
             self._append_event(state, "grant.approved", None, now_text, "approved")
             return self._view(request_id, record)
 
-        return self._mutate(change)
+        def needs_target(snapshot: Any) -> bool:
+            record = snapshot.requests.get(request_id)
+            if not isinstance(record, Mapping) or record.get("kind") != "grant":
+                return False
+            if expected_epoch is not None and record.get("updated_epoch") != expected_epoch:
+                return False
+            return (
+                record.get("status") == "pending"
+                and self._now() < _require_time(record.get("expires_at"))
+            )
+
+        return self._mutate(
+            change,
+            target_requirement=needs_target,
+            target_request_id=request_id,
+        )
 
     def _deny_grant(self, request_id: str, expected_epoch: Optional[int]) -> OwnerGrantView:
         def change(state: Dict[str, Any], epoch: int, now: datetime) -> OwnerGrantView:
@@ -1450,6 +1512,62 @@ class GrantsService:
             approved_items=tuple(_approved_item_from_mapping(item) for item in approved_raw),
         )
 
+    def _context_for_current_grant(
+        self,
+        snapshot: StateSnapshot,
+        context: GrantAccessContext,
+        now: datetime,
+    ) -> GrantAccessContext:
+        grant = snapshot.grants.get(context.grant_id)
+        if not isinstance(grant, Mapping):
+            raise AuthenticationError()
+        self._grant_record_valid(grant, context.grant_id)
+        if not self._grant_is_active(grant, snapshot, now):
+            raise AuthenticationError()
+        if (
+            grant.get("epoch") != context.grant_epoch
+            or grant.get("request_id") != context.request_id
+            or grant.get("device_id") != context.device_id
+            or grant.get("app_instance_id") != context.app_instance_id
+            or grant.get("installation_id") != context.installation_id
+            or grant.get("target_id") != context.target_id
+            or grant.get("binding_version") != context.binding_version
+            or grant.get("manifest_id") != context.manifest_id
+            or grant.get("manifest_version") != context.manifest_version
+            or tuple(grant.get("allowed_item_ids") or ()) != context.allowed_item_ids
+            or tuple(grant.get("capabilities") or ()) != context.capabilities
+            or sorted(
+                (_approved_item_dict(item) for item in context.approved_items),
+                key=lambda item: item["item_id"],
+            ) != sorted(grant.get("approved_items") or (), key=lambda item: item.get("item_id", ""))
+        ):
+            raise AuthenticationError()
+        return context
+
+    def _authenticated_app_context(
+        self,
+        snapshot: StateSnapshot,
+        digest: str,
+        now: datetime,
+        required_capability: Optional[str],
+    ) -> GrantAccessContext:
+        matched: Optional[Tuple[str, Mapping[str, Any]]] = None
+        for grant_id, grant in self._all_grant_records(snapshot.grants):
+            stored = grant.get("token_digest")
+            if type(stored) is str and hmac.compare_digest(stored, digest):
+                matched = (grant_id, grant)
+                break
+        if matched is None:
+            raise AuthenticationError()
+        grant_id, grant = matched
+        self._grant_record_valid(grant, grant_id)
+        if not self._grant_is_active(grant, snapshot, now):
+            raise AuthenticationError()
+        capabilities = tuple(grant.get("capabilities") or ())
+        if required_capability is not None and required_capability not in capabilities:
+            raise AuthenticationError()
+        return self._context_from_grant(grant)
+
     def authenticate_app_token(
         self,
         app_token: str,
@@ -1470,18 +1588,9 @@ class GrantsService:
         try:
             snapshot = self._store.read()
             now = self._now()
-            matched: Optional[Tuple[str, Mapping[str, Any]]] = None
-            for grant_id, grant in self._all_grant_records(snapshot.grants):
-                stored = grant.get("token_digest")
-                if type(stored) is str and hmac.compare_digest(stored, digest):
-                    matched = (grant_id, grant)
-                    break
-            if matched is None:
-                raise AuthenticationError()
-            grant_id, grant = matched
-            self._grant_record_valid(grant, grant_id)
-            if not self._grant_is_active(grant, snapshot, now):
-                raise AuthenticationError()
+            context = self._authenticated_app_context(
+                snapshot, digest, now, required_capability
+            )
             try:
                 self._store.verify_target(snapshot)
             except TargetIdentityUnavailable:
@@ -1489,10 +1598,13 @@ class GrantsService:
                 # source read as ``unavailable`` rather than revoking access.
                 # Replacement, backend or scope mismatches still fail closed.
                 pass
-            capabilities = tuple(grant.get("capabilities") or ())
-            if required_capability is not None and required_capability not in capabilities:
-                raise AuthenticationError()
-            return self._context_from_grant(grant)
+            # Target verification may be remote and slow.  Re-read the local
+            # snapshot after it completes so a revocation, expiry or rebind
+            # that raced with that check cannot authenticate this request.
+            fresh = self._store.read()
+            return self._authenticated_app_context(
+                fresh, digest, self._now(), required_capability
+            )
         except AuthenticationError:
             raise
         except Exception:
@@ -1502,37 +1614,19 @@ class GrantsService:
         """Recheck a request identity right before returning or sending data."""
 
         try:
-            fresh = self._store.read()
-            now = self._now()
-            grant = fresh.grants.get(context.grant_id)
-            if not isinstance(grant, Mapping):
-                raise AuthenticationError()
-            self._grant_record_valid(grant, context.grant_id)
-            if not self._grant_is_active(grant, fresh, now):
-                raise AuthenticationError()
-            if (
-                grant.get("epoch") != context.grant_epoch
-                or grant.get("device_id") != context.device_id
-                or grant.get("app_instance_id") != context.app_instance_id
-                or grant.get("installation_id") != context.installation_id
-                or grant.get("target_id") != context.target_id
-                or grant.get("binding_version") != context.binding_version
-                or grant.get("manifest_id") != context.manifest_id
-                or grant.get("manifest_version") != context.manifest_version
-                or tuple(grant.get("allowed_item_ids") or ()) != context.allowed_item_ids
-                or tuple(grant.get("capabilities") or ()) != context.capabilities
-                or sorted(
-                    (_approved_item_dict(item) for item in context.approved_items),
-                    key=lambda item: item["item_id"],
-                ) != sorted(grant.get("approved_items") or (), key=lambda item: item.get("item_id", ""))
-            ):
-                raise AuthenticationError()
+            snapshot = self._store.read()
+            self._context_for_current_grant(snapshot, context, self._now())
             try:
-                self._store.verify_target(fresh)
+                self._store.verify_target(snapshot)
             except TargetIdentityUnavailable:
                 pass
             except TargetBindingError:
                 raise AuthenticationError() from None
+            # The target check can block on a remote backend.  Always compare
+            # against a new local snapshot after it returns.  This is the
+            # final authorization boundary before response construction.
+            fresh = self._store.read()
+            self._context_for_current_grant(fresh, context, self._now())
             return context
         except AuthenticationError:
             raise
@@ -1557,7 +1651,14 @@ class GrantsService:
             if not self._grant_is_active(grant, snapshot, now):
                 raise GrantFailure("grant_inactive", 409)
             self._store.verify_target(snapshot)
-            return self._context_from_grant(grant)
+            fresh = self._store.read()
+            fresh_grant = fresh.grants.get(grant_id)
+            if not isinstance(fresh_grant, Mapping):
+                raise GrantFailure("grant_inactive", 409)
+            self._grant_record_valid(fresh_grant, grant_id)
+            if not self._grant_is_active(fresh_grant, fresh, self._now()):
+                raise GrantFailure("grant_inactive", 409)
+            return self._context_from_grant(fresh_grant)
         except GrantFailure:
             raise
         except TargetIdentityUnavailable:

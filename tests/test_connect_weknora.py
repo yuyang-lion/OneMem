@@ -29,6 +29,7 @@ from connect_auth_helpers import (
     UTC,
 )
 from onemem_connect import (
+    AuthenticationError,
     BootstrapService,
     ConnectControl,
     ConnectRuntime,
@@ -888,6 +889,30 @@ class PaginationAndDeadlineTests(WeKnoraTestBase):
     def make_source(self, **kwargs):
         return WeKnoraMemorySource(self.store, self.cfg, scope="global", transport=self.remote, **kwargs)
 
+    def issue_for_texts(self, texts, *, device_label="目录复核设备"):
+        _device, token = self.register_device(device_label)
+        request, preview = self.all_available(token)
+        by_text = {item.text: item.item_id for item in preview.available_items}
+        item_ids = [by_text[text] for text in texts]
+        selected = self.grants.owner_preview(
+            self.owner,
+            request["request_id"],
+            item_ids=item_ids,
+        )
+        self.grants.owner_decide(
+            self.owner,
+            request["request_id"],
+            "approve",
+            item_ids=item_ids,
+            manifest_version=selected.manifest_version,
+            preview_version=selected.preview_version,
+            duration_hours=24,
+            expected_epoch=selected.epoch,
+        )
+        return self.grants.exchange_grant(
+            request["request_id"], request["claim_code"], token
+        ).body
+
     def test_catalog_pagination_duplicates_incomplete_pages_and_foreign_detail(self):
         for index in range(5):
             self.seed_doc("project-%d" % index, "project", "global", "项目%d" % index, "项目正文%d。" % index)
@@ -1032,6 +1057,21 @@ class PaginationAndDeadlineTests(WeKnoraTestBase):
         self.assertEqual(past.reason, "deadline")
         self.assertEqual(past.documents, ())
 
+    def test_target_identity_queries_share_the_scan_deadline(self):
+        self.seed_doc("p1", "preference", "global", "语言", "DEADLINE-P1。")
+        self.remote.calls.clear()
+        deadline = time.monotonic() + 0.25
+        scan = self.source.scan("global", deadline=deadline)
+        self.assertTrue(scan.complete, scan.reason)
+        kb_calls = [
+            call for call in self.remote.calls
+            if urllib.parse.urlsplit(call["path"]).path.endswith("/kb-main")
+        ]
+        self.assertEqual(len(kb_calls), 2)
+        for call in kb_calls:
+            self.assertGreater(call["timeout"], 0)
+            self.assertLessEqual(call["timeout"], 0.25)
+
     def test_detail_limit_reserves_final_reverification_and_returns_no_partial_content(self):
         self.seed_doc("p1", "preference", "global", "语言", "LIMIT-P1。")
         self.seed_doc("p2", "preference", "global", "结构", "LIMIT-P2。")
@@ -1092,6 +1132,104 @@ class PaginationAndDeadlineTests(WeKnoraTestBase):
         self.assertIn("p1", built.unverified_doc_ids)
         self.assertNotIn("NEW-P1-CONTENT", repr(built))
         self.assertNotIn("OLD-P1-CONTENT", repr(built))
+
+    def test_final_catalog_same_id_edit_returns_partial_without_old_or_new_text(self):
+        self.seed_doc("p1", "preference", "global", "语言", "CATALOG-OLD-P1。")
+        self.seed_doc("p2", "preference", "global", "结构", "CATALOG-STABLE-P2。")
+        issued = self.issue_for_texts(["CATALOG-OLD-P1。", "CATALOG-STABLE-P2。"])
+        runtime = self.make_runtime()
+        self.remote.list_calls = 0
+
+        def edit_on_final_catalog(call):
+            if call == 2:
+                title, content = self.build_markdown(
+                    "preference", "global", "语言", "CATALOG-NEW-P1。"
+                )
+                self.remote.update_doc(
+                    "p1",
+                    title=title,
+                    metadata={"content": content},
+                    updated_at="2026-08-01T00:00:00Z",
+                )
+
+        self.remote.on_list = edit_on_final_catalog
+        response = self.mcp_call(runtime, issued["app_token"])
+        result = response.data["result"]["structuredContent"]
+        self.assertEqual(self.remote.list_calls, 2)
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual([item["text"] for item in result["items"]], ["CATALOG-STABLE-P2。"])
+        self.assertEqual(
+            result["coverage"],
+            {"complete": False, "reasons": ["verification_incomplete"]},
+        )
+        self.assertNotIn("CATALOG-OLD-P1", response.raw)
+        self.assertNotIn("CATALOG-NEW-P1", response.raw)
+
+    def test_final_catalog_archive_supersede_scope_and_version_only_changes(self):
+        cases = ("archive", "supersede", "scope", "version_only")
+        for case in cases:
+            with self.subTest(case=case):
+                remote = FakeWeKnoraTransport()
+                self.remote = remote
+                self.install(
+                    remote=remote,
+                    private_name="catalog-%s-private" % case,
+                    anchor_name="catalog-%s-anchor" % case,
+                )
+                self.seed_doc("p1", "preference", "global", "语言", "CASE-P1。")
+                self.seed_doc("p2", "preference", "global", "结构", "CASE-P2。")
+                self.seed_doc("p3", "preference", "global", "习惯", "CASE-P3。")
+                issued = self.issue_for_texts(["CASE-P1。", "CASE-P2。", "CASE-P3。"])
+                runtime = self.make_runtime()
+                remote.list_calls = 0
+
+                def mutate(call, mode=case):
+                    if call != 2:
+                        return
+                    if mode == "archive":
+                        title, content = self.build_markdown(
+                            "preference", "global", "语言", "CASE-P1。", tags=["已结项"]
+                        )
+                    elif mode == "supersede":
+                        title, content = self.build_markdown(
+                            "preference", "global", "语言", "CASE-P1。", predecessor="p2"
+                        )
+                    elif mode == "scope":
+                        title, content = self.build_markdown(
+                            "preference", "Demo", "语言", "CASE-P1。"
+                        )
+                    else:
+                        title, content = self.build_markdown(
+                            "preference", "global", "语言", "CASE-P1。"
+                        )
+                    remote.update_doc(
+                        "p1",
+                        title=title,
+                        metadata={"content": content},
+                        updated_at="2026-08-01T00:00:00Z",
+                    )
+
+                remote.on_list = mutate
+                response = self.mcp_call(runtime, issued["app_token"])
+                result = response.data["result"]["structuredContent"]
+                self.assertEqual(remote.list_calls, 2)
+                self.assertEqual(result["status"], "partial")
+                expected = ["CASE-P3。"] if case == "supersede" else ["CASE-P2。", "CASE-P3。"]
+                self.assertEqual(
+                    sorted(item["text"] for item in result["items"]),
+                    sorted(expected),
+                )
+                self.assertNotIn("CASE-P1", response.raw)
+
+    def test_catalog_without_content_or_revision_evidence_is_unavailable(self):
+        self.seed_doc("p1", "preference", "global", "语言", "NO-VERSION-P1。")
+        self.seed_doc("p2", "preference", "global", "结构", "NO-VERSION-P2。")
+        self.remote.inline = False
+        self.remote.update_doc("p1", updated_at=None)
+        scan = self.source.scan("global")
+        self.assertFalse(scan.complete)
+        self.assertEqual(scan.reason, "catalog_unavailable")
+        self.assertEqual(scan.documents, ())
 
     def test_concurrent_change_recomputes_lifecycle_and_keeps_independent_item(self):
         self.seed_doc("p1", "preference", "global", "旧规则", "OLD-LIFECYCLE。")
@@ -1492,6 +1630,221 @@ class EndToEndWeKnoraTests(WeKnoraTestBase):
         self.assertNotIn("INFLIGHT-LIVE-CONTENT", response.raw)
         self.assertNotIn("INFLIGHT-P2-CONTENT", response.raw)
         self.assertNotIn("INFLIGHT-LIVE-CONTENT", self.stored_text())
+
+    def test_last_target_check_catches_revocation_expiry_replacement_and_keeps_other_grant(self):
+        self.seed_doc("p1", "preference", "global", "语言", "LAST-CHECK-P1。")
+        self.seed_doc("p2", "preference", "global", "结构", "LAST-CHECK-P2。")
+        self.seed_doc("p3", "preference", "global", "习惯", "LAST-CHECK-P3。")
+
+        def issue(token, text, *, app_instance_id="inst-a", app_label="Codex"):
+            request, preview = self.all_available(
+                token,
+                app_instance_id=app_instance_id,
+                app_label=app_label,
+            )
+            item_id = next(item.item_id for item in preview.available_items if item.text == text)
+            selected = self.grants.owner_preview(
+                self.owner,
+                request["request_id"],
+                item_ids=[item_id],
+            )
+            self.grants.owner_decide(
+                self.owner,
+                request["request_id"],
+                "approve",
+                item_ids=[item_id],
+                manifest_version=selected.manifest_version,
+                preview_version=selected.preview_version,
+                duration_hours=24,
+                expected_epoch=selected.epoch,
+            )
+            return self.grants.exchange_grant(
+                request["request_id"], request["claim_code"], token
+            ).body
+
+        device_a, token_a = self.register_device("应用撤销")
+        issued_a = issue(token_a, "LAST-CHECK-P1。")
+        device_b, token_b = self.register_device("另一台设备")
+        issued_b = issue(token_b, "LAST-CHECK-P2。", app_instance_id="inst-b", app_label="Claude Code")
+        context_a = self.grants.authenticate_app_token(issued_a["app_token"])
+
+        next_check = self.remote.kb_calls + 1
+
+        def revoke_on_target_check(call):
+            if call == next_check:
+                self.owner_service.revoke(
+                    self.owner,
+                    "grant",
+                    issued_a["grant_id"],
+                    epoch=self.store.read().epoch,
+                    request_id="op-fix01-last-check-app",
+                )
+
+        self.remote.on_kb = revoke_on_target_check
+        with self.assertRaises(AuthenticationError):
+            self.grants.revalidate_grant(context_a)
+        self.remote.on_kb = None
+
+        # The other device's grant remains independently usable.
+        other = self.mcp_call(self.make_runtime(), issued_b["app_token"])
+        self.assertEqual(other.status, 200)
+        self.assertEqual(
+            [item["text"] for item in other.data["result"]["structuredContent"]["items"]],
+            ["LAST-CHECK-P2。"],
+        )
+
+        # Revoking the parent device during the last target check rejects the
+        # previously authenticated context as well.
+        device_c, token_c = self.register_device("设备撤销")
+        issued_c = issue(token_c, "LAST-CHECK-P3。", app_instance_id="inst-c", app_label="Cursor")
+        context_c = self.grants.authenticate_app_token(issued_c["app_token"])
+        next_check = self.remote.kb_calls + 1
+
+        def revoke_device_on_target_check(call):
+            if call == next_check:
+                self.owner_service.revoke(
+                    self.owner,
+                    "device",
+                    device_c.device_id,
+                    epoch=self.store.read().epoch,
+                    request_id="op-fix01-last-check-device",
+                )
+
+        self.remote.on_kb = revoke_device_on_target_check
+        with self.assertRaises(AuthenticationError):
+            self.grants.revalidate_grant(context_c)
+        self.remote.on_kb = None
+
+        # Renewal approval atomically replaces the old app grant, so an older
+        # context cannot be delivered after the replacement.
+        device_d, token_d = self.register_device("续期替换")
+        issued_d = issue(token_d, "LAST-CHECK-P1。", app_instance_id="inst-d", app_label="WorkBuddy")
+        old_context = self.grants.authenticate_app_token(issued_d["app_token"])
+        issue(token_d, "LAST-CHECK-P2。", app_instance_id="inst-d", app_label="WorkBuddy")
+        with self.assertRaises(AuthenticationError):
+            self.grants.revalidate_grant(old_context)
+
+        # Expiry that occurs inside the final target lookup is observed by the
+        # post-lookup snapshot check.
+        device_e, token_e = self.register_device("最后一次到期")
+        issued_e = issue(token_e, "LAST-CHECK-P2。", app_instance_id="inst-e", app_label="Codex Expiring")
+        expiring_context = self.grants.authenticate_app_token(issued_e["app_token"])
+        next_check = self.remote.kb_calls + 1
+
+        def expire_on_target_check(call):
+            if call == next_check:
+                self.clock.advance(hours=25)
+
+        self.remote.on_kb = expire_on_target_check
+        with self.assertRaises(AuthenticationError):
+            self.grants.revalidate_grant(expiring_context)
+        self.remote.on_kb = None
+
+        # A target rebind that completes while the final target lookup is in
+        # flight invalidates the old context before delivery.
+        device_f, token_f = self.register_device("绑定变更")
+        issued_f = issue(token_f, "LAST-CHECK-P1。", app_instance_id="inst-f", app_label="Rebind")
+        rebind_context = self.grants.authenticate_app_token(issued_f["app_token"])
+        entered = threading.Event()
+        release = threading.Event()
+
+        def pause_target_once(_call):
+            entered.set()
+            if not release.wait(5):
+                raise AssertionError("paused final target check timed out")
+
+        self.remote.on_kb = pause_target_once
+        holder = {}
+
+        def revalidate():
+            try:
+                self.grants.revalidate_grant(rebind_context)
+            except BaseException as error:  # pragma: no cover - asserted below
+                holder["error"] = error
+
+        worker = threading.Thread(target=revalidate)
+        worker.start()
+        self.assertTrue(entered.wait(5))
+        self.remote.on_kb = None
+        self.store.rebind_target(self.store.read().epoch)
+        release.set()
+        worker.join(5)
+        self.assertFalse(worker.is_alive())
+        self.assertIsInstance(holder.get("error"), AuthenticationError)
+        self.assertEqual(
+            len({
+                device_a.device_id, device_b.device_id, device_c.device_id,
+                device_d.device_id, device_e.device_id, device_f.device_id,
+            }),
+            6,
+        )
+
+    def test_blocked_target_verification_does_not_hold_authorization_write_lock(self):
+        self.seed_doc("p1", "preference", "global", "语言", "LOCK-FREE-P1。")
+        device, token = self.register_device("阻塞核验设备")
+        request, available = self.all_available(token)
+        item_id = next(
+            item.item_id
+            for item in available.available_items
+            if item.text == "LOCK-FREE-P1。"
+        )
+        preview = self.grants.owner_preview(
+            self.owner,
+            request["request_id"],
+            item_ids=[item_id],
+        )
+        entered = threading.Event()
+        release = threading.Event()
+        paused = {"done": False}
+
+        def pause_target(call):
+            if not paused["done"]:
+                paused["done"] = True
+                entered.set()
+                if not release.wait(5):
+                    raise AssertionError("paused target verification timed out")
+
+        self.remote.on_kb = pause_target
+        holder = {}
+
+        def approve():
+            try:
+                self.grants.owner_decide(
+                    self.owner,
+                    request["request_id"],
+                    "approve",
+                    item_ids=[item_id],
+                    manifest_version=preview.manifest_version,
+                    preview_version=preview.preview_version,
+                    duration_hours=24,
+                    expected_epoch=preview.epoch,
+                )
+            except BaseException as error:  # pragma: no cover - asserted below
+                holder["error"] = error
+
+        worker = threading.Thread(target=approve)
+        worker.start()
+        self.assertTrue(entered.wait(5))
+        started = time.monotonic()
+        revoked = self.owner_service.revoke(
+            self.owner,
+            "device",
+            device.device_id,
+            epoch=self.store.read().epoch,
+            request_id="op-fix01-revoke-during-target-check",
+        )
+        elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 0.5)
+        self.assertEqual(revoked["object_type"], "device")
+        release.set()
+        worker.join(5)
+        self.assertFalse(worker.is_alive())
+        self.assertIn("error", holder)
+        record = self.store.read().requests[request["request_id"]]
+        self.assertEqual(record["status"], "expired")
+        self.assertEqual(record["cancel_reason"], "device_revoked")
+        self.assertEqual(self.store.read().grants, {})
+        self.remote.on_kb = None
 
     def test_target_replacement_rejects_old_credentials_and_requires_owner_rebind(self):
         self.seed_doc("p1", "preference", "global", "语言", "OLD-INSTANCE-P1。")

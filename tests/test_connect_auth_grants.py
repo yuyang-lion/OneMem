@@ -3,12 +3,19 @@ from __future__ import annotations
 
 from datetime import timedelta
 import json
+import os
 import re
 import secrets
 import threading
+import time
 import unittest
 
-from connect_auth_helpers import AuthTestBase, GRANTS_KEY, T0, parse_time
+from connect_auth_helpers import (
+    AuthTestBase,
+    GRANTS_KEY,
+    T0,
+    parse_time,
+)
 from onemem_connect import (
     AuthenticationError,
     DeviceRevoked,
@@ -20,6 +27,7 @@ from onemem_connect import (
     PairingFailure,
     PolicyFailure,
     StateCorrupt,
+    StateStore,
     StateRollbackDetected,
     TargetIdentity,
 )
@@ -801,8 +809,179 @@ class OwnerPreviewDecisionTests(AuthTestBase):
         self.assertEqual((exchange_unavailable.exception.status, exchange_unavailable.exception.code), (503, "target_unavailable"))
         self.assertEqual(self.store.read().grants, {})
 
+    def test_blocked_target_check_does_not_hold_authorization_write_lock(self):
+        device, token = self.register_device("阻塞核验")
+        request = self.create_grant_request(token, "inst-a", "Codex")
+        preview = self.grants.owner_preview(self.owner, request["request_id"], item_ids=["p1"])
+        entered = threading.Event()
+        release = threading.Event()
+        armed = {"value": False}
+        identity = self.provider.identity
+
+        def blocking_provider():
+            self.provider.calls += 1
+            if armed["value"]:
+                entered.set()
+                if not release.wait(5):
+                    raise AssertionError("paused target verification timed out")
+            return identity
+
+        self.store._target_provider = blocking_provider
+        armed["value"] = True
+        holder = {}
+
+        def approve():
+            try:
+                self.grants.owner_decide(
+                    self.owner,
+                    request["request_id"],
+                    "approve",
+                    item_ids=["p1"],
+                    manifest_version=preview.manifest_version,
+                    preview_version=preview.preview_version,
+                    duration_hours=24,
+                    expected_epoch=preview.epoch,
+                )
+            except BaseException as error:  # pragma: no cover - asserted below
+                holder["error"] = error
+
+        worker = threading.Thread(target=approve)
+        worker.start()
+        self.assertTrue(entered.wait(5))
+        started = time.monotonic()
+        revoked = self.owner_service.revoke(
+            self.owner,
+            "device",
+            device.device_id,
+            epoch=self.store.read().epoch,
+            request_id="op-fix01-revoke-during-target-query",
+        )
+        elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 0.5)
+        self.assertEqual(revoked["invalidated_request_count"], 1)
+        release.set()
+        worker.join(5)
+        self.assertFalse(worker.is_alive())
+        self.assertIn("error", holder)
+        record = self.store.read().requests[request["request_id"]]
+        self.assertEqual(record["status"], "expired")
+        self.assertEqual(record["cancel_reason"], "device_revoked")
+        self.assertEqual(self.store.read().grants, {})
+
 
 class RevocationAndRecoveryTests(AuthTestBase):
+    def restore_paired_snapshot(self, state_bytes, anchor_bytes):
+        self.store.state_path.write_bytes(state_bytes)
+        self.store.anchor_path.write_bytes(anchor_bytes)
+        os.chmod(self.store.state_path, 0o600)
+        os.chmod(self.store.anchor_path, 0o600)
+
+    def test_paired_snapshot_restore_after_app_revocation_fails_closed(self):
+        device, token = self.register_device("应用撤销回滚")
+        _request, issued = self.issue_app_token(token, "inst-a", "Codex", item_ids=("p1",))
+        old_state = self.store.state_path.read_bytes()
+        old_anchor = self.store.anchor_path.read_bytes()
+        self.owner_service.revoke(
+            self.owner,
+            "grant",
+            issued["grant_id"],
+            epoch=self.store.read().epoch,
+            request_id="op-fix01-app-revoke-snapshot",
+        )
+        self.restore_paired_snapshot(old_state, old_anchor)
+        self.assertIsNotNone(device.device_id)
+        with self.assertRaises(StateRollbackDetected):
+            self.store.read()
+        with self.assertRaises(AuthenticationError):
+            self.grants.authenticate_app_token(issued["app_token"])
+
+    def test_paired_snapshot_restore_after_device_revocation_fails_closed(self):
+        device, token = self.register_device("设备撤销回滚")
+        _request, issued = self.issue_app_token(token, "inst-a", "Codex", item_ids=("p1",))
+        old_state = self.store.state_path.read_bytes()
+        old_anchor = self.store.anchor_path.read_bytes()
+        self.owner_service.revoke(
+            self.owner,
+            "device",
+            device.device_id,
+            epoch=self.store.read().epoch,
+            request_id="op-fix01-device-revoke-snapshot",
+        )
+        self.restore_paired_snapshot(old_state, old_anchor)
+        with self.assertRaises(StateRollbackDetected):
+            self.store.read()
+        with self.assertRaises(AuthenticationError):
+            self.grants.authenticate_app_token(issued["app_token"])
+        with self.assertRaises(StateRollbackDetected):
+            self.store.authenticate_device(token)
+
+    def test_paired_snapshot_restore_does_not_revive_pending_request(self):
+        _device, token = self.register_device("待审批回滚")
+        pending = self.create_grant_request(token, "inst-pending", "Claude Code")
+        old_state = self.store.state_path.read_bytes()
+        old_anchor = self.store.anchor_path.read_bytes()
+        cancelled = self.grants.cancel_grant(
+            pending["request_id"],
+            pending["claim_code"],
+            token,
+        )
+        self.assertEqual(cancelled.status, 204)
+        self.restore_paired_snapshot(old_state, old_anchor)
+        with self.assertRaises(StateRollbackDetected):
+            self.store.read()
+        with self.assertRaises(GrantFailure) as failed:
+            self.grants.exchange_grant(
+                pending["request_id"],
+                pending["claim_code"],
+                token,
+            )
+        self.assertEqual(failed.exception.status, 401)
+        self.assertEqual(self.store.state_path.read_bytes(), old_state)
+
+    def test_normal_reopen_preserves_legitimate_grant(self):
+        device, token = self.register_device("正常重启")
+        _request, issued = self.issue_app_token(token, "inst-a", "Codex", item_ids=("p1",))
+        restarted_store = StateStore(
+            self.private,
+            anchor_dir=self.anchor,
+            clock=self.clock,
+            target_provider=self.provider,
+        )
+        restarted = GrantsService(
+            restarted_store,
+            grants_key=GRANTS_KEY,
+            owner_authorizer=self.authorizer,
+            clock=self.clock,
+            manifest_provider=self.manifest,
+        )
+        context = restarted.authenticate_app_token(issued["app_token"])
+        self.assertEqual(context.grant_id, issued["grant_id"])
+        self.assertEqual(context.device_id, device.device_id)
+        self.assertEqual(context.allowed_item_ids, ("p1",))
+
+    def test_proven_app_revocation_keeps_other_device_grant_working(self):
+        device_a, token_a = self.register_device("应用撤销")
+        device_b, token_b = self.register_device("另一设备")
+        _request_a, issued_a = self.issue_app_token(
+            token_a, "inst-a", "Codex", item_ids=("p1",)
+        )
+        _request_b, issued_b = self.issue_app_token(
+            token_b, "inst-b", "Claude Code", item_ids=("p2",)
+        )
+        self.owner_service.revoke(
+            self.owner,
+            "grant",
+            issued_a["grant_id"],
+            epoch=self.store.read().epoch,
+            request_id="op-fix01-app-revoke-isolated",
+        )
+        with self.assertRaises(AuthenticationError):
+            self.grants.authenticate_app_token(issued_a["app_token"])
+        other = self.grants.authenticate_app_token(issued_b["app_token"])
+        self.assertEqual(other.device_id, device_b.device_id)
+        self.assertEqual(other.allowed_item_ids, ("p2",))
+        self.assertNotEqual(device_a.device_id, device_b.device_id)
+
     def test_app_and_device_revocation_counts_are_atomic_idempotent_and_isolated(self):
         device1, token1 = self.register_device("D1")
         device2, token2 = self.register_device("D2")

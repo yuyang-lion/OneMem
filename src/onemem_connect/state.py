@@ -31,6 +31,7 @@ from pathlib import Path
 import re
 import secrets
 import stat
+import threading
 import time
 from types import MappingProxyType
 from typing import Any, Callable, Dict, Iterator, Mapping, MutableMapping, Optional, Tuple
@@ -189,6 +190,60 @@ class TargetScopeMismatch(TargetBindingError):
 class TargetReplaced(TargetBindingError):
     code = "target_replaced"
     default_message = "target physical identity does not match the installation binding"
+
+
+class ContinuityWitness:
+    """Monotonic high-water marks for state rollback detection.
+
+    Production embedders should provide a protected, backup-excluded local
+    store (for example an OS secure store or equivalent monotonic service).
+    Methods are called while the state lock is held and therefore must be
+    bounded local operations, never long remote network calls.  Only the
+    opaque state identifier and its highest committed epoch are stored; no
+    credentials, target identity or memory content may be passed.
+    """
+
+    def observe(self, state_id: str) -> Optional[int]:
+        raise NotImplementedError
+
+    def advance(self, state_id: str, epoch: int) -> None:
+        raise NotImplementedError
+
+
+class ProcessContinuityWitness(ContinuityWitness):
+    """Process-local witness used when no external witness is supplied.
+
+    It detects rollback within one process.  A new process without an
+    injected witness cannot prove continuity and therefore fails closed for
+    existing credential-bearing state instead of reviving old grants.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._epochs: Dict[str, int] = {}
+
+    def observe(self, state_id: str) -> Optional[int]:
+        with self._lock:
+            return self._epochs.get(state_id)
+
+    def advance(self, state_id: str, epoch: int) -> None:
+        if (
+            type(state_id) is not str
+            or not state_id
+            or type(epoch) is not int
+            or isinstance(epoch, bool)
+            or epoch < 1
+        ):
+            raise ValueError("invalid continuity witness entry")
+        with self._lock:
+            current = self._epochs.get(state_id)
+            if current is not None and epoch < current:
+                raise StateRollbackDetected()
+            if current is None or epoch > current:
+                self._epochs[state_id] = epoch
+
+
+_PROCESS_CONTINUITY_WITNESS = ProcessContinuityWitness()
 
 
 @dataclass(frozen=True)
@@ -637,6 +692,7 @@ class StateStore:
         clock: Optional[Callable[[], datetime]] = None,
         target_provider: Optional[Callable[[], TargetIdentity]] = None,
         anchor_dir: Optional[os.PathLike] = None,
+        continuity_witness: Optional[ContinuityWitness] = None,
     ) -> None:
         self.private_dir = Path(private_dir).absolute()
         if anchor_dir is None:
@@ -656,6 +712,12 @@ class StateStore:
 
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._target_provider = target_provider
+        if continuity_witness is not None and (
+            not callable(getattr(continuity_witness, "observe", None))
+            or not callable(getattr(continuity_witness, "advance", None))
+        ):
+            raise ValueError("continuity_witness must implement observe and advance")
+        self._continuity_witness = continuity_witness or _PROCESS_CONTINUITY_WITNESS
         self.state_path = self.private_dir / _STATE_FILENAME
         self.lock_path = self.private_dir / _LOCK_FILENAME
         self.anchor_path = self.anchor_dir / _ANCHOR_FILENAME
@@ -824,6 +886,35 @@ class StateStore:
         if not hmac.compare_digest(digest, anchor["state_digest"]):
             raise StateRollbackDetected()
 
+    def _verify_continuity(self, state: Dict[str, Any]) -> None:
+        state_id = state["state_id"]
+        epoch = state["epoch"]
+        try:
+            observed = self._continuity_witness.observe(state_id)
+        except Exception:
+            raise StateRecoveryRequired() from None
+        if observed is None:
+            # A fresh initialized state carries no usable credential.  An
+            # existing state with any device or request history cannot prove
+            # that it is not an older snapshot when the witness has no entry.
+            if state["devices"] or state["grants"] or state["requests"] or epoch != 1:
+                raise StateRecoveryRequired()
+            return
+        if type(observed) is not int or isinstance(observed, bool) or observed < 1:
+            raise StateRecoveryRequired()
+        if observed > epoch:
+            raise StateRollbackDetected()
+        if observed < epoch:
+            raise StateRecoveryRequired()
+
+    def _advance_continuity(self, state: Dict[str, Any]) -> None:
+        try:
+            self._continuity_witness.advance(state["state_id"], state["epoch"])
+        except StateRollbackDetected:
+            raise StateRecoveryRequired() from None
+        except Exception:
+            raise StateWriteError() from None
+
     def _read_locked(self) -> Tuple[Dict[str, Any], bytes, bytes]:
         self._check_private_dir(self.private_dir, StateRecoveryRequired)
         self._check_private_dir(self.anchor_dir, StateRecoveryRequired)
@@ -832,6 +923,7 @@ class StateStore:
         anchor_bytes = self._read_private_file(self.anchor_path, StateRecoveryRequired)
         anchor = _parse_anchor(anchor_bytes)
         self._verify_anchor(state, state_bytes, anchor)
+        self._verify_continuity(state)
         return state, state_bytes, anchor_bytes
 
     def read(self) -> StateSnapshot:
@@ -852,26 +944,48 @@ class StateStore:
             state, _state_bytes, _anchor_bytes = self._read_locked()
             return _snapshot(state)
 
-    def read_verified(self) -> StateSnapshot:
+    def read_verified(self, *, deadline: Optional[float] = None) -> StateSnapshot:
         """Read state only after proving the physical target is still bound."""
 
         snapshot = self.read()
-        self.verify_target(snapshot)
+        self.verify_target(snapshot, deadline=deadline)
         return snapshot
 
-    def _resolve_target_identity(self) -> TargetIdentity:
+    def _resolve_target_identity(self, *, deadline: Optional[float] = None) -> TargetIdentity:
         if self._target_provider is None:
             raise TargetIdentityUnavailable()
         try:
-            identity = self._target_provider()
+            resolve_until = getattr(self._target_provider, "resolve_until", None)
+            if deadline is not None and callable(resolve_until):
+                identity = resolve_until(deadline)
+            else:
+                identity = self._target_provider()
         except Exception:
             raise TargetIdentityUnavailable() from None
         if not isinstance(identity, TargetIdentity):
             raise TargetIdentityUnavailable()
         return identity
 
-    def _verify_bound_target(self, backend: str, scope: str, physical_digest: str) -> None:
-        identity = self._resolve_target_identity()
+    def _verify_bound_target(
+        self,
+        backend: str,
+        scope: str,
+        physical_digest: str,
+        *,
+        deadline: Optional[float] = None,
+    ) -> None:
+        identity = self._resolve_target_identity(deadline=deadline)
+        self._verify_identity_against_bound(backend, scope, physical_digest, identity)
+
+    @staticmethod
+    def _verify_identity_against_bound(
+        backend: str,
+        scope: str,
+        physical_digest: str,
+        identity: TargetIdentity,
+    ) -> None:
+        if not isinstance(identity, TargetIdentity):
+            raise TargetIdentityUnavailable()
         if backend != identity.backend:
             raise TargetBackendMismatch()
         if scope != identity.scope:
@@ -880,7 +994,38 @@ class StateStore:
         if not hmac.compare_digest(physical_digest, expected_digest):
             raise TargetReplaced()
 
-    def verify_target(self, snapshot: Optional[StateSnapshot] = None) -> TargetRecord:
+    def capture_target_identity(self) -> TargetIdentity:
+        """Resolve the target identity without holding the state lock.
+
+        Callers that need a target check during a transaction must resolve the
+        identity first, then compare that immutable result with the candidate
+        state under the lock.  This keeps slow network or filesystem target
+        lookups outside authorization write locks.
+        """
+
+        return self._resolve_target_identity()
+
+    def verify_resolved_target(
+        self,
+        snapshot: StateSnapshot,
+        identity: TargetIdentity,
+    ) -> TargetRecord:
+        """Compare an already-resolved identity without doing I/O."""
+
+        self._verify_identity_against_bound(
+            snapshot.target.backend,
+            snapshot.target.scope,
+            snapshot.target.physical_id_digest,
+            identity,
+        )
+        return snapshot.target
+
+    def verify_target(
+        self,
+        snapshot: Optional[StateSnapshot] = None,
+        *,
+        deadline: Optional[float] = None,
+    ) -> TargetRecord:
         """Compare the current physical target with the persisted binding."""
 
         current = snapshot or self.read()
@@ -888,14 +1033,17 @@ class StateStore:
             current.target.backend,
             current.target.scope,
             current.target.physical_id_digest,
+            deadline=deadline,
         )
         return current.target
 
     def verify_target_state(self, state: Mapping[str, Any]) -> None:
-        """Verify a raw candidate target while the caller holds a mutation lock.
+        """Compatibility helper that resolves and compares a raw candidate.
 
-        This helper does not acquire a lock. Call it only from a ``mutate`` or
-        ``revoke_device`` transaction callback with that transaction's state.
+        This helper may perform target I/O and therefore must not be called
+        from inside an authorization write transaction.  Transaction callbacks
+        use :meth:`verify_resolved_target_state` with an identity resolved
+        before taking the lock.
         """
 
         if type(state) is not dict or type(state.get("target")) is not dict:
@@ -906,6 +1054,26 @@ class StateStore:
                 target["backend"],
                 target["scope"],
                 target["physical_id_digest"],
+            )
+        except KeyError:
+            raise StateCorrupt() from None
+
+    def verify_resolved_target_state(
+        self,
+        state: Mapping[str, Any],
+        identity: TargetIdentity,
+    ) -> None:
+        """Compare an immutable target identity with a locked transaction state."""
+
+        if type(state) is not dict or type(state.get("target")) is not dict:
+            raise StateCorrupt()
+        target = state["target"]
+        try:
+            self._verify_identity_against_bound(
+                target["backend"],
+                target["scope"],
+                target["physical_id_digest"],
+                identity,
             )
         except KeyError:
             raise StateCorrupt() from None
@@ -1040,6 +1208,7 @@ class StateStore:
             anchor_replaced = True
             self._fsync_directory(self.private_dir)
             self._fsync_directory(self.anchor_dir)
+            self._advance_continuity(state)
             return _snapshot(state)
         except OSError:
             if state_replaced and not anchor_replaced:

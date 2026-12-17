@@ -16,6 +16,8 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from connect_continuity_helpers import FileContinuityWitness  # noqa: E402
+
 from onemem_connect import (  # noqa: E402
     AlreadyInitialized,
     AuthenticationError,
@@ -26,6 +28,7 @@ from onemem_connect import (  # noqa: E402
     InsecurePermissions,
     InvalidCredential,
     InvalidDeviceLabel,
+    ProcessContinuityWitness,
     RecoveryNotConfirmed,
     StateConflict,
     StateCorrupt,
@@ -85,6 +88,8 @@ class ConnectStateTestBase(unittest.TestCase):
         self.root = Path(tmp.name)
         self.private = self.root / "private"
         self.anchor = self.root / "rollback-anchor"
+        self.witness_path = self.root / "external-witness.json"
+        self.witness = FileContinuityWitness(self.witness_path)
         self.clock = Clock()
         self.provider = TargetProvider()
         self.store = self.make_store()
@@ -95,6 +100,7 @@ class ConnectStateTestBase(unittest.TestCase):
             anchor_dir=anchor or self.anchor,
             clock=clock or self.clock,
             target_provider=provider or self.provider,
+            continuity_witness=self.witness,
         )
 
     def initialize(self):
@@ -510,12 +516,20 @@ import json, sys, time
 from datetime import datetime, timezone
 from pathlib import Path
 sys.path.insert(0, sys.argv[7])
+sys.path.insert(0, sys.argv[10])
+from connect_continuity_helpers import FileContinuityWitness
 from onemem_connect import StateConflict, StateStore, TargetIdentity
 private, anchor, expected, device_id, label, ready_dir = sys.argv[1:7]
 result_path = Path(sys.argv[8])
 clock = lambda: datetime(2026, 12, 15, 8, 0, tzinfo=timezone.utc)
 provider = lambda: TargetIdentity("sqlite", "/synthetic/private/memory.db#inode-101", "global")
-store = StateStore(private, anchor_dir=anchor, clock=clock, target_provider=provider)
+store = StateStore(
+    private,
+    anchor_dir=anchor,
+    clock=clock,
+    target_provider=provider,
+    continuity_witness=FileContinuityWitness(sys.argv[11]),
+)
 (Path(ready_dir) / label).write_text("ready", encoding="utf-8")
 deadline = time.monotonic() + 10
 while not Path(sys.argv[9]).exists() and time.monotonic() < deadline:
@@ -545,6 +559,8 @@ result_path.write_text(json.dumps(outcome), encoding="utf-8")
                         str(ROOT / "src"),
                         str(race / (label + ".json")),
                         str(go),
+                        str(ROOT / "tests"),
+                        str(self.witness_path),
                     ],
                     env={"PYTHONDONTWRITEBYTECODE": "1"},
                 )
@@ -619,6 +635,51 @@ result_path.write_text(json.dumps(outcome), encoding="utf-8")
             self.store.authenticate_device(TOKEN_A)
         self.assertEqual(self.store.state_path.read_bytes(), old_state)
         self.assertEqual(self.store.anchor_path.read_bytes(), current_anchor)
+
+    def test_restoring_state_and_anchor_together_is_blocked_by_continuity_witness(self):
+        device = self.register()
+        old_state = self.store.state_path.read_bytes()
+        old_anchor = self.store.anchor_path.read_bytes()
+        self.store.revoke_device(self.store.read().epoch, device.device_id)
+
+        self.store.state_path.write_bytes(old_state)
+        self.store.anchor_path.write_bytes(old_anchor)
+        os.chmod(self.store.state_path, 0o600)
+        os.chmod(self.store.anchor_path, 0o600)
+
+        with self.assertRaises(StateRollbackDetected):
+            self.store.read()
+        with self.assertRaises(StateRollbackDetected):
+            self.store.authenticate_device(TOKEN_A)
+        with self.assertRaises(StateRollbackDetected):
+            self.make_store().authenticate_device(TOKEN_A)
+
+    def test_normal_restart_with_trusted_witness_keeps_valid_authorization_record(self):
+        device = self.register()
+        restarted = StateStore(
+            self.private,
+            anchor_dir=self.anchor,
+            clock=self.clock,
+            target_provider=self.provider,
+            continuity_witness=FileContinuityWitness(self.witness_path),
+        )
+        snapshot = restarted.read()
+        self.assertEqual(snapshot.devices[device.device_id].label, device.label)
+        self.assertEqual(restarted.authenticate_device(TOKEN_A).device_id, device.device_id)
+
+    def test_restart_without_adaptable_continuity_fails_closed(self):
+        self.register()
+        fresh_process = StateStore(
+            self.private,
+            anchor_dir=self.anchor,
+            clock=self.clock,
+            target_provider=self.provider,
+            continuity_witness=ProcessContinuityWitness(),
+        )
+        with self.assertRaises(StateRecoveryRequired):
+            fresh_process.read()
+        with self.assertRaises(StateRecoveryRequired):
+            fresh_process.authenticate_device(TOKEN_A)
 
     def test_same_epoch_state_tampering_fails_anchor_digest(self):
         device = self.register()

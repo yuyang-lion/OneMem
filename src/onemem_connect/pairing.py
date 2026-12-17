@@ -24,6 +24,7 @@ from .state import (
     StateCorrupt,
     StateStore,
     TargetBindingError,
+    TargetIdentity,
     TargetIdentityUnavailable,
     normalize_utc,
 )
@@ -294,9 +295,24 @@ class PairingService:
         kept.sort()
         buckets[bucket] = [_format_time(moment) for moment in kept]
 
-    def _verify_target_in_transaction(self, state: Mapping[str, Any], request_id: Optional[str]) -> None:
+    def _capture_target_identity(self, request_id: Optional[str]) -> TargetIdentity:
         try:
-            self._store.verify_target_state(state)
+            return self._store.capture_target_identity()
+        except TargetIdentityUnavailable:
+            raise PairingFailure("target_unavailable", 503, request_id) from None
+        except TargetBindingError:
+            raise PairingFailure("target_mismatch", 409, request_id) from None
+
+    def _verify_resolved_target(
+        self,
+        state: Mapping[str, Any],
+        identity: Optional[TargetIdentity],
+        request_id: Optional[str],
+    ) -> None:
+        if identity is None:
+            raise PairingFailure("target_unavailable", 503, request_id)
+        try:
+            self._store.verify_resolved_target_state(state, identity)
         except TargetIdentityUnavailable:
             raise PairingFailure("target_unavailable", 503, request_id) from None
         except TargetBindingError:
@@ -312,15 +328,30 @@ class PairingService:
         ):
             raise PairingFailure("target_mismatch", 409, request_id)
 
-    def _mutate(self, change: Callable[[Dict[str, Any], int, datetime], Any]) -> Any:
+    def _mutate(
+        self,
+        change: Callable[[Dict[str, Any], int, datetime], Any],
+        *,
+        target_requirement: Optional[Callable[[Any], bool]] = None,
+        target_request_id: Optional[str] = None,
+    ) -> Any:
         for _attempt in range(_MAX_TRANSACTION_ATTEMPTS):
             snapshot = self._store.read()
             epoch = snapshot.epoch
+            identity: Optional[TargetIdentity] = None
+            if target_requirement is not None and target_requirement(snapshot):
+                # Target lookup may be a slow remote call.  Resolve it before
+                # taking the state write lock and compare the immutable result
+                # with the transaction candidate inside the lock.
+                identity = self._capture_target_identity(target_request_id)
+
+            def apply(candidate: Dict[str, Any]) -> Any:
+                if identity is not None:
+                    self._verify_resolved_target(candidate, identity, target_request_id)
+                return change(candidate, epoch, self._now())
+
             try:
-                result = self._store.mutate(
-                    epoch,
-                    lambda state: change(state, epoch, self._now()),
-                )
+                result = self._store.mutate(epoch, apply)
             except _ReturnWithoutWrite as stopped:
                 return stopped.value
             except StateConflict:
@@ -372,7 +403,6 @@ class PairingService:
         def change(state: Dict[str, Any], epoch: int, now: datetime) -> PairingOperation:
             if not hmac.compare_digest(supplied_target, state["installation"]["installation_id"]):
                 raise PairingFailure("target_mismatch", 409)
-            self._verify_target_in_transaction(state, None)
             requests = state["requests"]
             self._take_rate_slot(
                 requests,
@@ -437,7 +467,12 @@ class PairingService:
                 },
             )
 
-        return self._mutate(change)
+        return self._mutate(
+            change,
+            target_requirement=lambda snapshot: hmac.compare_digest(
+                supplied_target, snapshot.installation.installation_id
+            ),
+        )
 
     @staticmethod
     def _authorize_device(record: Optional[Mapping[str, Any]], digest: str, source_digest: str) -> bool:
@@ -480,7 +515,6 @@ class PairingService:
                 raise PairingFailure("pairing_cancelled", 410, request_id)
             if status == "consumed":
                 raise PairingFailure("pairing_consumed", 410, request_id)
-            self._verify_target_in_transaction(state, request_id)
             self._verify_record_binding(record, state, request_id)
             self._take_rate_slot(
                 requests,
@@ -509,7 +543,20 @@ class PairingService:
             record["updated_epoch"] = new_epoch
             return PairingOperation(200, {"device_id": device.device_id, "device_token": token})
 
-        return self._mutate(change)
+        def needs_target(snapshot: Any) -> bool:
+            record = snapshot.requests.get(request_id)
+            if not isinstance(record, Mapping) or record.get("kind") != "pairing":
+                return False
+            if not self._authorize_device(record, supplied_digest, source_digest):
+                return False
+            status = self._status(record)
+            return status in _ACTIVE_STATUSES and self._now() < _parse_time(record.get("expires_at"))
+
+        return self._mutate(
+            change,
+            target_requirement=needs_target,
+            target_request_id=request_id,
+        )
 
     def cancel_pairing(self, request_id: str, device_code: str, source: str) -> PairingOperation:
         request_id = _validate_request_id(request_id)
@@ -649,7 +696,6 @@ class PairingService:
                     raise _ReturnWithoutWrite(self._view(request_id, raw_record))
                 raise PairingFailure("state_conflict", 409, request_id)
             if decision == "approve":
-                self._verify_target_in_transaction(state, request_id)
                 self._verify_record_binding(raw_record, state, request_id)
                 raw_record["status"] = "approved"
                 raw_record["approved_at"] = _format_time(now)
@@ -662,7 +708,27 @@ class PairingService:
             raw_record["updated_epoch"] = new_epoch
             return self._view(request_id, raw_record)
 
-        return self._mutate(change)
+        def needs_target(snapshot: Any) -> bool:
+            if decision != "approve":
+                return False
+            record = snapshot.requests.get(request_id)
+            if not isinstance(record, Mapping) or record.get("kind") != "pairing":
+                return False
+            stored = record.get("user_code_digest")
+            if type(stored) is not str or not hmac.compare_digest(stored, supplied_digest):
+                return False
+            if expected_epoch is not None and record.get("updated_epoch") != expected_epoch:
+                return False
+            return (
+                self._status(record) == "pending"
+                and self._now() < _parse_time(record.get("expires_at"))
+            )
+
+        return self._mutate(
+            change,
+            target_requirement=needs_target,
+            target_request_id=request_id,
+        )
 
     def owner_revoke_device(
         self,

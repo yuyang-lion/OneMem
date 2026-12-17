@@ -18,6 +18,8 @@ import threading
 import time
 from urllib.parse import urlsplit
 
+from connect_continuity_helpers import FileContinuityWitness
+
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "src") not in sys.path:
@@ -127,6 +129,7 @@ def _build_host_services(config):
         anchor_dir=config["anchor_dir"],
         clock=clock,
         target_provider=target_provider,
+        continuity_witness=FileContinuityWitness(config["continuity_witness_path"]),
     )
     authorizer = LocalOwnerAuthorizer()
     pairing = PairingService(

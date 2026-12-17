@@ -10,12 +10,15 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+
+from connect_continuity_helpers import FileContinuityWitness
 
 from onemem_connect import (  # noqa: E402
     AuthenticationError,
@@ -82,6 +85,8 @@ class PairingTestBase(unittest.TestCase):
         self.root = Path(tmp.name)
         self.private = self.root / "private"
         self.anchor = self.root / "rollback-anchor"
+        self.witness_path = self.root / "external-witness.json"
+        self.witness = FileContinuityWitness(self.witness_path)
         self.clock = Clock()
         self.provider = TargetProvider()
         self.store = self.make_store()
@@ -100,6 +105,7 @@ class PairingTestBase(unittest.TestCase):
             anchor_dir=self.anchor,
             clock=clock or self.clock,
             target_provider=self.provider,
+            continuity_witness=self.witness,
         )
 
     def owner_authorizer(self, context, action):
@@ -263,6 +269,59 @@ class DiscoveryAndTransportTests(PairingTestBase):
 
 
 class PairingFlowTests(PairingTestBase):
+    def test_blocked_target_lookup_does_not_block_owner_denial(self):
+        pending = self.create(source="synthetic-target-lock-source")
+        view = self.service.owner_lookup(self.owner, pending["user_code"])
+        entered = threading.Event()
+        release = threading.Event()
+        armed = {"value": False}
+        identity = self.provider.identity
+
+        def blocking_provider():
+            if armed["value"]:
+                entered.set()
+                if not release.wait(5):
+                    raise AssertionError("paused pairing target lookup timed out")
+            return identity
+
+        self.store._target_provider = blocking_provider
+        armed["value"] = True
+        holder = {}
+
+        def approve():
+            try:
+                self.service.owner_decide(
+                    self.owner,
+                    pending["request_id"],
+                    pending["user_code"],
+                    "approve",
+                    expected_epoch=view.epoch,
+                )
+            except BaseException as error:  # pragma: no cover - asserted below
+                holder["error"] = error
+
+        worker = threading.Thread(target=approve)
+        worker.start()
+        self.assertTrue(entered.wait(5))
+        started = time.monotonic()
+        denied = self.service.owner_decide(
+            self.owner,
+            pending["request_id"],
+            pending["user_code"],
+            "deny",
+        )
+        elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 0.5)
+        self.assertEqual(denied.status, "denied")
+        release.set()
+        worker.join(5)
+        self.assertFalse(worker.is_alive())
+        self.assertIn("error", holder)
+        self.assertEqual(
+            self.raw_state()["requests"][pending["request_id"]]["status"],
+            "denied",
+        )
+
     def test_full_pairing_is_one_time_and_creates_zero_permission_device(self):
         created = self.create_via_control(source="synthetic-source-alpha", label="公司电脑")
         self.assertEqual(set(created), {"request_id", "user_code", "device_code", "expires_at", "interval"})
@@ -779,6 +838,8 @@ import json, os, sys, time
 from datetime import datetime, timezone
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
+sys.path.insert(0, sys.argv[8])
+from connect_continuity_helpers import FileContinuityWitness
 from onemem_connect import PairingFailure, PairingService, StateStore, TargetIdentity
 root = Path(sys.argv[2])
 request_id = sys.argv[3]
@@ -788,7 +849,13 @@ go = Path(sys.argv[6])
 result = Path(sys.argv[7])
 clock = lambda: datetime(2026, 12, 15, 8, 0, tzinfo=timezone.utc)
 provider = lambda: TargetIdentity("sqlite", "/synthetic/private/memory.db#inode-101", "global")
-store = StateStore(root / "private", anchor_dir=root / "rollback-anchor", clock=clock, target_provider=provider)
+store = StateStore(
+    root / "private",
+    anchor_dir=root / "rollback-anchor",
+    clock=clock,
+    target_provider=provider,
+    continuity_witness=FileContinuityWitness(sys.argv[9]),
+)
 service = PairingService(store, pairing_key=bytes.fromhex("11" * 32), clock=clock)
 device_code = sys.stdin.readline().strip()
 (ready_dir / label).write_text("ready", encoding="utf-8")
@@ -818,6 +885,8 @@ result.write_text(json.dumps(payload), encoding="utf-8")
                         label,
                         str(go),
                         str(race / (label + ".json")),
+                        str(ROOT / "tests"),
+                        str(self.witness_path),
                     ],
                     env={
                         "PYTHONDONTWRITEBYTECODE": "1",
@@ -855,6 +924,8 @@ import json, os, sys, time
 from datetime import datetime, timezone
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
+sys.path.insert(0, sys.argv[9])
+from connect_continuity_helpers import FileContinuityWitness
 from onemem_connect import PairingFailure, PairingService, StateStore, TargetIdentity
 root = Path(sys.argv[2])
 request_id = sys.argv[3]
@@ -865,7 +936,13 @@ go = Path(sys.argv[7])
 result = Path(sys.argv[8])
 clock = lambda: datetime(2026, 12, 15, 8, 0, tzinfo=timezone.utc)
 provider = lambda: TargetIdentity("sqlite", "/synthetic/private/memory.db#inode-101", "global")
-store = StateStore(root / "private", anchor_dir=root / "rollback-anchor", clock=clock, target_provider=provider)
+store = StateStore(
+    root / "private",
+    anchor_dir=root / "rollback-anchor",
+    clock=clock,
+    target_provider=provider,
+    continuity_witness=FileContinuityWitness(sys.argv[10]),
+)
 service = PairingService(store, pairing_key=bytes.fromhex("11" * 32), clock=clock)
 device_code = sys.stdin.readline().strip()
 (ready_dir / label).write_text("ready", encoding="utf-8")
@@ -899,6 +976,8 @@ result.write_text(json.dumps(payload), encoding="utf-8")
                         label,
                         str(go),
                         str(race / (label + ".json")),
+                        str(ROOT / "tests"),
+                        str(self.witness_path),
                     ],
                     env={
                         "PYTHONDONTWRITEBYTECODE": "1",

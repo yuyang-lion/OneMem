@@ -10,6 +10,7 @@ not import ``sqlite3`` or ``weknora_receipts`` and does not open a socket.
 from __future__ import annotations
 
 from datetime import datetime
+import hashlib
 import json
 import math
 import time
@@ -253,6 +254,19 @@ class WeKnoraTargetProvider:
             timeout=self.timeout_seconds,
         )
 
+    def resolve_until(self, deadline: float) -> TargetIdentity:
+        """Resolve within a caller's overall monotonic deadline."""
+
+        remaining = float(deadline) - time.monotonic()
+        if remaining <= 0:
+            raise TargetIdentityUnavailable()
+        return weknora_target_identity(
+            self._cfg,
+            self.scope,
+            transport=self._transport,
+            timeout=max(0.001, remaining),
+        )
+
 
 def _is_timeout_error(error: BaseException) -> bool:
     return isinstance(error, TimeoutError) or isinstance(getattr(error, "reason", None), TimeoutError)
@@ -314,6 +328,68 @@ class WeKnoraMemorySource(MemorySource):
     @staticmethod
     def _incomplete(scope: str, reason: str) -> SourceScan:
         return SourceScan(scope=scope, documents=(), complete=False, reason=reason)
+
+    @staticmethod
+    def _catalog_row_fingerprint(row: Dict[str, Any]) -> str:
+        """Hash every catalog field that can describe revision or lifecycle."""
+
+        try:
+            encoded = json.dumps(
+                row,
+                sort_keys=True,
+                ensure_ascii=False,
+                separators=(",", ":"),
+                allow_nan=False,
+            ).encode("utf-8")
+        except (TypeError, ValueError, UnicodeEncodeError):
+            raise _IncompleteScan("catalog_unavailable") from None
+        return hashlib.sha256(encoded).hexdigest()
+
+    @staticmethod
+    def _catalog_row_version_evidence(row: Dict[str, Any], kb_id: str) -> bool:
+        """Return true only when a list row can prove its original is stable.
+
+        Inline original Markdown is direct evidence.  When the catalog omits
+        content, a server-provided revision field is required; a matching ID
+        or count alone is deliberately insufficient.
+        """
+
+        metadata = row.get("metadata")
+        if (
+            row.get("knowledge_base_id") == kb_id
+            and type(row.get("title")) is str
+            and isinstance(metadata, dict)
+            and type(metadata.get("content")) is str
+        ):
+            return True
+        candidates = [row]
+        if isinstance(metadata, dict):
+            candidates.append(metadata)
+        revision_keys = (
+            "updated_at",
+            "updated_time",
+            "updatedAt",
+            "modified_at",
+            "modifiedAt",
+            "version",
+            "revision",
+            "content_hash",
+            "contentHash",
+            "hash",
+            "checksum",
+            "sha256",
+            "md5",
+            "etag",
+            "file_hash",
+        )
+        for candidate in candidates:
+            for key in revision_keys:
+                value = candidate.get(key)
+                if value is None or type(value) is bool:
+                    continue
+                if type(value) in (str, int, float) and value != "":
+                    return True
+        return False
 
     def _now(self) -> datetime:
         return normalize_utc(self._clock())
@@ -536,6 +612,12 @@ class WeKnoraMemorySource(MemorySource):
                 main, deadline=expires_at, timeout_limit=discovery_limit
             )
             kb_id = main["WEKNORA_KB_ID"]
+            initial_catalog_ids = [row["id"] for row in catalog_rows]
+            initial_fingerprints = {}
+            for row in catalog_rows:
+                if not self._catalog_row_version_evidence(row, kb_id):
+                    raise _IncompleteScan("catalog_unavailable")
+                initial_fingerprints[row["id"]] = self._catalog_row_fingerprint(row)
             documents_with_original = []
             unverified_ids = set()
             for row in catalog_rows:
@@ -574,7 +656,9 @@ class WeKnoraMemorySource(MemorySource):
                 record for record in initial_records
                 if record.get("type") in BOOTSTRAP_ELIGIBLE_TYPES
             ]
-            final_records = []
+            final_records_by_id = {
+                record["doc_id"]: record for record in initial_records
+            }
             changed_ids = set()
             for initial_record in eligible_records:
                 if time.monotonic() >= final_detail_limit:
@@ -597,20 +681,84 @@ class WeKnoraMemorySource(MemorySource):
                 except SourceMappingIncomplete as incomplete:
                     if incomplete.reason == "deadline":
                         raise _IncompleteScan("deadline") from None
-                    parsed = []
-                if len(parsed) != 1 or parsed[0].get("type") not in BOOTSTRAP_ELIGIBLE_TYPES:
+                    raise _IncompleteScan("catalog_changed") from None
+                if len(parsed) != 1:
+                    final_records_by_id.pop(initial_record["doc_id"], None)
                     changed_ids.add(initial_record["doc_id"])
                     continue
                 final_record = parsed[0]
-                final_records.append(final_record)
+                final_records_by_id[initial_record["doc_id"]] = final_record
                 if (
                     final_record.get("type") != initial_record.get("type")
                     or final_record.get("revision") != initial_record.get("revision")
+                    or final_record.get("type") not in BOOTSTRAP_ELIGIBLE_TYPES
                 ):
                     changed_ids.add(initial_record["doc_id"])
 
             try:
-                final_current = legacy._current_project_records(final_records)
+                catalog_again, final_total = self._enumerate_catalog(
+                    main, deadline=expires_at, timeout_limit=expires_at, recheck=True
+                )
+            except _IncompleteScan as incomplete:
+                if incomplete.reason in ("catalog_unstable", "scan_limit"):
+                    raise _IncompleteScan("catalog_changed") from None
+                raise
+            if (
+                [row["id"] for row in catalog_again] != initial_catalog_ids
+                or final_total != initial_total
+            ):
+                raise _IncompleteScan("catalog_changed")
+
+            final_rows_by_id = {row["id"]: row for row in catalog_again}
+            catalog_changed_ids = set()
+            for row in catalog_again:
+                if not self._catalog_row_version_evidence(row, kb_id):
+                    raise _IncompleteScan("catalog_unavailable")
+                if self._catalog_row_fingerprint(row) != initial_fingerprints[row["id"]]:
+                    catalog_changed_ids.add(row["id"])
+
+            # A same-ID revision cannot be trusted as the version previously
+            # read.  Re-read changed originals so lifecycle conflicts can be
+            # recomputed; if that proof is unavailable, fail closed.
+            for doc_id in sorted(catalog_changed_ids):
+                row = final_rows_by_id[doc_id]
+                original = self._inline_original(row, kb_id)
+                if original is None:
+                    if time.monotonic() >= expires_at:
+                        raise _IncompleteScan("deadline")
+                    kind, original, detail_reads = self._detail_original(
+                        main,
+                        doc_id,
+                        deadline=expires_at,
+                        timeout_limit=expires_at,
+                        detail_reads=detail_reads,
+                    )
+                    if kind == "foreign":
+                        final_records_by_id.pop(doc_id, None)
+                        changed_ids.add(doc_id)
+                        continue
+                    if kind != "document" or original is None:
+                        raise _IncompleteScan("catalog_changed")
+                try:
+                    parsed, _raw = parse_source_records(
+                        [original], bound_scope, legacy, deadline=expires_at
+                    )
+                except SourceMappingIncomplete as incomplete:
+                    if incomplete.reason == "deadline":
+                        raise _IncompleteScan("deadline") from None
+                    raise _IncompleteScan("catalog_changed") from None
+                if len(parsed) > 1:
+                    raise _IncompleteScan("catalog_changed")
+                if not parsed:
+                    final_records_by_id.pop(doc_id, None)
+                else:
+                    final_records_by_id[doc_id] = parsed[0]
+                changed_ids.add(doc_id)
+
+            try:
+                final_current = legacy._current_project_records(
+                    list(final_records_by_id.values())
+                )
             except Exception:
                 raise _IncompleteScan("lifecycle_unavailable") from None
             final_current_by_id = {
@@ -627,7 +775,11 @@ class WeKnoraMemorySource(MemorySource):
                     extra_unverified.add(doc_id)
                     continue
                 final_record = final_current_by_id.get(doc_id)
-                if final_record is None:
+                if (
+                    final_record is None
+                    or final_record.get("type") != record.get("type")
+                    or final_record.get("revision") != record.get("revision")
+                ):
                     extra_unverified.add(doc_id)
                     continue
                 output_current.append(final_record)
@@ -650,19 +802,6 @@ class WeKnoraMemorySource(MemorySource):
                         status=SOURCE_STATUS_UNVERIFIABLE,
                     ))
 
-            try:
-                catalog_again, final_total = self._enumerate_catalog(
-                    main, deadline=expires_at, timeout_limit=expires_at, recheck=True
-                )
-            except _IncompleteScan as incomplete:
-                if incomplete.reason in ("catalog_unstable", "scan_limit"):
-                    raise _IncompleteScan("catalog_changed") from None
-                raise
-            if (
-                [row["id"] for row in catalog_again] != [row["id"] for row in catalog_rows]
-                or final_total != initial_total
-            ):
-                raise _IncompleteScan("catalog_changed")
             if time.monotonic() >= expires_at:
                 raise _IncompleteScan("deadline")
             return SourceScan(
@@ -691,7 +830,14 @@ class WeKnoraMemorySource(MemorySource):
                 raise SourceUnavailable()
             expires_at = min(float(deadline), started + self.deadline_seconds)
 
-        snapshot = self.store.read_verified()
+        if time.monotonic() >= expires_at:
+            return self._incomplete(self.store.read().target.scope, "deadline")
+        try:
+            snapshot = self.store.read_verified(deadline=expires_at)
+        except TargetIdentityUnavailable:
+            if time.monotonic() >= expires_at:
+                return self._incomplete(self.store.read().target.scope, "deadline")
+            raise
         target = snapshot.target
         if target.backend != "weknora":
             raise TargetBackendMismatch()

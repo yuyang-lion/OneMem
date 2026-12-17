@@ -39,6 +39,7 @@ if str(ROOT / "tests") not in sys.path:
     sys.path.insert(0, str(ROOT / "tests"))
 
 from connect_auth_helpers import GRANTS_KEY, LEGACY_TOKEN, PAIRING_KEY, T0, UTC
+from connect_continuity_helpers import FileContinuityWitness
 from onemem_connect import (
     Connector,
     ConnectorFailure,
@@ -578,12 +579,14 @@ class IntegrationBase(unittest.TestCase):
                     conn.execute("UPDATE docs SET updated_at=? WHERE id=?", ("2026-12-01", doc_id))
         private_dir = base / "private"
         anchor_dir = base / "anchor"
+        witness_path = self.root / (name + "-external-witness.json")
         provider = SQLiteTargetProvider(db_path, scope=scope)
         store = StateStore(
             private_dir,
             anchor_dir=anchor_dir,
             clock=lambda: T0,
             target_provider=provider,
+            continuity_witness=FileContinuityWitness(witness_path),
         )
         store.initialize()
         runtime_env = {
@@ -610,6 +613,7 @@ class IntegrationBase(unittest.TestCase):
             "scope": scope,
             "private_dir": str(private_dir),
             "anchor_dir": str(anchor_dir),
+            "continuity_witness_path": str(witness_path),
             "sqlite_path": str(db_path),
             "clock_path": str(self.clock_path),
             "pairing_key_hex": PAIRING_KEY.hex(),
@@ -627,6 +631,7 @@ class IntegrationBase(unittest.TestCase):
             "db_path": db_path,
             "private": private_dir,
             "anchor": anchor_dir,
+            "witness": witness_path,
             "backend_obj": backend,
         }
 
@@ -635,6 +640,7 @@ class IntegrationBase(unittest.TestCase):
         base.mkdir(mode=0o700)
         private_dir = base / "private"
         anchor_dir = base / "anchor"
+        witness_path = self.root / (name + "-external-witness.json")
         weknora_cfg = {
             "MEMORY_BACKEND": "weknora",
             "WEKNORA_BASE_URL": fake.base_url,
@@ -651,6 +657,7 @@ class IntegrationBase(unittest.TestCase):
             anchor_dir=anchor_dir,
             clock=lambda: T0,
             target_provider=provider,
+            continuity_witness=FileContinuityWitness(witness_path),
         )
         store.initialize()
         runtime_env = {
@@ -676,6 +683,7 @@ class IntegrationBase(unittest.TestCase):
             "scope": scope,
             "private_dir": str(private_dir),
             "anchor_dir": str(anchor_dir),
+            "continuity_witness_path": str(witness_path),
             "weknora_cfg": weknora_cfg,
             "clock_path": str(self.clock_path),
             "pairing_key_hex": PAIRING_KEY.hex(),
@@ -693,6 +701,7 @@ class IntegrationBase(unittest.TestCase):
             **config,
             "private": private_dir,
             "anchor": anchor_dir,
+            "witness": witness_path,
             "weknora_cfg": weknora_cfg,
         }
 
@@ -1496,14 +1505,8 @@ class SQLiteIntegrationTests(IntegrationBase):
             [P1],
         )
 
-    def test_full_state_and_anchor_snapshot_restore_remains_release_blocker(self):
-        """Characterize the known T01/T09 release blocker.
-
-        A paired state+anchor restore is locally indistinguishable from the
-        original committed generation.  This test intentionally records that
-        unsafe behaviour so a future external monotonic witness can flip it
-        into a fail-closed assertion.
-        """
+    def test_full_state_and_anchor_snapshot_restore_is_rejected(self):
+        """Paired restore cannot revive a revoked grant when continuity is witnessed."""
 
         config = self.prepare_sqlite_host("full-rollback")
         host = self.start_host(config, enabled=True)
@@ -1514,6 +1517,7 @@ class SQLiteIntegrationTests(IntegrationBase):
         request = connector.request_grant("inst-full-rollback", "Codex")
         issued = self.approve_grant(connector, host.console, request, [P1], hours=24)
         self.assertEqual(connector.trial("inst-full-rollback")["status"], "ready")
+        old_app_token = connector._app_token("inst-full-rollback")
         old_state = (config["private"] / "connect-state.json").read_bytes()
         old_anchor = (config["anchor"] / "rollback-anchor.json").read_bytes()
         detail = host.console.expect(
@@ -1540,13 +1544,31 @@ class SQLiteIntegrationTests(IntegrationBase):
         connector_transport.routes[ORIGIN] = restored.port
         self.assertEqual(
             service_request(restored.port, "GET", "/memory-connect/v1/host").status,
-            200,
+            503,
         )
-        # RELEASE BLOCKER: the revoked grant is alive again after a paired restore.
+        denied = service_request(
+            restored.port,
+            "POST",
+            "/memory-connect/mcp",
+            token=old_app_token,
+            payload={
+                "jsonrpc": "2.0",
+                "id": 94,
+                "method": "tools/call",
+                "params": {"name": "memory_bootstrap", "arguments": {}},
+            },
+        )
+        self.assertEqual(denied.status, 401)
+        self.assertNotIn(P1.encode("utf-8"), denied.raw)
+        self.assertNotIn(P2.encode("utf-8"), denied.raw)
         self.assertEqual(
-            connector.trial("inst-full-rollback")["status"],
-            "ready",
+            restored.console.call("connect_devices").status,
+            503,
         )
+        with self.assertRaises(ConnectorFailure) as rejected:
+            connector.trial("inst-full-rollback")
+        self.assertNotIn(P1, str(rejected.exception))
+        self.assertNotIn(P2, str(rejected.exception))
 
     def test_project_locked_console_cannot_manage_connections(self):
         config = self.prepare_sqlite_host(

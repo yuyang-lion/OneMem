@@ -300,20 +300,26 @@ class BindingAndCorruptionTests(ConnectStateTestBase):
             self.skipTest("POSIX mode bits only")
         os.chmod(self.private, 0o755)
         before = self.store.state_path.read_bytes()
-        with self.assertRaises(InsecurePermissions):
+        with self.assertRaises(ServiceOwnershipUnavailable):
             self.store.read()
         self.assertEqual(stat.S_IMODE(self.private.stat().st_mode), 0o755)
         self.assertEqual(self.store.state_path.read_bytes(), before)
         os.chmod(self.private, 0o700)
-        for path in (self.store.state_path, self.store.anchor_path, self.store.lock_path):
-            previous = stat.S_IMODE(path.stat().st_mode)
-            try:
-                os.chmod(path, 0o644)
-                with self.subTest(path=path.name), self.assertRaises(InsecurePermissions):
-                    self.store.read()
-                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o644)
-            finally:
-                os.chmod(path, previous)
+        with self.assertRaises(ServiceOwnershipUnavailable):
+            self.store.read()
+        fresh = self.make_store()
+        try:
+            for path in (fresh.state_path, fresh.anchor_path, fresh.lock_path):
+                previous = stat.S_IMODE(path.stat().st_mode)
+                try:
+                    os.chmod(path, 0o644)
+                    with self.subTest(path=path.name), self.assertRaises(InsecurePermissions):
+                        fresh.read()
+                    self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o644)
+                finally:
+                    os.chmod(path, previous)
+        finally:
+            fresh.close()
 
 
 class DeviceLifecycleTests(ConnectStateTestBase):
@@ -1770,6 +1776,132 @@ print(json.dumps(outcome))
             (store.state_path.read_bytes(), store.anchor_path.read_bytes()),
             before,
         )
+
+    def test_empty_explicit_shared_witness_is_not_replaced_by_default(self):
+        class EmptyWitness(FileContinuityWitness):
+            def __len__(self):
+                return len(self._read_unlocked())
+
+        witness = EmptyWitness(self.root / "empty-shared-witness.json")
+        store = self._track(
+            StateStore(
+                self.private,
+                anchor_dir=self.anchor,
+                clock=self.clock,
+                target_provider=self.provider,
+                continuity_witness=witness,
+            )
+        )
+        snapshot = store.initialize()
+        authority = json.loads(store.service_path.read_text(encoding="utf-8"))
+        self.assertEqual(authority["mode"], "shared")
+        self.assertEqual(authority["witness_id"], witness.authority_id())
+        self.assertEqual(
+            witness.observe(store._continuity_key),
+            (snapshot.state_id, snapshot.epoch),
+        )
+
+    def test_empty_witness_without_stable_identity_is_rejected_before_write(self):
+        class EmptyWitness(FileContinuityWitness):
+            authority_id = None
+
+            def __len__(self):
+                return len(self._read_unlocked())
+
+        store = self._track(
+            StateStore(
+                self.private,
+                anchor_dir=self.anchor,
+                clock=self.clock,
+                target_provider=self.provider,
+                continuity_witness=EmptyWitness(self.root / "empty-no-identity.json"),
+            )
+        )
+        with self.assertRaises(ServiceOwnershipUnavailable):
+            store.initialize()
+        self.assertFalse(any(path.is_file() for path in self.root.rglob("*")))
+
+    def test_anchor_alias_of_private_directory_is_rejected(self):
+        self.private.mkdir(mode=0o700)
+        alias = self.root / "PRIVATE"
+        if not alias.exists() or not alias.samefile(self.private):
+            self.skipTest("requires a case-insensitive filesystem")
+        with self.assertRaises(ValueError):
+            StateStore(
+                self.private,
+                anchor_dir=alias,
+                clock=self.clock,
+                target_provider=self.provider,
+            )
+        self.assertFalse(any(path.is_file() for path in self.private.rglob("*")))
+
+    def test_anchor_nested_through_private_alias_is_rejected(self):
+        self.private.mkdir(mode=0o700)
+        alias = self.root / "PRIVATE"
+        if not alias.exists() or not alias.samefile(self.private):
+            self.skipTest("requires a case-insensitive filesystem")
+        with self.assertRaises(ValueError):
+            StateStore(
+                self.private,
+                anchor_dir=alias / "child",
+                clock=self.clock,
+                target_provider=self.provider,
+            )
+        self.assertFalse(any(path.is_file() for path in self.private.rglob("*")))
+
+    def test_private_permission_loss_clears_witness_and_requires_new_instance(self):
+        if os.name == "nt":
+            self.skipTest("POSIX mode bits only")
+        witness = ProcessContinuityWitness()
+        store = self._track(
+            StateStore(
+                self.private,
+                anchor_dir=self.anchor,
+                clock=self.clock,
+                target_provider=self.provider,
+                continuity_witness=witness,
+            )
+        )
+        snapshot = store.initialize()
+        registered = store.register_device(snapshot.epoch, label="权限失权", token=TOKEN_A)
+        key = store._continuity_key
+        before = (
+            store.state_path.read_bytes(),
+            store.anchor_path.read_bytes(),
+            store.service_path.read_bytes(),
+        )
+        os.chmod(self.private, 0o750)
+        try:
+            with self.assertRaises(ServiceOwnershipUnavailable):
+                store.read()
+        finally:
+            os.chmod(self.private, 0o700)
+        self.assertIsNone(witness.observe(key))
+        self.assertEqual(
+            (
+                store.state_path.read_bytes(),
+                store.anchor_path.read_bytes(),
+                store.service_path.read_bytes(),
+            ),
+            before,
+        )
+        with self.assertRaises(ServiceOwnershipUnavailable):
+            store.read()
+
+        restored = self._track(
+            StateStore(
+                self.private,
+                anchor_dir=self.anchor,
+                clock=self.clock,
+                target_provider=self.provider,
+                continuity_witness=ProcessContinuityWitness(),
+            )
+        )
+        fresh = restored.reset_for_recovery(confirm_rebind=True)
+        self.assertNotEqual(fresh.state_id, snapshot.state_id)
+        with self.assertRaises(AuthenticationError):
+            restored.authenticate_device(TOKEN_A)
+        self.assertIsNotNone(registered.device_id)
 
 
 class PackagingManifestTests(unittest.TestCase):

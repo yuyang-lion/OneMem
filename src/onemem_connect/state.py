@@ -925,16 +925,7 @@ class StateStore:
             self.anchor_dir = self.private_dir.parent / f".{self.private_dir.name}.rollback-anchor"
         else:
             self.anchor_dir = Path(anchor_dir).absolute()
-        private_resolved = self.private_dir.resolve(strict=False)
-        anchor_resolved = self.anchor_dir.resolve(strict=False)
-        if anchor_resolved == private_resolved:
-            raise ValueError("rollback anchor must be outside the private state directory")
-        try:
-            anchor_resolved.relative_to(private_resolved)
-        except ValueError:
-            pass
-        else:
-            raise ValueError("rollback anchor must be outside the private state directory")
+        self._validate_directory_separation()
 
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._target_provider = target_provider
@@ -944,7 +935,11 @@ class StateStore:
             or not callable(getattr(continuity_witness, "replace", None))
         ):
             raise ValueError("continuity_witness must implement observe, advance and replace")
-        self._continuity_witness = continuity_witness or _PROCESS_CONTINUITY_WITNESS
+        self._continuity_witness = (
+            _PROCESS_CONTINUITY_WITNESS
+            if continuity_witness is None
+            else continuity_witness
+        )
         self._process_local_service = isinstance(
             self._continuity_witness,
             ProcessContinuityWitness,
@@ -970,6 +965,38 @@ class StateStore:
 
     def _service_mode(self) -> str:
         return "process" if self._process_local_service else "shared"
+
+    def _validate_directory_separation(self) -> None:
+        private_resolved = self.private_dir.resolve(strict=False)
+        anchor_resolved = self.anchor_dir.resolve(strict=False)
+        if anchor_resolved == private_resolved:
+            raise ValueError("rollback anchor must be outside the private state directory")
+        try:
+            anchor_resolved.relative_to(private_resolved)
+        except ValueError:
+            pass
+        else:
+            raise ValueError("rollback anchor must be outside the private state directory")
+
+        if not os.path.exists(str(self.private_dir)):
+            return
+        current = self.anchor_dir
+        while True:
+            if os.path.exists(str(current)):
+                try:
+                    same = os.path.samefile(str(current), str(self.private_dir))
+                except OSError:
+                    raise ValueError(
+                        "rollback anchor physical separation cannot be verified"
+                    ) from None
+                if same:
+                    raise ValueError(
+                        "rollback anchor must be physically outside the private state directory"
+                    )
+            parent = current.parent
+            if parent == current:
+                return
+            current = parent
 
     def _installation_binding(self) -> str:
         private_info = self._check_private_dir(self.private_dir, StateRecoveryRequired)
@@ -1141,6 +1168,18 @@ class StateStore:
         if finalizer is not None:
             finalizer()
 
+    def _guard_directory_permissions(self) -> None:
+        with self._service_state_lock:
+            lease = self._service_lease
+        if lease is None or os.getpid() != lease.owner_pid:
+            return
+        try:
+            self._check_private_dir(self.private_dir, StateRecoveryRequired)
+            self._check_private_dir(self.anchor_dir, StateRecoveryRequired)
+        except InsecurePermissions:
+            self._lose_service_ownership(lease)
+            raise ServiceOwnershipUnavailable() from None
+
     def _acquire_service_lease(
         self,
         *,
@@ -1243,6 +1282,7 @@ class StateStore:
         if self._service_lease is not None and self._service_pid != os.getpid():
             self._detach_inherited_service_lease()
             raise ServiceOwnershipUnavailable()
+        self._guard_directory_permissions()
         with self._service_state_lock:
             lease = self._service_lease
             if lease is not None and not self._lease_matches_installation(lease):
@@ -1261,6 +1301,8 @@ class StateStore:
     def _ensure_service_ownership(self, *, create: bool = False) -> None:
         """Bind the store to the installation's single continuity authority."""
 
+        self._guard_directory_permissions()
+        self._validate_directory_separation()
         if self._verify_service_ownership(required=False):
             return
 
@@ -1591,6 +1633,7 @@ class StateStore:
     def read(self, *, deadline: Optional[float] = None) -> StateSnapshot:
         """Open and validate a snapshot without creating or repairing files."""
 
+        self._guard_directory_permissions()
         effective = effective_deadline(deadline=deadline)
         state_exists = self._path_exists(self.state_path)
         anchor_exists = self._path_exists(self.anchor_path)
@@ -1634,6 +1677,7 @@ class StateStore:
         reads and socket writes must happen outside this method.
         """
 
+        self._guard_directory_permissions()
         effective = effective_deadline(deadline=deadline)
         state_exists = self._path_exists(self.state_path)
         anchor_exists = self._path_exists(self.anchor_path)
@@ -1958,6 +2002,7 @@ class StateStore:
     def initialize(self) -> StateSnapshot:
         """Explicitly enable a new installation with no application permissions."""
 
+        self._guard_directory_permissions()
         state_exists = self._path_exists(self.state_path)
         anchor_exists = self._path_exists(self.anchor_path)
         if state_exists and anchor_exists:
@@ -1972,7 +2017,9 @@ class StateStore:
         identity = self._resolve_target_identity()
         now = self._now()
         self._ensure_private_dir(self.private_dir)
+        self._validate_directory_separation()
         self._ensure_private_dir(self.anchor_dir)
+        self._validate_directory_separation()
         self._ensure_service_ownership(create=True)
         with self._lock(exclusive=True, create=True):
             self._verify_service_ownership(required=True)
@@ -2315,12 +2362,15 @@ class StateStore:
 
         if confirm_rebind is not True:
             raise RecoveryNotConfirmed()
+        self._guard_directory_permissions()
         if self._path_exists(self.private_dir):
             self._check_private_dir(self.private_dir, InsecurePermissions)
         if self._path_exists(self.anchor_dir):
             self._check_private_dir(self.anchor_dir, InsecurePermissions)
         self._ensure_private_dir(self.private_dir)
+        self._validate_directory_separation()
         self._ensure_private_dir(self.anchor_dir)
+        self._validate_directory_separation()
         create_authority = (
             not self._path_exists(self.state_path)
             and not self._path_exists(self.anchor_path)

@@ -37,7 +37,33 @@ CONNECT_ACTIONS = {
     "connect_events": {"cursor", "limit"},
 }
 CONNECT_WRITE = {"connect_decide_pairing", "connect_decide_grant", "connect_revoke"}
-WRITE = {**WRITE, **projects.WRITE, **{name: CONNECT_ACTIONS[name] for name in CONNECT_WRITE}}
+CLIENT_ACTIONS = {
+    "client_session": set(),
+    "client_status": set(),
+    "client_discover": {"url", "recheck_address"},
+    "client_confirm_address": {"url", "expected_installation_id", "recheck_address"},
+    "client_pair": {"url", "device_label", "expected_installation_id", "recheck_address"},
+    "client_poll_pairing": set(),
+    "client_cancel_pairing": set(),
+    "client_request_grant": {"client"},
+    "client_poll_grant": {"request_id"},
+    "client_cancel_grant": {"request_id"},
+    "client_trial": {"client", "max_chars"},
+    "client_preview_config": {"client", "alias"},
+    "client_commit_config": {"client", "alias", "ticket", "confirm"},
+    "client_cancel_setup": {"client", "alias"},
+    "client_clear_orphan": {"grant_id"},
+}
+CLIENT_WRITE = {
+    "client_discover", "client_confirm_address", "client_pair", "client_poll_pairing", "client_cancel_pairing",
+    "client_request_grant", "client_poll_grant", "client_cancel_grant", "client_preview_config",
+    "client_commit_config", "client_cancel_setup", "client_clear_orphan",
+}
+WRITE = {
+    **WRITE, **projects.WRITE,
+    **{name: CONNECT_ACTIONS[name] for name in CONNECT_WRITE},
+    **{name: CLIENT_ACTIONS[name] for name in CLIENT_WRITE},
+}
 ASSETS = {"/projects.js": ("projects.js","text/javascript"), "/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
           "/capture.js": ("capture.js", "text/javascript"),
           "/memory-connect.js": ("memory-connect.js", "text/javascript"),
@@ -48,6 +74,7 @@ FIELDS = {
     "clients": {"scope"}, "sources": {"scope", "cursor"},
     **projects.READ, **READ, **WRITE, **explore.FIELDS,
     **CONNECT_ACTIONS,
+    **CLIENT_ACTIONS,
     "session": set(), "memories": {"scope", "cursor", "type", "query"},
     "source": {"scope", "doc_id", "revision", "offset"}, "brief": {"scope"},
     "review": {"scope", "cursor"}, "search": {"scope", "query", "type", "top_k"},
@@ -270,6 +297,8 @@ class Console:
         allowed = FIELDS[action]
         if action == "search" and not self.local:
             allowed = allowed | {"semantic", "rerank"}
+        if action in CLIENT_ACTIONS and "scope" in params:
+            raise PermissionError()
         if action in CONNECT_ACTIONS and "scope" in params:
             if self.bound:
                 raise PermissionError()
@@ -278,6 +307,10 @@ class Console:
             raise ValueError()
         if action in CONNECT_ACTIONS:
             return self._connect_call(action, params)
+        if action in CLIENT_ACTIONS:
+            # The host console never exposes the separate new-device wizard,
+            # even when a caller presents its valid local session and CSRF.
+            raise PermissionError()
         if action == "session":
             info = {"scope": self.initial, "locked": bool(self.bound), "readonly": not self.management.writable,
                     "archive": self.management.archive, "history": explore.history_settings(self) is not None,
@@ -585,3 +618,10 @@ def serve(core, cfg, initial, port, *, writable=False, reminder_dir=None, env_fi
         except KeyboardInterrupt:
             pass
     return 0
+
+
+# Imported after the shared session/HTTP types above exist; these modules
+# depend on this package while keeping the host console's default startup path
+# unchanged.
+from .remote_config import RemoteConfigPlanner, connector_entry  # noqa: E402
+from .client_connect import ClientConnectConsole, serve_client_connect  # noqa: E402

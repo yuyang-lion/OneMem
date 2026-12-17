@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OneMem · 新电脑接入</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/client-connect.css">
+<script src="/client-connect.js" defer></script>
+</head>
+<body class="cc-body">
+<div id="ccGate" class="center" role="status">正在连接本机连接器…</div>
+<div id="ccApp" hidden>
+<header class="cc-top">
+  <div class="brand">
+    <svg width="32" height="32" viewBox="0 0 36 36" fill="none" aria-hidden="true"><rect width="36" height="36" rx="11" fill="var(--logo)"/><path d="M7 13l11-6 11 6-11 6z" fill="var(--logo-top)"/><path d="M7 18l11 6 11-6M7 23l11 6 11-6" stroke="var(--logo-lines)" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.4"/></svg>
+    OneMem
+  </div>
+  <span class="tag">新电脑接入</span>
+  <div class="grow"></div>
+  <span id="ccStorage" class="note"></span>
+</header>
+<main class="cc-shell">
+  <section class="panel cc-intro">
+    <h1>连接已有的 OneMem 服务</h1>
+    <p class="note">只使用 HTTPS 直连。连接已有服务不会新建数据库，不会切换本机 OneMem 配置，也不会启动对话采集。设备登记与每个应用的读取授权分开完成。</p>
+    <div id="ccNotice" class="cc-notice" role="status" hidden></div>
+  </section>
+  <div class="cc-grid">
+    <div class="cc-stack">
+      <section class="panel" id="ccHostPanel">
+        <div class="cc-panel-head"><div><h2>1 · 核对并登记这台设备</h2><p class="note">先展示公开主机标识供人工核对，再获取短码；短码只用于核对，不会在这里自动批准。</p></div><span id="ccHostTag" class="tag"></span></div>
+        <div id="ccProfile" class="cc-profile" hidden></div>
+        <form id="ccHostForm" class="cc-form" novalidate>
+          <label>已有服务的 HTTPS 地址<input id="ccUrl" type="url" autocomplete="off" placeholder="https://memory.example.com" required></label>
+          <label id="ccLabelField">这台设备的名称<input id="ccDeviceLabel" type="text" maxlength="64" autocomplete="off" value="我的电脑" required></label>
+          <label id="ccRecheckField" class="cc-check" hidden><input id="ccRecheckAddress" type="checkbox"><span>服务地址已变化，我已在可信端核对主机标识</span></label>
+          <div class="cc-actions"><button id="ccDiscoverBtn" class="outline" type="submit">核对 HTTPS 主机</button></div>
+        </form>
+        <p id="ccHostError" class="warn cc-error" role="alert"></p>
+        <div id="ccHostResult" class="cc-result" hidden></div>
+        <label id="ccHostAckWrap" class="cc-check" hidden><input id="ccHostConfirm" type="checkbox"><span>我已在可信端核对主机标识与上述服务地址一致</span></label>
+        <div class="cc-actions" id="ccHostActions">
+          <button id="ccPairBtn" class="primary" type="button" hidden disabled>获取配对码</button>
+          <button id="ccConfirmAddressBtn" class="primary" type="button" hidden>确认新地址</button>
+        </div>
+        <div id="ccPairBox" class="cc-result cc-pair-box" hidden>
+          <h3>在可信端「接入与采集 → 设备登记」核对短码</h3>
+          <div id="ccPairCode" class="cc-code" aria-live="polite"></div>
+          <p id="ccPairMeta" class="note"></p>
+          <div class="cc-actions">
+            <button id="ccPollPairBtn" class="outline" type="button">刷新配对状态</button>
+            <button id="ccCancelPairBtn" class="outline danger" type="button">取消配对</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel" id="ccAppsPanel" hidden>
+        <div class="cc-panel-head"><div><h2>2 · 应用接入与只读试读</h2><p class="note">同一台设备复用登记；每个应用单独申请、领取和试读。未获批准前不会载入候选文本。</p></div></div>
+        <div id="ccDeviceStatus" class="cc-profile"></div>
+        <div id="ccAppList" class="cc-app-list"></div>
+        <div id="ccTrialBox" class="cc-result cc-trial-box" hidden aria-live="polite"></div>
+      </section>
+    </div>
+
+    <div class="cc-stack">
+      <section class="panel" id="ccConfigPanel" hidden>
+        <div class="cc-panel-head"><div><h2>3 · 配置预览与确认</h2><p class="note">只预览所选客户端的一条启动项；配置内容只带连接别名，不含令牌、服务地址、数据库路径或模型设置。</p></div></div>
+        <form id="ccConfigForm" class="cc-form" novalidate>
+          <label>目标客户端<select id="ccConfigClient"></select></label>
+          <label>本机连接别名<input id="ccConfigAlias" type="text" maxlength="32" autocomplete="off" value="onemem-codex"></label>
+          <div class="cc-actions"><button id="ccPreviewBtn" class="outline" type="submit">预览配置</button></div>
+        </form>
+        <p id="ccConfigError" class="warn cc-error" role="alert"></p>
+        <div id="ccConfigPreview" class="cc-config-preview" hidden></div>
+      </section>
+
+      <section class="panel" id="ccEvidencePanel" hidden>
+        <h2>本机接入记录</h2>
+        <p class="note">配置写入、试读、应用申请与模型采用分开记录。试读成功不会自动算作模型已采用；模型采用只能在真实新会话核对后单独登记。</p>
+        <div id="ccEvidence" class="cc-metrics"></div>
+      </section>
+
+      <section class="panel" id="ccOrphanPanel" hidden>
+        <h2>待可信端撤销的孤立授权</h2>
+        <p class="note">本机取消配置已清除本地凭据，但服务器授权可能仍在期限内有效。请到可信端「设备与访问」撤销以下授权，再移除此提醒。</p>
+        <div id="ccOrphans" class="cc-list"></div>
+      </section>
+    </div>
+  </div>
+</main>
+</div>
+</body>
+</html>

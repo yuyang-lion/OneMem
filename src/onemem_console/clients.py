@@ -86,9 +86,14 @@ def _toml_patch(raw, name, entry):
             skip = bool(re.fullmatch(r"\s*\[" + re.escape(section) + r"(?:\.[a-zA-Z_\d-]+)*\]\s*(?:#.*)?", line.strip()))
         if not skip:
             keep.append(line)
+    env = entry.get("env") or {}
+    env_block = ""
+    if env:
+        env_block = f"\n[{section}.env]\n" + "".join(
+            f"{key} = {quote(value)}\n" for key, value in env.items()
+        )
     return ("".join(keep) + f"\n[{section}]\ncommand = {quote(entry['command'])}\n"
-            + f"args = {quote(entry['args'])}\n\n[{section}.env]\n"
-            + "".join(f"{key} = {quote(value)}\n" for key,value in entry["env"].items())).encode()
+            + f"args = {quote(entry['args'])}\n" + env_block).encode()
 
 
 def _read(path):

@@ -29,7 +29,7 @@ personal-memory-backup = "backup_to_markdown:main"
 [tool.setuptools]
 package-dir = { "" = "src" }
 packages = ["onemem_console", "onemem_connect"]
-py-modules = ["server", "backup_to_markdown", "history_import", "weknora_receipts", "migrate_weknora_receipts"]
+py-modules = ["server", "backup_to_markdown", "history_import", "weknora_receipts", "migrate_weknora_receipts", "onemem_connector"]
 
 [tool.setuptools.package-data]
 onemem_console = ["*.html", "*.js", "*.css"]

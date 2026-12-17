@@ -2,7 +2,7 @@
 
 [开发计划](MASTER_PLAN.md) · [启动提示](DEEPSEEK_PROMPT.md) · [独立审查](REVIEW_CHECKLIST.md)
 
-**当前停在 T07，待独立审查。** 2026-12-15 交接基线为 OneMem 1.1.0，HEAD `29fcd72` 加工作区 v0.5 设计。T01–T06 已有实现与模拟/临时库证据；加入 T07 后全量为 329 项单测通过，旧项目证据 20/20、边界 10/10、跨范围 0/20，SQLite 冷启动三组回放一致。新增控制台可信端页面、两套主题、手动短码核对/决定、逐句授权预览与期限、试读、设备分页、离线撤销、最近应用请求与过期/故障处理；浏览器在 1280、768、390、360 四个宽度验证无横向溢出。新路径仍只通过显式注入 `connect_owner` 启用，没有接入正式启动或真实后端；真实隔离 WeKnora、真实 HTTPS/TLS、新端连接器/真实客户端和正式发行包仍未验证。
+**当前停在 T08，待独立审查。** 2026-12-17 交接基线为 OneMem 1.1.0，HEAD `150d71f`（T01–T07）加 T08 工作区实现。加入 T08 后全量为 361 项单测通过，旧项目证据 20/20、边界 10/10、跨范围 0/20，SQLite 冷启动三组回放一致。新电脑连接器、受限 MCP stdio 桥、macOS 受保护凭据适配、只带别名的配置预览/冲突保护和固定接入向导已实现；浏览器在真实本机 loopback HTTP 上走通配对、应用授权、试读、配置写入、撤销清空与取消清理，1280/768/390/360 均无横向溢出。真实 HTTPS/TLS、真实系统 Keychain、真实客户端/模型采用、真实隔离 WeKnora 和正式发行包仍未验证。
 
 | 批次 | 状态 | 本批待验证的关键结果 |
 | --- | --- | --- |
@@ -13,7 +13,7 @@
 | T05 | 待复核 | 真实临时 SQLite 只读快照、精确 scope、生命周期、过时预览与停发已实现并测试 |
 | T06 | 待复核 | 模拟 WeKnora 主库原文、分页/重复/超时、最终回源、故障恢复与替换已实现并测试；真实隔离库未验 |
 | T07 | 待复核 | 可信端短码/授权审批、逐句预览、期限、试读、分页、离线撤销、旧预览清理与 SQLite/WeKnora 两套主题已实现并做浏览器验收；新端连接器待 T08 |
-| T08 | 待开发 | 新电脑连接器和两种客户端 |
+| T08 | 待复核 | 新电脑 HTTPS 连接器、受限 stdio 桥、按应用独立授权/试读、凭据隔离、冲突保护配置写入与新端向导已实现并测试；真实 TLS/客户端/Keychain 未验 |
 | T09 | 待开发 | 真实集成、回退、发布阻断项 |
 
 ## 每批追加一段
@@ -63,6 +63,40 @@ SQLite / 模拟 WeKnora / 真实隔离 WeKnora / 客户端证据
 - **阻断项、待复核决定、下一批入口**　T01 可交独立审查，确认无阻断后再进入 T02；本次按用户要求停止。待复核点包括锚点信任边界与备份策略、是否接受 `rebind_target` 清空全部保留集合、POSIX 私有权限检查在 Windows 上的对应策略。T02 直接复用 `mutate`、`add_device_to_state`、错误码和双时钟夹具，不修改旧 RPC。
 - **未解决问题**　(1) 旧状态与锚点整份同时恢复无法由本地文件证明，需部署面外部单调锚点并在 T09 做恢复演练；(2) 真实物理目标身份提供者及两种后端接入属于 T05/T06；(3) 实际 wheel、Docker 镜像、跨平台桌面制品及 Windows `msvcrt` 锁路径未在本机执行；(4) 原始凭证安全存储、短码/授权/受限路由均待后续批次，未宣称可用。
 - **用量（供应商计量）**　缓存输入：未知；非缓存输入：未知；输出：未知；实际费用：未知。本运行未暴露可读取的逐任务 token/计费计数器，按总计划「拿不到计量就写未知」记录，不作估算；无外部模型 API 或真实服务调用，无供应商重试。
+
+## T08 新电脑连接器与应用配置
+
+- **批次 / 日期 / 基线 / 当前状态**　T08 / 2026-12-17 / `150d71f`（T01–T07）+ T08 工作区实现 / 待独立审查。
+- **改动文件与已有用户改动的边界**　保留 T01–T07 与全部既有文档。本批新增 `src/onemem_connect/connector.py`、`src/onemem_connector.py`、`src/onemem_console/remote_config.py`、`src/onemem_console/client_connect.py`、`src/onemem_console/connect-client.html`、`src/onemem_console/client-connect.css`、`src/onemem_console/client-connect.js`、`tests/test_connect_client.py` 和 `docs/assets/console-client-connect-{1280,390,trial-1280}.png`。修改 `src/onemem_connect/__init__.py` 导出、`src/onemem_console/__init__.py` 的固定动作/HTTP 路由与会话隔离、`src/onemem_console/clients.py` 的无 `env` TOML 条目、`pyproject.toml`、`deploy/Dockerfile`、`deploy/desktop/build.py` 和本交接。新端只运行 `onemem_connector.py` 独立入口；未改 `server.py`、旧 MCP/工具、正式启动注入、数据库、模型设置、采集或默认客户端接入流程；未读取真实 `.env`、个人记忆、密钥或连接真实服务。
+- **落地接口与契约**
+  - `HTTPSJSONTransport` 使用标准库 `http.client.HTTPSConnection` 与 `ssl.create_default_context()`，强制证书与主机名校验，不跟随 3xx，不把 `Authorization` 发往第二个目标；响应上限 256 KiB，TLS/超时/网络异常只返回固定安全错误，不回显域名、证书或异常正文。`normalize_https_origin` 只接受明确 HTTPS origin，拒绝账号、路径、查询、片段、反斜线、百分比编码与非法端口。
+  - `Connector` 只持有本机连接别名；首次先请求公开 `/memory-connect/v1/host`，核对 `installation_id` 后才允许携凭据请求。地址变化必须 `recheck_address=true` 且仍匹配原主机标识；同地址身份变化直接 `identity_changed`，不得自动重绑或重开权限。配对、授权申请和兑换遵守服务端间隔、429 `Retry-After`、取消、拒绝、过期与单次领取终态；设备登记完成返回 `active_grants=0`。持凭据请求前再次核对 pinned host，并按本次批准对象领取各自的应用凭据。
+  - 每个应用独立申请、领取、试读、绑定到自己的本地连接别名；共享同一设备登记。`trial` 固定走 `initialize → tools/list → tools/call(memory_bootstrap)`，只接受唯一工具 `memory_bootstrap` 与白名单参数/结果，不缓存正文；撤销或 401/403 后删除本地应用凭据，后续调用立即失败且旧内容可由界面清除。配置成功、试读成功、应用已请求、模型已采用分别记录；`record_model_adoption` 只能显式调用，不由试读推断。B1 不安装自动注入钩子。
+  - `Connector.for_connection(alias)` 为配置中的按需 stdio 启动项解析本地状态并仅转发 `initialize`、`notifications/initialized`、`ping`、`tools/list` 与 `tools/call(memory_bootstrap)`；其他工具、方法和参数在连接器侧拒绝。stdio 单行上限 16 KiB，超长行会排空并返回固定 JSON-RPC 错误，不读入无限缓冲。连接器模块不含 SQLite 导入路径、项目/采集/所有者能力。
+  - 凭据存储：`MemoryCredentialStore` 仅限进程生命周期；macOS 默认 `MacOSKeychainCredentialStore` 固定调用系统 `/usr/bin/security`，读取用 `find-generic-password -w`，写入用 `security -i` 通过 stdin，密钥不出现在参数、状态、配置、备份或错误中。`default_credential_store()` 仅在 macOS 且固定系统二进制存在时返回 Keychain，其余平台返回内存存储。`persistent_config_supported=false` 时向导仍可完成本进程试读，但预览/写入配置固定返回 409 `credentials_required`。`--session-credentials` 或显式 `ui --profile-dir` 强制使用会话凭据，避免生成只能启动默认 profile 的别名配置。
+  - `ConnectorStateStore` 只保存非敏感元数据：目录 `0700`、状态 `0600`、拒绝状态/目录/锁文件符号链接与宽权限，校验版本、来源规范化、应用/连接/孤立授权/事件字段并拒绝任何 token/secret/code 键。写入使用进程内锁 + 跨进程文件锁、同目录临时文件、`fsync` 和原子替换；失败保留旧文件并清理临时文件。设备/应用令牌与私有兑换码只在凭据存储或当前进程内。
+  - `RemoteConfigPlanner` 复用 `clients._read/_parse/_fingerprint/_save`，为 Codex TOML 保留无关注释/条目，为其他 JSON 保留无关设置与已有本机 OneMem 条目。预览签发一次性随机 ticket（默认 300 秒），写入前重新解析并比较配置指纹；外部编辑、原文件变化、同名非远程条目、重复别名或保存失败都不覆盖原文件。原配置命中常见密钥模式时在创建备份前中止；非敏感备份保留原字节。生成的条目只有解释器、连接器脚本与 `stdio --alias <alias>`，不含 URL、数据库路径、令牌、环境变量或模型设置。
+  - `ClientConnectConsole` 是独立固定动作面，只接受 `client_*` 动作；主机控制台 `Console.call` 不暴露向导，对合法 `client_*` 或携带 `scope` 的调用均拒绝。HTTP 使用随机会话 Bearer、CSRF、Host/Origin 校验、`no-store`、CSP 与 `127.0.0.1` 绑定，远程授权失败不会冒充本机会话 401。服务器用锁序列化重叠请求。向导只用 `createElement/textContent`（无 `innerHTML`），对发现、配对、授权轮询、试读与配置预览使用请求代次清理晚到响应；撤销/失败先清空旧试读，取消配置后展示待可信端撤销的孤立授权。页面只展示所应用，不预载候选正文。
+- **命令、环境、发现数、通过与失败数、未测原因**
+  - `python3.12 -B -m unittest discover -s tests -p 'test_connect_client*.py' -v`：发现 32，通过 32，失败 0（Python 3.12.13，macOS arm64）。覆盖 HTTPS/重定向/主机身份/地址变化、配对与限流终态、两应用独立凭据与撤销、Keychain 参数脱敏、状态损坏/权限/符号链接/原子失败/并发、配置冲突/外部编辑/敏感备份/保存失败/过期、控制台 HTTP/CSRF/序列化、stdio 限制/重启缺凭据失败关闭，以及无 SQLite 导入的 `-S` 子进程检查。
+  - `python3 -B -m unittest discover -s tests -p 'test_connect_client*.py' -q`：Python 3.9.6 发现 32，输出 `OK (skipped=1)`；唯一跳过为 Python <3.11 不含 `tomllib` 的 Codex TOML 解析用例，不计为通过。
+  - `python3.12 -B -m unittest discover -s tests -p 'test_console*.py' -q`：43/43；`test_desktop.py`：11/11；`node --check src/onemem_console/client-connect.js` 与四个新增 Python 模块的 `py_compile` 均通过。
+  - `python3.12 -B -m unittest discover -s tests -q`：发现 361，通过 361，失败 0（上一批 329 + T08 32）。`python3 -B -m unittest discover -s tests -q`：发现 361，输出 `OK (skipped=2)`（既有 `tomllib` 跳过 + 本批 Codex TOML 跳过）。
+  - `python3.12 -B tests/project_brief_replay.py`：正例 20/20、越界 0/20、边界 10/10。`python3.12 -B tests/bootstrap_baseline.py`：4/34/1004 条临时 SQLite 回放完成，旧首屏偏好标题 2/0/0、个人标题 0/30/30、`verified_ids=3/3/3`、`examined=4/34/3` 且 `complete=true`。
+  - 浏览器脚本环境：macOS arm64，系统 Python 3.9.6 Playwright 驱动本机无头 Chromium；真实 `ClientConnectConsole/ConsoleServer/Handler` 监听临时 `127.0.0.1`，连接器经 `RuntimeHTTPSHarness` 模拟 HTTPS 并调用真实内存 T02–T07 处理器。全流程通过：主机发现与人工确认、短码批准与零授权、Cursor 申请/批准/试读 P1/P2、配置预览与确认写入、外部撤销后旧试读清空、Claude 取消后展示孤立授权并由可信端撤销、晚到旧地址发现响应不覆盖新选择。1280/768/390/360 页面与外壳横向溢出均 0，`pageerror=0`；脱敏合成截图：[主页面 1280](../assets/console-client-connect-1280.png)、[主页面 390](../assets/console-client-connect-390.png)、[试读与证据 1280](../assets/console-client-connect-trial-1280.png)。
+  - 实际 wheel、Docker 镜像、桌面安装包和跨平台构建未执行；本机用 `package_files/stage()` 验证 `onemem_connector.py`、新增 console 资产与 `onemem_connect/connector.py` 会进入发行清单。
+- **SQLite / 模拟 WeKnora / 真实隔离 WeKnora / 客户端证据**
+  - SQLite：本批状态文件是独立非敏感 JSON，不打开 SQLite；子进程审计钩子禁止导入 `sqlite3`/`_sqlite3` 时，连接器导入与缺别名 CLI 失败路径仍通过。T08 浏览器/夹具中的记忆条目来自 `SyntheticMemorySource`，没有验证真实 SQLite 用户库。
+  - 模拟 WeKnora：本批未访问 WeKnora 或任何实际后端；受限 MCP 结果只来自内存 handler。真实隔离 WeKnora 与 T06 的响应形状、原文和生命周期问题继续未验证。
+  - 真实 TLS/HTTPS：未与真实证书服务联网；单测只验证 `ssl.CERT_REQUIRED`/主机名开启、固定 TLS 错误、禁止重定向和大小上限。不能据模拟传输宣称真实 TLS 互通已验证。
+  - 真实客户端/系统 Keychain/模型：未启动 Codex、Claude Code、Cursor、WorkBuddy，也未修改真实 Keychain 或观察模型采用；macOS Keychain 适配只经 mock runner 验证密钥不进 argv/错误。真实客户端首轮新会话、凭据守卫提示和配置回退由 T09 或获准的真实隔离环境补验。
+- **授权、只读、撤销、打包与回退的实际观察**
+  - 凭据边界：本机状态、配置条目、备份与 CLI 错误不含设备/应用令牌、兑换码或候选正文；配置条目也不含服务地址，仅有锁定的别名启动项。浏览器只在明确的主机发现/状态界面显示用户输入的服务地址，候选正文只在已授权后的显式试读响应中出现。原配置含密钥时无备份、无写入；非敏感原配置的外部修改、同名冲突、重复别名与保存失败均保留原字节。配置写入仅在显式确认后发生，取消不会创建配置文件。
+  - 撤销与重启：仅撤销应用 A 时应用 B 的独立凭据和读取保持有效；撤销后 A 的旧令牌认证失败、连接器删除本地凭据且不返回缓存。重启时若受保护的应用凭据缺失，`for_connection` 仍可加载别名但首次 MCP 调用固定失败关闭，不返回正文；恢复旧配置也不会复活服务器已撤销的授权。取消未写入配置的授权会先删除本地凭据并记录孤立授权，只把实际撤销留给可信端所有者。
+  - 回退：`server.py` 与新端默认启动路径未接 T08；不运行 `onemem_connector.py`、不调用 `client_*`、不写远程配置时，T01–T07 与旧本地模式保持原有行为。配置备份和一次性 ticket 提供文件级恢复；本批没有自动迁移旧配置或安装常驻服务。
+- **阻断项、待复核决定、下一批入口**　T08 可交独立审查；在真实 TLS、系统凭据和客户端补验前不要把新端标为已上线。请重点复核：(1) macOS Keychain 在真实系统上的首次授权、ACL 和并发命令行为；(2) 同名旧远程条目在仅有 basename/alias 特征时的替换策略是否足够保守；(3) 无持久凭据平台明确禁用配置、而 macOS 默认 Keychain 的产品取舍；(4) 已写配置后撤销授权仍保留客户端别名、要求重新申请而非自动删除，是否符合用户预期。确认无阻断后的下一批为 T09：真实隔离环境、跨进程重启/恢复、回退演练、发行包与真实首轮读取验收；本批不提前宣称这些结果。
+- **未解决问题**　(1) 真实 TLS/HTTPS、真实隔离 WeKnora、真实 SQLite 用户库和真实客户端/模型尚未执行；(2) 实际 wheel、Docker 镜像和桌面制品未构建/验证跨平台；(3) Windows 持久凭据未实现，Linux/非 macOS 默认只保留进程凭据并禁用持久配置；(4) T01 状态与锚点同时回滚、T05/T06 的真实恢复窗口和既有平台锁风险继续存在；(5) 新端没有自动安装钩子或常驻守护，符合 B1 手动试点范围。
+- **用量（供应商计量）**　缓存输入：未知；非缓存输入：未知；输出：未知；实际费用：未知。本运行未暴露逐任务计量，不作估算；无外部模型 API 或真实服务调用。
 
 ## T07 控制台可信审批、试读与双主题
 

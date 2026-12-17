@@ -21,7 +21,7 @@ PY_VERSION = "3.12.14"
 PY_BUILD = "20260901"
 ARCH = {"x64":"x86_64", "arm64":"aarch64"}
 TARGETS = [f"{system}-{arch}" for system in ("windows","macos","linux") for arch in ARCH]
-MODULES = ("server.py","history_import.py","weknora_receipts.py","migrate_weknora_receipts.py","backup_to_markdown.py")
+MODULES = ("server.py","onemem_connector.py","history_import.py","weknora_receipts.py","migrate_weknora_receipts.py","backup_to_markdown.py")
 SOURCE_PACKAGES = {
     "onemem_console": frozenset({".py", ".html", ".js", ".css"}),
     "onemem_connect": frozenset({".py"}),

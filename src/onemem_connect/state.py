@@ -36,6 +36,7 @@ import time
 from types import MappingProxyType
 from typing import Any, Callable, Dict, Iterator, Mapping, MutableMapping, Optional, Tuple
 import unicodedata
+import weakref
 
 from .deadline import effective_deadline
 
@@ -60,6 +61,7 @@ _ANCHOR_FORMAT = "onemem-connect-rollback-anchor"
 _STATE_FILENAME = "connect-state.json"
 _LOCK_FILENAME = "connect-state.lock"
 _ANCHOR_FILENAME = "rollback-anchor.json"
+_SERVICE_FILENAME = "connect-state.service.lock"
 _IDENTIFIER_RE = re.compile(r"^(?:ins|tgt|dev|sta)_[A-Za-z0-9_-]{20,100}$")
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 _TOKEN_DIGEST_RE = re.compile(r"^sha256-v1:[0-9a-f]{64}$")
@@ -103,6 +105,16 @@ class InsecurePermissions(ConnectStateError):
 class StateRecoveryRequired(ConnectStateError):
     code = "recovery_required"
     default_message = "connection state continuity cannot be proven"
+
+
+class ServiceOwnershipUnavailable(StateRecoveryRequired):
+    code = "service_ownership_unavailable"
+    default_message = "installation service ownership is unavailable"
+
+
+class StateAccessTimeout(ConnectStateError):
+    code = "state_access_timeout"
+    default_message = "authorization state is temporarily unavailable"
 
 
 class StateRollbackDetected(ConnectStateError):
@@ -261,8 +273,91 @@ class ProcessContinuityWitness(ContinuityWitness):
         with self._lock:
             self._current[installation_key] = (state_id, epoch)
 
+    def forget(self, installation_key: str) -> None:
+        """Forget a stopped service; reopening must prove continuity again."""
+
+        with self._lock:
+            self._current.pop(installation_key, None)
+
 
 _PROCESS_CONTINUITY_WITNESS = ProcessContinuityWitness()
+
+
+def _try_service_lock(descriptor: int, *, exclusive: bool) -> bool:
+    if fcntl is not None:
+        operation = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
+        try:
+            fcntl.flock(descriptor, operation | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            return False
+        except OSError:
+            raise StateCorrupt() from None
+    if msvcrt is not None:  # pragma: no cover - Windows
+        try:
+            os.lseek(descriptor, 0, os.SEEK_SET)
+            msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
+            return True
+        except OSError:
+            return False
+    raise StateCorrupt()
+
+
+def _release_service_lock(descriptor: int) -> None:
+    if fcntl is not None:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_UN)
+        except OSError:
+            pass
+    elif msvcrt is not None:  # pragma: no cover - Windows
+        try:
+            os.lseek(descriptor, 0, os.SEEK_SET)
+            msvcrt.locking(descriptor, msvcrt.LK_UNLCK, 1)
+        except OSError:
+            pass
+
+
+class _InstallationServiceLease:
+    def __init__(
+        self,
+        descriptor: int,
+        witness: Optional[ProcessContinuityWitness] = None,
+    ) -> None:
+        self.descriptor = descriptor
+        self.references = 0
+        self.witness = witness
+
+    def close(self) -> None:
+        if self.descriptor < 0:
+            return
+        _release_service_lock(self.descriptor)
+        try:
+            os.close(self.descriptor)
+        except OSError:
+            pass
+        self.descriptor = -1
+
+
+_SERVICE_LEASES_LOCK = threading.Lock()
+_SERVICE_LEASES: Dict[Tuple[str, str], _InstallationServiceLease] = {}
+
+
+def _release_service_lease(
+    key: Tuple[str, str],
+    lease: _InstallationServiceLease,
+) -> None:
+    try:
+        with _SERVICE_LEASES_LOCK:
+            lease.references -= 1
+            if lease.references > 0:
+                return
+            if key[1] == "default" and lease.witness is not None:
+                lease.witness.forget(key[0])
+            if _SERVICE_LEASES.get(key) is lease:
+                _SERVICE_LEASES.pop(key, None)
+            lease.close()
+    except Exception:
+        pass
 
 
 @dataclass(frozen=True)
@@ -738,6 +833,10 @@ class StateStore:
         ):
             raise ValueError("continuity_witness must implement observe, advance and replace")
         self._continuity_witness = continuity_witness or _PROCESS_CONTINUITY_WITNESS
+        self._process_local_service = isinstance(
+            self._continuity_witness,
+            ProcessContinuityWitness,
+        )
         namespace = hashlib.sha256()
         namespace.update(b"onemem-continuity-space-v1\x00")
         namespace.update(str(private_resolved).encode("utf-8"))
@@ -747,6 +846,10 @@ class StateStore:
         self.state_path = self.private_dir / _STATE_FILENAME
         self.lock_path = self.private_dir / _LOCK_FILENAME
         self.anchor_path = self.anchor_dir / _ANCHOR_FILENAME
+        self.service_path = self.private_dir / _SERVICE_FILENAME
+        self._service_lease: Optional[_InstallationServiceLease] = None
+        self._service_finalizer: Any = None
+        self._service_state_lock = threading.Lock()
 
     def _now(self, value: Optional[datetime] = None) -> datetime:
         return normalize_utc(self._clock() if value is None else value)
@@ -755,6 +858,86 @@ class StateStore:
         """Return the store's UTC time (or normalize an explicit test time)."""
 
         return self._now(value)
+
+    def _open_service_descriptor(self, path: Path) -> int:
+        flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            descriptor = os.open(str(path), flags, 0o600)
+        except PermissionError:
+            raise InsecurePermissions() from None
+        except OSError:
+            raise StateCorrupt() from None
+        try:
+            info = os.fstat(descriptor)
+            if not stat.S_ISREG(info.st_mode):
+                raise StateCorrupt()
+            if os.name != "nt":
+                if hasattr(os, "geteuid") and info.st_uid != os.geteuid():
+                    raise InsecurePermissions()
+                if stat.S_IMODE(info.st_mode) & 0o077:
+                    raise InsecurePermissions()
+            return descriptor
+        except Exception:
+            os.close(descriptor)
+            raise
+
+    def _ensure_service_ownership(self) -> None:
+        """Claim this process's allowed service role for the installation.
+
+        Process-local continuity can safely serve only one live principal.
+        Shared-witness services take a shared role and rely on that witness
+        to synchronize generations.  Recovery separately excludes the other
+        mode before touching state or anchor files.
+        """
+
+        if self._service_lease is not None:
+            return
+        self._check_private_dir(self.private_dir, StateRecoveryRequired)
+        mode = "default" if self._process_local_service else "shared"
+        key = (self._continuity_key, mode)
+        with self._service_state_lock:
+            if self._service_lease is not None:
+                return
+            with _SERVICE_LEASES_LOCK:
+                lease = _SERVICE_LEASES.get(key)
+                if lease is None:
+                    descriptor = self._open_service_descriptor(self.service_path)
+                    try:
+                        acquired = _try_service_lock(
+                            descriptor,
+                            exclusive=self._process_local_service,
+                        )
+                    except Exception:
+                        os.close(descriptor)
+                        raise
+                    if not acquired:
+                        os.close(descriptor)
+                        raise ServiceOwnershipUnavailable()
+                    witness = (
+                        self._continuity_witness
+                        if self._process_local_service
+                        else None
+                    )
+                    lease = _InstallationServiceLease(descriptor, witness)
+                    _SERVICE_LEASES[key] = lease
+                lease.references += 1
+                self._service_lease = lease
+                self._service_finalizer = weakref.finalize(
+                    self,
+                    _release_service_lease,
+                    key,
+                    lease,
+                )
+
+    def close(self) -> None:
+        """Release this store's in-process service-role reference."""
+
+        with self._service_state_lock:
+            finalizer = self._service_finalizer
+            self._service_finalizer = None
+            self._service_lease = None
+        if finalizer is not None:
+            finalizer()
 
     @staticmethod
     def _path_exists(path: Path) -> bool:
@@ -839,7 +1022,16 @@ class StateStore:
             os.close(fd)
 
     @contextmanager
-    def _lock(self, *, exclusive: bool, create: bool) -> Iterator[None]:
+    def _lock(
+        self,
+        *,
+        exclusive: bool,
+        create: bool,
+        deadline: Optional[float] = None,
+    ) -> Iterator[None]:
+        effective = effective_deadline(deadline=deadline)
+        if effective is not None and time.monotonic() >= effective:
+            raise StateAccessTimeout()
         read_only = not exclusive and not create and os.name != "nt"
         flags = (os.O_RDONLY if read_only else os.O_RDWR) | getattr(os, "O_NOFOLLOW", 0)
         if create:
@@ -865,7 +1057,21 @@ class StateStore:
                     raise InsecurePermissions()
             if fcntl is not None:
                 try:
-                    fcntl.flock(fd, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+                    operation = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
+                    if effective is None:
+                        fcntl.flock(fd, operation)
+                    else:
+                        while True:
+                            try:
+                                fcntl.flock(fd, operation | fcntl.LOCK_NB)
+                                break
+                            except BlockingIOError:
+                                remaining = effective - time.monotonic()
+                                if remaining <= 0:
+                                    raise StateAccessTimeout() from None
+                                time.sleep(min(0.01, remaining))
+                except StateAccessTimeout:
+                    raise
                 except OSError:
                     raise (StateWriteError if exclusive or create else StateCorrupt)() from None
                 locked = True
@@ -873,11 +1079,22 @@ class StateStore:
                 while True:
                     try:
                         os.lseek(fd, 0, os.SEEK_SET)
-                        msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+                        if effective is None:
+                            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+                        else:
+                            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
                         locked = True
                         break
                     except OSError:
+                        if effective is not None:
+                            remaining = effective - time.monotonic()
+                            if remaining <= 0:
+                                raise StateAccessTimeout() from None
+                            time.sleep(min(0.01, remaining))
+                            continue
                         time.sleep(0.05)
+            if effective is not None and time.monotonic() >= effective:
+                raise StateAccessTimeout()
             yield
         finally:
             if locked:
@@ -981,9 +1198,10 @@ class StateStore:
         self._verify_continuity(state)
         return state, state_bytes, anchor_bytes
 
-    def read(self) -> StateSnapshot:
+    def read(self, *, deadline: Optional[float] = None) -> StateSnapshot:
         """Open and validate a snapshot without creating or repairing files."""
 
+        effective = effective_deadline(deadline=deadline)
         state_exists = self._path_exists(self.state_path)
         anchor_exists = self._path_exists(self.anchor_path)
         if not state_exists and not anchor_exists:
@@ -995,18 +1213,26 @@ class StateStore:
             raise StateRecoveryRequired()
         if not self._path_exists(self.lock_path):
             raise StateRecoveryRequired()
-        with self._lock(exclusive=False, create=False):
+        self._ensure_service_ownership()
+        with self._lock(exclusive=False, create=False, deadline=effective):
             state, _state_bytes, _anchor_bytes = self._read_locked()
+            if effective is not None and time.monotonic() >= effective:
+                raise StateAccessTimeout()
             return _snapshot(state)
 
     def read_verified(self, *, deadline: Optional[float] = None) -> StateSnapshot:
         """Read state only after proving the physical target is still bound."""
 
-        snapshot = self.read()
+        snapshot = self.read(deadline=deadline)
         self.verify_target(snapshot, deadline=deadline)
         return snapshot
 
-    def commit_delivery(self, validate: Callable[[StateSnapshot], Any]) -> Any:
+    def commit_delivery(
+        self,
+        validate: Callable[[StateSnapshot], Any],
+        *,
+        deadline: Optional[float] = None,
+    ) -> Any:
         """Order local authorization validation with the delivery commitment.
 
         The shared state lock is held only while ``validate`` performs local,
@@ -1016,6 +1242,7 @@ class StateStore:
         reads and socket writes must happen outside this method.
         """
 
+        effective = effective_deadline(deadline=deadline)
         state_exists = self._path_exists(self.state_path)
         anchor_exists = self._path_exists(self.anchor_path)
         if not state_exists and not anchor_exists:
@@ -1027,9 +1254,15 @@ class StateStore:
             raise StateRecoveryRequired()
         if not self._path_exists(self.lock_path):
             raise StateRecoveryRequired()
-        with self._lock(exclusive=False, create=False):
+        self._ensure_service_ownership()
+        with self._lock(exclusive=False, create=False, deadline=effective):
             state, _state_bytes, _anchor_bytes = self._read_locked()
-            return validate(_snapshot(state))
+            if effective is not None and time.monotonic() >= effective:
+                raise StateAccessTimeout()
+            value = validate(_snapshot(state))
+            if effective is not None and time.monotonic() >= effective:
+                raise StateAccessTimeout()
+            return value
 
     def _resolve_target_identity(self, *, deadline: Optional[float] = None) -> TargetIdentity:
         if self._target_provider is None:
@@ -1113,6 +1346,8 @@ class StateStore:
     ) -> TargetRecord:
         """Compare the current physical target with the persisted binding."""
 
+        if self._target_provider is None:
+            raise TargetIdentityUnavailable()
         current = snapshot or self.read()
         self._verify_bound_target(
             current.target.backend,
@@ -1343,6 +1578,7 @@ class StateStore:
         now = self._now()
         self._ensure_private_dir(self.private_dir)
         self._ensure_private_dir(self.anchor_dir)
+        self._ensure_service_ownership()
         with self._lock(exclusive=True, create=True):
             if self._path_exists(self.state_path) and self._path_exists(self.anchor_path):
                 raise AlreadyInitialized()
@@ -1370,6 +1606,7 @@ class StateStore:
             raise StateNotEnabled()
         if not self._path_exists(self.lock_path):
             raise StateRecoveryRequired()
+        self._ensure_service_ownership()
         with self._lock(exclusive=True, create=False):
             state, original_state, _anchor = self._read_locked()
             if state["epoch"] != expected_epoch:
@@ -1516,6 +1753,7 @@ class StateStore:
             raise StateNotEnabled()
         if not self._path_exists(self.lock_path):
             raise StateRecoveryRequired()
+        self._ensure_service_ownership()
         with self._lock(exclusive=True, create=False):
             state, original_state, _anchor = self._read_locked()
             raw = state["devices"].get(device_id)
@@ -1567,6 +1805,7 @@ class StateStore:
             raise StateNotEnabled()
         if not self._path_exists(self.lock_path):
             raise StateRecoveryRequired()
+        self._ensure_service_ownership()
         identity = self._resolve_target_identity()
         with self._lock(exclusive=True, create=False):
             state, original_state, _anchor = self._read_locked()
@@ -1673,14 +1912,15 @@ class StateStore:
 
         if confirm_rebind is not True:
             raise RecoveryNotConfirmed()
-        identity = self._resolve_target_identity()
-        now = self._now()
         if self._path_exists(self.private_dir):
             self._check_private_dir(self.private_dir, InsecurePermissions)
         if self._path_exists(self.anchor_dir):
             self._check_private_dir(self.anchor_dir, InsecurePermissions)
         self._ensure_private_dir(self.private_dir)
         self._ensure_private_dir(self.anchor_dir)
+        self._ensure_service_ownership()
+        identity = self._resolve_target_identity()
+        now = self._now()
         with self._lock(exclusive=True, create=True):
             original_state: Optional[bytes] = None
             if self._path_exists(self.state_path):

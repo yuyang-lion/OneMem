@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from email.message import Message
 import hashlib
@@ -2149,6 +2150,107 @@ class EndToEndWeKnoraTests(WeKnoraTestBase):
         self.assertEqual({item["text"] for item in fresh["items"]}, {new_p1, new_p2})
         for old in ("OLD-INSTANCE-P1", "OLD-INSTANCE-P2"):
             self.assertNotIn(old, fresh_response.raw)
+
+    def test_deadline_waiting_for_final_state_lock_returns_unavailable_without_content(self):
+        self.seed_doc("p1", "preference", "global", "语言", "LOCK-WAIT-P1。")
+        _, issued = self._grant_for_texts(["LOCK-WAIT-P1。"])
+        runtime = self.make_runtime()
+        self.remote.kb_calls = 0
+        baseline = self.mcp_call(runtime, issued["app_token"])
+        self.assertEqual(baseline.status, 200)
+        count = self.remote.kb_calls
+        self.remote.kb_calls = 0
+        budget = self.manifest_provider.deadline_seconds
+        acquired = threading.Event()
+
+        def hold_state():
+            with self.store._lock(exclusive=True, create=False):
+                acquired.set()
+                time.sleep(budget + 0.15)
+
+        with ThreadPoolExecutor(1) as pool:
+            def contend(call):
+                if call == count:
+                    pool.submit(hold_state)
+                    if not acquired.wait(2):
+                        raise RuntimeError("could not acquire synthetic state lock")
+
+            self.remote.on_kb = contend
+            response = self.mcp_call(runtime, issued["app_token"])
+            self.assertTrue(acquired.is_set())
+        self.assertEqual(response.status, 200)
+        content = response.data["result"]["structuredContent"]
+        self.assertEqual((content["status"], len(content["items"])), ("unavailable", 0))
+        self.assertIsNone(content["context_revision"])
+        self.assertNotIn("LOCK-WAIT-P1", response.raw)
+        self.remote.on_kb = None
+        self.assertEqual(
+            self.mcp_call(runtime, issued["app_token"]).data["result"]["structuredContent"]["status"],
+            "ready",
+        )
+
+    def test_deadline_waiting_for_delivery_fence_returns_unavailable_without_content(self):
+        self.seed_doc("p1", "preference", "global", "语言", "FENCE-WAIT-P1。")
+        _, issued = self._grant_for_texts(["FENCE-WAIT-P1。"])
+        runtime = self.make_runtime()
+        budget = self.manifest_provider.deadline_seconds
+        acquired = threading.Event()
+        original_revalidate = runtime.revalidate_mcp
+
+        def revalidate_then_contend(session):
+            original_revalidate(session)
+            pool.submit(hold_state)
+            if not acquired.wait(2):
+                raise RuntimeError("could not acquire synthetic delivery lock")
+
+        def hold_state():
+            with self.store._lock(exclusive=True, create=False):
+                acquired.set()
+                time.sleep(budget + 0.15)
+
+        with ThreadPoolExecutor(1) as pool:
+            runtime.revalidate_mcp = revalidate_then_contend
+            response = self.mcp_call(runtime, issued["app_token"])
+            self.assertTrue(acquired.is_set())
+        content = response.data["result"]["structuredContent"]
+        self.assertEqual((response.status, content["status"]), (200, "unavailable"))
+        self.assertEqual((content["items"], content["context_revision"]), ([], None))
+        self.assertNotIn("FENCE-WAIT-P1", response.raw)
+        runtime.revalidate_mcp = original_revalidate
+        self.assertEqual(
+            self.mcp_call(runtime, issued["app_token"]).data["result"]["structuredContent"]["status"],
+            "ready",
+        )
+
+    def test_response_submission_rechecks_deadline_after_delivery_commit(self):
+        from onemem_connect.deadline import current_request_deadline
+
+        self.seed_doc("p1", "preference", "global", "语言", "AFTER-COMMIT-P1。")
+        _, issued = self._grant_for_texts(["AFTER-COMMIT-P1。"])
+        runtime = self.make_runtime()
+        original_budget = runtime.request_budget_seconds
+        original_commit = runtime.commit_mcp_delivery
+
+        def commit_then_expire(session):
+            original_commit(session)
+            remaining = current_request_deadline() - time.monotonic()
+            if remaining > 0:
+                time.sleep(remaining + 0.02)
+
+        runtime.request_budget_seconds = lambda: 1.0
+        runtime.commit_mcp_delivery = commit_then_expire
+        response = self.mcp_call(runtime, issued["app_token"])
+        content = response.data["result"]["structuredContent"]
+        self.assertEqual((response.status, content["status"]), (200, "unavailable"))
+        self.assertEqual((content["items"], content["context_revision"]), ([], None))
+        self.assertNotIn("AFTER-COMMIT-P1", response.raw)
+
+        runtime.request_budget_seconds = original_budget
+        runtime.commit_mcp_delivery = original_commit
+        self.assertEqual(
+            self.mcp_call(runtime, issued["app_token"]).data["result"]["structuredContent"]["status"],
+            "ready",
+        )
 
 
 class IsolationAndPackagingTests(WeKnoraTestBase):

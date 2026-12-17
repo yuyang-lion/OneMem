@@ -29,6 +29,7 @@ from .state import (
     DeviceNotYetValid,
     DeviceRecord,
     DeviceRevoked,
+    StateAccessTimeout,
     StateConflict,
     StateCorrupt,
     StateSnapshot,
@@ -84,11 +85,25 @@ class GrantFailure(ConnectStateError):
         super().__init__(code)
 
 
-class GrantTargetUnavailable(ConnectStateError):
+class GrantVerificationUnavailable(ConnectStateError):
+    """Local authorization cannot be verified without changing its validity."""
+
+    code = "verification_unavailable"
+    default_message = "authorization could not be verified"
+
+
+class GrantTargetUnavailable(GrantVerificationUnavailable):
     """The grant is locally active, but its global target cannot be verified."""
 
     code = "target_unavailable"
     default_message = "memory target could not be verified"
+
+
+class GrantDeadlineExceeded(GrantVerificationUnavailable):
+    """The request deadline expired while reading local authorization state."""
+
+    code = "verification_deadline_exceeded"
+    default_message = "authorization verification exceeded its deadline"
 
 
 @dataclass(frozen=True)
@@ -1612,7 +1627,11 @@ class GrantsService:
             return self._authenticated_app_context(
                 fresh, digest, self._now(), required_capability
             )
+        except StateAccessTimeout:
+            raise GrantDeadlineExceeded() from None
         except AuthenticationError:
+            raise
+        except GrantVerificationUnavailable:
             raise
         except Exception:
             raise AuthenticationError() from None
@@ -1642,7 +1661,9 @@ class GrantsService:
             fresh = self._store.read()
             self._context_for_current_grant(fresh, context, self._now())
             return context
-        except GrantTargetUnavailable:
+        except StateAccessTimeout:
+            raise GrantDeadlineExceeded() from None
+        except GrantVerificationUnavailable:
             raise
         except AuthenticationError:
             raise
@@ -1659,6 +1680,10 @@ class GrantsService:
 
         try:
             return self._store.commit_delivery(validate)
+        except StateAccessTimeout:
+            raise GrantDeadlineExceeded() from None
+        except GrantVerificationUnavailable:
+            raise
         except AuthenticationError:
             raise
         except Exception:

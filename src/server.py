@@ -4363,19 +4363,8 @@ class MCPHTTPHandler(BaseHTTPRequestHandler):
             self._send_json(401, {"error": "unauthorized"}, no_store=True)
             return
         from onemem_connect.deadline import request_deadline
-        from onemem_connect.grants import GrantTargetUnavailable
+        from onemem_connect.grants import GrantVerificationUnavailable
         from onemem_connect.policy import unavailable_bootstrap_rpc_response
-
-        def is_bootstrap_result(payload):
-            if not isinstance(payload, dict) or not isinstance(payload.get("result"), dict):
-                return False
-            structured = payload["result"].get("structuredContent")
-            return (
-                isinstance(structured, dict)
-                and structured.get("schema_version") == 1
-                and "items" in structured
-                and "coverage" in structured
-            )
 
         def send_restricted_error(exc):
             status = getattr(exc, "status", None)
@@ -4392,9 +4381,12 @@ class MCPHTTPHandler(BaseHTTPRequestHandler):
             else:
                 self._send_json(500, {"error": "internal_error"}, no_store=True)
 
-        with request_deadline(seconds=runtime.request_budget_seconds()):
+        with request_deadline(seconds=runtime.request_budget_seconds()) as deadline:
             try:
                 session = runtime.authenticate_mcp(parts[1])
+            except GrantVerificationUnavailable:
+                self._send_json(503, {"error": "service_unavailable"}, no_store=True)
+                return
             except Exception:
                 self._send_json(401, {"error": "unauthorized"}, no_store=True)
                 return
@@ -4418,13 +4410,24 @@ class MCPHTTPHandler(BaseHTTPRequestHandler):
                     no_store=True,
                 )
                 return
-            try:
-                response = handle_rpc(parsed, restricted=session)
-            except GrantTargetUnavailable:
-                response = unavailable_bootstrap_rpc_response(parsed)
-                if response is None:
+
+            def send_unavailable_response():
+                replacement = unavailable_bootstrap_rpc_response(parsed)
+                if replacement is None:
                     self._send_json(503, {"error": "service_unavailable"}, no_store=True)
                     return
+                encoded = json.dumps(
+                    replacement,
+                    ensure_ascii=False,
+                    allow_nan=False,
+                ).encode("utf-8")
+                self._send_json_raw(200, encoded, no_store=True)
+
+            try:
+                response = handle_rpc(parsed, restricted=session)
+            except GrantVerificationUnavailable:
+                send_unavailable_response()
+                return
             except Exception as exc:
                 send_restricted_error(exc)
                 return
@@ -4433,9 +4436,9 @@ class MCPHTTPHandler(BaseHTTPRequestHandler):
                     # Target/version checks may use the network, but never hold
                     # the authorization write lock.
                     runtime.revalidate_mcp(session)
-                except GrantTargetUnavailable:
-                    if is_bootstrap_result(response):
-                        response = unavailable_bootstrap_rpc_response(parsed) or response
+                except GrantVerificationUnavailable:
+                    send_unavailable_response()
+                    return
                 except Exception as exc:
                     send_restricted_error(exc)
                     return
@@ -4456,8 +4459,14 @@ class MCPHTTPHandler(BaseHTTPRequestHandler):
             raw = json.dumps(response, ensure_ascii=False, allow_nan=False).encode("utf-8")
             try:
                 runtime.commit_mcp_delivery(session)
+            except GrantVerificationUnavailable:
+                send_unavailable_response()
+                return
             except Exception:
                 self._send_json(401, {"error": "unauthorized"}, no_store=True)
+                return
+            if time.monotonic() >= deadline:
+                send_unavailable_response()
                 return
             self._send_json_raw(200, raw, no_store=True)
 

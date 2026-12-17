@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from connect_continuity_helpers import FileContinuityWitness  # noqa: E402
+from onemem_connect.deadline import request_deadline  # noqa: E402
 
 from onemem_connect import (  # noqa: E402
     AlreadyInitialized,
@@ -31,6 +32,8 @@ from onemem_connect import (  # noqa: E402
     InvalidDeviceLabel,
     ProcessContinuityWitness,
     RecoveryNotConfirmed,
+    ServiceOwnershipUnavailable,
+    StateAccessTimeout,
     StateConflict,
     StateCorrupt,
     StateNotEnabled,
@@ -866,6 +869,44 @@ result_path.write_text(json.dumps(outcome), encoding="utf-8")
         self.assertEqual(committed["epoch"], self.store.read().epoch - 1)
         self.assertIsNotNone(self.store.read().devices[device.device_id].revoked_at)
 
+    def test_request_deadline_bounds_authorization_lock_without_changing_state(self):
+        device = self.register()
+        before = (self.store.state_path.read_bytes(), self.store.anchor_path.read_bytes())
+        acquired = threading.Event()
+        release = threading.Event()
+
+        def hold_lock():
+            with self.store._lock(exclusive=True, create=False):
+                acquired.set()
+                release.wait(5)
+
+        holder = threading.Thread(target=hold_lock)
+        holder.start()
+        try:
+            self.assertTrue(acquired.wait(5))
+            started = time.monotonic()
+            with request_deadline(seconds=0.05):
+                with self.assertRaises(StateAccessTimeout):
+                    self.store.read()
+            self.assertLess(time.monotonic() - started, 0.5)
+        finally:
+            release.set()
+            holder.join(5)
+        self.assertFalse(holder.is_alive())
+        self.assertEqual(
+            (self.store.state_path.read_bytes(), self.store.anchor_path.read_bytes()),
+            before,
+        )
+        self.assertEqual(self.store.authenticate_device(TOKEN_A).device_id, device.device_id)
+
+    def test_delivery_fence_rechecks_deadline_before_commit(self):
+        self.register()
+        with request_deadline(seconds=0.02):
+            time.sleep(0.03)
+            with self.assertRaises(StateAccessTimeout):
+                self.store.commit_delivery(lambda snapshot: snapshot.epoch)
+        self.assertEqual(self.store.read().epoch, 2)
+
     def test_mutation_with_missing_state_never_recreates_it(self):
         device = self.register()
         epoch = self.store.read().epoch
@@ -910,6 +951,318 @@ assert not blocked and "sqlite3" not in sys.modules and "_sqlite3" not in sys.mo
             timeout=30,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+
+
+class ServiceOwnershipTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.private = self.root / "private"
+        self.anchor = self.root / "rollback-anchor"
+        self.clock = Clock()
+        self.provider = TargetProvider()
+        self.stores = []
+        self.addCleanup(self._close_stores)
+
+    def _close_stores(self):
+        for store in self.stores:
+            store.close()
+        self.stores.clear()
+
+    def _track(self, store):
+        self.stores.append(store)
+        return store
+
+    def _child(self, script, *args):
+        return subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                "-c",
+                script,
+                str(ROOT / "tests"),
+                str(ROOT / "src"),
+                *[str(value) for value in args],
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+
+    def test_live_default_service_refuses_default_and_shared_child_recovery(self):
+        store = self._track(
+            StateStore(
+                self.private,
+                anchor_dir=self.anchor,
+                clock=self.clock,
+                target_provider=self.provider,
+            )
+        )
+        snapshot = store.initialize()
+        registered = store.register_device(snapshot.epoch, label="服务主体 A", token=TOKEN_A)
+        files = (store.state_path, store.anchor_path)
+        before = tuple(path.read_bytes() for path in files)
+        script = r'''
+import json, sys
+from datetime import datetime, timezone
+from pathlib import Path
+tests_dir, source_dir, private, anchor, witness_path, mode = sys.argv[1:7]
+sys.path[:0] = [tests_dir, source_dir]
+from connect_continuity_helpers import FileContinuityWitness
+from onemem_connect import ServiceOwnershipUnavailable, StateStore, TargetIdentity
+provider = lambda: TargetIdentity("sqlite", "/synthetic/private/memory.db#inode-101", "global")
+kwargs = {"anchor_dir": Path(anchor), "target_provider": provider}
+if mode == "shared":
+    kwargs["continuity_witness"] = FileContinuityWitness(Path(witness_path))
+store = StateStore(Path(private), **kwargs)
+try:
+    store.reset_for_recovery(confirm_rebind=True)
+    outcome = {"status": "unexpected_success"}
+except ServiceOwnershipUnavailable as error:
+    outcome = {"status": "refused", "code": error.code}
+finally:
+    store.close()
+print(json.dumps(outcome))
+'''
+        for mode in ("default", "shared"):
+            result = self._child(
+                script,
+                self.private,
+                self.anchor,
+                self.root / "external-witness.json",
+                mode,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(
+                json.loads(result.stdout),
+                {"status": "refused", "code": "service_ownership_unavailable"},
+            )
+            self.assertEqual(tuple(path.read_bytes() for path in files), before)
+        self.assertEqual(
+            store.authenticate_device(TOKEN_A, verify_target=False).device_id,
+            registered.device_id,
+        )
+
+    def test_live_shared_service_refuses_independent_default_recovery(self):
+        witness = FileContinuityWitness(self.root / "external-witness.json")
+        store = self._track(
+            StateStore(
+                self.private,
+                anchor_dir=self.anchor,
+                clock=self.clock,
+                target_provider=self.provider,
+                continuity_witness=witness,
+            )
+        )
+        snapshot = store.initialize()
+        registered = store.register_device(snapshot.epoch, label="共享见证 A", token=TOKEN_A)
+        before = (store.state_path.read_bytes(), store.anchor_path.read_bytes())
+        script = r'''
+import json, sys
+from pathlib import Path
+sys.path[:0] = [sys.argv[1], sys.argv[2]]
+from onemem_connect import ServiceOwnershipUnavailable, StateStore, TargetIdentity
+provider = lambda: TargetIdentity("sqlite", "/synthetic/private/memory.db#inode-101", "global")
+store = StateStore(
+    Path(sys.argv[3]),
+    anchor_dir=Path(sys.argv[4]),
+    target_provider=provider,
+)
+try:
+    store.reset_for_recovery(confirm_rebind=True)
+    outcome = {"status": "unexpected_success"}
+except ServiceOwnershipUnavailable as error:
+    outcome = {"status": "refused", "code": error.code}
+finally:
+    store.close()
+print(json.dumps(outcome))
+'''
+        result = self._child(script, self.private, self.anchor)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            json.loads(result.stdout),
+            {"status": "refused", "code": "service_ownership_unavailable"},
+        )
+        self.assertEqual(
+            (store.state_path.read_bytes(), store.anchor_path.read_bytes()),
+            before,
+        )
+        self.assertEqual(store.authenticate_device(TOKEN_A).device_id, registered.device_id)
+
+    def test_shared_witness_allows_live_peer_recovery_and_blocks_old_restore(self):
+        witness = FileContinuityWitness(self.root / "external-witness.json")
+        store = self._track(
+            StateStore(
+                self.private,
+                anchor_dir=self.anchor,
+                clock=self.clock,
+                target_provider=self.provider,
+                continuity_witness=witness,
+            )
+        )
+        snapshot = store.initialize()
+        store.register_device(snapshot.epoch, label="共享见证 A", token=TOKEN_A)
+        old_state_id = store.read().state_id
+        before = (store.state_path.read_bytes(), store.anchor_path.read_bytes())
+        script = r'''
+import json, sys
+from pathlib import Path
+sys.path[:0] = [sys.argv[1], sys.argv[2]]
+from connect_continuity_helpers import FileContinuityWitness
+from onemem_connect import StateStore, TargetIdentity
+provider = lambda: TargetIdentity("sqlite", "/synthetic/private/memory.db#inode-101", "global")
+store = StateStore(
+    Path(sys.argv[3]),
+    anchor_dir=Path(sys.argv[4]),
+    target_provider=provider,
+    continuity_witness=FileContinuityWitness(Path(sys.argv[5])),
+)
+try:
+    fresh = store.reset_for_recovery(confirm_rebind=True)
+    outcome = {"status": "recovered", "state_id": fresh.state_id}
+finally:
+    store.close()
+print(json.dumps(outcome))
+'''
+        result = self._child(
+            script,
+            self.private,
+            self.anchor,
+            self.root / "external-witness.json",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        outcome = json.loads(result.stdout)
+        self.assertEqual(outcome["status"], "recovered")
+        self.assertNotEqual(outcome["state_id"], old_state_id)
+        fresh = store.read()
+        self.assertEqual(fresh.state_id, outcome["state_id"])
+        self.assertEqual(dict(fresh.devices), {})
+        with self.assertRaises(AuthenticationError):
+            store.authenticate_device(TOKEN_A)
+
+        store.state_path.write_bytes(before[0])
+        store.anchor_path.write_bytes(before[1])
+        os.chmod(store.state_path, 0o600)
+        os.chmod(store.anchor_path, 0o600)
+        with self.assertRaises(StateRollbackDetected):
+            store.read()
+        with self.assertRaises(StateRollbackDetected):
+            store.authenticate_device(TOKEN_A)
+
+    def test_legal_default_recovery_after_service_exit_does_not_revive_old_credentials(self):
+        setup = r'''
+import json, sys
+from pathlib import Path
+sys.path[:0] = [sys.argv[1], sys.argv[2]]
+from onemem_connect import StateStore, TargetIdentity
+provider = lambda: TargetIdentity("sqlite", "/synthetic/private/memory.db#inode-101", "global")
+token = "mmcp_" + "synthetic-device-credential-alpha-0001"
+store = StateStore(
+    Path(sys.argv[3]),
+    anchor_dir=Path(sys.argv[4]),
+    target_provider=provider,
+)
+try:
+    snapshot = store.initialize()
+    store.register_device(snapshot.epoch, label="待停止服务", token=token)
+    store.authenticate_device(token)
+    print(json.dumps({"status": "prepared"}))
+finally:
+    store.close()
+'''
+        result = self._child(setup, self.private, self.anchor)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        old_state = self.private / "connect-state.json"
+        old_anchor = self.anchor / "rollback-anchor.json"
+        backup_state = self.root / "old-state.json"
+        backup_anchor = self.root / "old-anchor.json"
+        backup_state.write_bytes(old_state.read_bytes())
+        backup_anchor.write_bytes(old_anchor.read_bytes())
+        recover = r'''
+import json, os, sys
+from pathlib import Path
+sys.path[:0] = [sys.argv[1], sys.argv[2]]
+from onemem_connect import AuthenticationError, StateRecoveryRequired, StateRollbackDetected, StateStore, TargetIdentity
+provider = lambda: TargetIdentity("sqlite", "/synthetic/private/memory.db#inode-101", "global")
+token = "mmcp_" + "synthetic-device-credential-alpha-0001"
+private, anchor, backup_state, backup_anchor = map(Path, sys.argv[3:7])
+store = StateStore(private, anchor_dir=anchor, target_provider=provider)
+outcome = {}
+try:
+    try:
+        store.read()
+        outcome["before"] = "unexpected"
+    except StateRecoveryRequired:
+        outcome["before"] = "recovery_required"
+    fresh = store.reset_for_recovery(confirm_rebind=True)
+    fresh_state = store.state_path.read_bytes()
+    fresh_anchor = store.anchor_path.read_bytes()
+    try:
+        store.authenticate_device(token)
+        outcome["old_token"] = "accepted"
+    except AuthenticationError:
+        outcome["old_token"] = "authentication_failed"
+    store.state_path.write_bytes(backup_state.read_bytes())
+    store.anchor_path.write_bytes(backup_anchor.read_bytes())
+    os.chmod(store.state_path, 0o600)
+    os.chmod(store.anchor_path, 0o600)
+    try:
+        store.authenticate_device(token)
+        outcome["restored_old"] = "accepted"
+    except StateRollbackDetected:
+        outcome["restored_old"] = "state_rollback_detected"
+    store.state_path.write_bytes(fresh_state)
+    store.anchor_path.write_bytes(fresh_anchor)
+    os.chmod(store.state_path, 0o600)
+    os.chmod(store.anchor_path, 0o600)
+    outcome["fresh_state_id"] = fresh.state_id
+finally:
+    store.close()
+print(json.dumps(outcome))
+'''
+        result = self._child(
+            recover,
+            self.private,
+            self.anchor,
+            backup_state,
+            backup_anchor,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        outcome = json.loads(result.stdout)
+        self.assertEqual(outcome["before"], "recovery_required")
+        self.assertEqual(outcome["old_token"], "authentication_failed")
+        self.assertEqual(outcome["restored_old"], "state_rollback_detected")
+
+        old_state.write_bytes(backup_state.read_bytes())
+        old_anchor.write_bytes(backup_anchor.read_bytes())
+        os.chmod(old_state, 0o600)
+        os.chmod(old_anchor, 0o600)
+        authenticate = r'''
+import json, sys
+from pathlib import Path
+sys.path[:0] = [sys.argv[1], sys.argv[2]]
+from onemem_connect import StateRecoveryRequired, StateStore, TargetIdentity
+provider = lambda: TargetIdentity("sqlite", "/synthetic/private/memory.db#inode-101", "global")
+token = "mmcp_" + "synthetic-device-credential-alpha-0001"
+store = StateStore(
+    Path(sys.argv[3]),
+    anchor_dir=Path(sys.argv[4]),
+    target_provider=provider,
+)
+try:
+    try:
+        store.authenticate_device(token)
+        outcome = {"status": "accepted"}
+    except StateRecoveryRequired:
+        outcome = {"status": "recovery_required"}
+finally:
+    store.close()
+print(json.dumps(outcome))
+'''
+        result = self._child(authenticate, self.private, self.anchor)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {"status": "recovery_required"})
 
 
 class PackagingManifestTests(unittest.TestCase):

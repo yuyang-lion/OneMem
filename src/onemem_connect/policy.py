@@ -25,7 +25,7 @@ from .grants import (
     GRANT_CAPABILITY_BOOTSTRAP_READ,
     GrantAccessContext,
     GrantFailure,
-    GrantTargetUnavailable,
+    GrantVerificationUnavailable,
     GrantsService,
 )
 from .state import ConnectStateError
@@ -177,6 +177,8 @@ class RestrictedMCPPolicy:
                 token,
                 required_capability=GRANT_CAPABILITY_BOOTSTRAP_READ,
             )
+        except GrantVerificationUnavailable:
+            raise
         except Exception:
             raise PolicyFailure("unauthorized", 401) from None
         return RestrictedSession(self, context)
@@ -208,7 +210,7 @@ class RestrictedMCPPolicy:
             raise PolicyFailure("unauthorized", 401)
         try:
             self.grants.revalidate_grant(session.context)
-        except GrantTargetUnavailable:
+        except GrantVerificationUnavailable:
             raise
         except Exception:
             raise PolicyFailure("unauthorized", 401) from None
@@ -218,6 +220,8 @@ class RestrictedMCPPolicy:
             raise PolicyFailure("unauthorized", 401)
         try:
             self.grants.commit_delivery(session.context)
+        except GrantVerificationUnavailable:
+            raise
         except Exception:
             raise PolicyFailure("unauthorized", 401) from None
 

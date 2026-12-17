@@ -25,14 +25,16 @@ from .deadline import effective_deadline
 from .grants import (
     ApprovedItem,
     GrantAccessContext,
+    GrantDeadlineExceeded,
     GrantFailure,
-    GrantTargetUnavailable,
+    GrantVerificationUnavailable,
     GrantsService,
     ManifestEntry,
     ManifestSnapshot,
 )
 from .state import (
     ConnectStateError,
+    StateAccessTimeout,
     StateStore,
     TargetBindingError,
     TargetIdentityUnavailable,
@@ -892,11 +894,14 @@ class BootstrapService:
         target_outage_returns_unavailable: bool,
     ) -> Dict[str, Any]:
         started = time.monotonic()
+        deadline = effective_deadline()
         target_unavailable = False
         try:
             self.grants.revalidate_grant(context)
-        except GrantTargetUnavailable:
+        except GrantVerificationUnavailable as error:
             if not target_outage_returns_unavailable:
+                if isinstance(error, GrantDeadlineExceeded):
+                    raise GrantFailure("service_unavailable", 503) from None
                 raise GrantFailure("target_unavailable", 503) from None
             target_unavailable = True
         if target_unavailable:
@@ -926,17 +931,25 @@ class BootstrapService:
             # that happened while the source was being read.
             try:
                 self.grants.revalidate_grant(context)
-            except GrantTargetUnavailable:
+            except GrantVerificationUnavailable as error:
                 if not target_outage_returns_unavailable:
+                    if isinstance(error, GrantDeadlineExceeded):
+                        raise GrantFailure("service_unavailable", 503) from None
                     raise GrantFailure("target_unavailable", 503) from None
                 result = unavailable_bootstrap_result()
         latency = _latency_bucket(time.monotonic() - started)
-        self.grants.record_read_event(
-            context.grant_id,
-            event_name,
-            result["status"],
-            latency,
-        )
+        if deadline is None or time.monotonic() < deadline:
+            try:
+                self.grants.record_read_event(
+                    context.grant_id,
+                    event_name,
+                    result["status"],
+                    latency,
+                )
+            except StateAccessTimeout:
+                pass
+        if deadline is not None and time.monotonic() >= deadline:
+            result = unavailable_bootstrap_result()
         return result
 
     def handle_tool(self, context: GrantAccessContext, arguments: Dict[str, Any]) -> Dict[str, Any]:

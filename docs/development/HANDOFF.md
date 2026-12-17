@@ -2,7 +2,7 @@
 
 [开发计划](MASTER_PLAN.md) · [启动提示](DEEPSEEK_PROMPT.md) · [独立审查](REVIEW_CHECKLIST.md)
 
-**当前停在 T09，自动化集成与验收材料完成，B1 发布受阻。** 2026-12-17 交接基线为 OneMem 1.1.0，HEAD `a9d3555`（T01–T08）加 T09 实现。T09 用真实临时 SQLite、本地环路模拟 WeKnora、真实回环 HTTP 服务/可信控制台、两台合成设备和跨进程 stdio 完成集成与回退演练；全量 372 项在 Python 3.12 通过，Python 3.9 输出 `OK (skipped=2)`。完整结论见 [T09 验收报告](T09_ACCEPTANCE_REPORT.md)：单文件回滚能拒绝，但状态文件与独立锚点整份同时恢复仍会复活已撤销授权；真实 HTTPS/TLS、真实隔离 WeKnora、真实系统 Keychain、真实客户端/模型和实际发行包仍未验证，因此不得发布。
+**当前停在 FIX-01，修复代码与回归测试完成，等待高级架构师独立复审；B1 发布仍受阻。** 修复基于独立审查基线 `b6c4236`，代码与测试提交为 `33454ea`（独立分支 `codex/fix-01-auth-security`，未推送、未合并）。本次只处理 FIX-01 的 01、02、03、09；FIX-02、FIX-03 与 B2 未提前实施。详细证据见 [FIX-01 修复报告](FIX_01_REPORT.md)。原 T09 验证结果与 [T09 验收报告](T09_ACCEPTANCE_REPORT.md) 保留为历史记录。
 
 | 批次 | 状态 | 本批待验证的关键结果 |
 | --- | --- | --- |
@@ -15,6 +15,7 @@
 | T07 | 待复核 | 可信端短码/授权审批、逐句预览、期限、试读、分页、离线撤销、旧预览清理与 SQLite/WeKnora 两套主题已实现并做浏览器验收；新端连接器待 T08 |
 | T08 | 待复核 | 新电脑 HTTPS 连接器、受限 stdio 桥、按应用独立授权/试读、凭据隔离、冲突保护配置写入与新端向导已实现并测试；真实 TLS/客户端/Keychain 未验 |
 | T09 | 受阻 | 真实回环 SQLite/模拟 WeKnora 集成、跨进程重启、撤销、配置回退与静态发行导入已测；整份状态+锚点回滚、真实环境和实际制品仍阻断发布 |
+| FIX-01 | 待独立复审 | 01 连续性见证、02 最终目标复核、03 WeKnora 目录版本/原文一致性、09 授权锁外目标解析已修复；FIX-02 的 5 项独立边界测试仍按范围保留失败 |
 
 ## 每批追加一段
 
@@ -30,6 +31,37 @@ SQLite / 模拟 WeKnora / 真实隔离 WeKnora / 客户端证据
 阻断项、待复核决定、下一批入口
 用量（可选）  缓存输入 / 非缓存输入 / 输出 / 实际费用 / 未知
 ```
+
+## FIX-01 授权安全与数据一致性
+
+- **批次 / 日期 / 基线 / 当前状态**　FIX-01 / 2026-12-17 / 基线 `b6c423629ea75983197ca60e814ffd9a9a563f09` / 待高级架构师独立复审；B1 仍不得发布。
+- **改动文件与已有用户改动的边界**　修复前 `main` 工作区干净，无用户未提交修改。本次仅修改 `src/onemem_connect/state.py`、`grants.py`、`pairing.py`、`weknora_source.py`、`__init__.py`；新增/修改连接安全测试、`tests/connect_continuity_helpers.py`（仅测试夹具）与 `tests/connect_integration_harness.py`；新增本报告并更新本交接。未修改 SQLite/WeKnora 旧业务读取路径、旧 MCP 工具、控制台 UI、模型配置、依赖或正式启动入口；未访问真实用户记忆、生产数据库、真实密钥或个人配置。
+- **落地接口与架构决定**
+  - 问题 01：新增可注入的 `ContinuityWitness`（单调高水位 `state_id/epoch`）与默认 `ProcessContinuityWitness`。`StateStore.read()` 在锚点校验后验证连续性见证；旧状态+旧锚点同时恢复且见证代次更高时返回 `StateRollbackDetected`；无可信见证的新进程面对含设备/授权/请求的状态返回 `StateRecoveryRequired`，失败关闭。未擅自选定/引入系统 Keychain、TPM 或远端见证；生产存储选择待架构确认。
+  - 问题 02：`GrantsService.revalidate_grant`、`authenticate_app_token`、`owner_trial_context` 在可能阻塞的目标核验后重新读取本地快照，重新核对设备、应用、授权请求、epoch、期限、安装/目标、绑定版本、清单、条目和能力；受限 MCP 最终写出前再次复核。
+  - 问题 03：WeKnora 最终目录比对全字段规范 JSON 摘要及版本/修订证据；同 ID 变化会重读最终原文并重算生命周期，变化项及依赖停发，独立项可 `partial`；缺少版本证据或无法证明一致性时整组 `unavailable` 零条。
+  - 问题 09：目标身份在授权写锁外解析为不可变 `TargetIdentity`，锁内只做纯比较；期间 epoch 变化则冲突重试并重验状态，过时审批不提交。WeKnora 目标身份查询共享扫描整体期限（`resolve_until`）。
+  - 仅测试夹具 `FileContinuityWitness` 放在状态/锚点之外模拟备份域外见证，不进入发行包，不作为生产实现。
+- **命令、环境、发现数、通过与失败数、未测原因**
+  - `python3.12 -B -m unittest discover -s tests -q`：Python 3.12.13 / macOS arm64，发现 388，通过 388，失败 0，错误 0，跳过 0（34.646 秒）。
+  - `/usr/bin/python3 -B -m unittest discover -s tests -q`：Python 3.9.6，发现 388，通过 386，失败 0，错误 0，跳过 2（`OK (skipped=2)`，41.393 秒；两项均为既有 `tomllib` 条件跳过）。
+  - `python3.12 -B tests/project_brief_replay.py`：正例 20/20、越界 0/20、边界 10/10。
+  - `python3.12 -B tests/bootstrap_baseline.py`：4/34/1004 条样本，偏好标题 2/0/0、个人标题 0/30/30、内部核验 4/34/3 且 `complete=true`。
+  - `python3.12 -I -B /Users/fanfan/.codex/worktrees/ddd7/OneMem/docs/development/review_b1.py "$PWD"`：发现 7，通过 2（`Remote.test_catalog_revision`、`Remote.test_last_check_revoke`），失败 5，执行错误 0；5 项均为 FIX-02（05、06、07、08、10），按指令保留并明确列出，未隐藏。
+  - `git diff --check`：通过（无输出）。
+  - 未执行 FIX-02/FIX-03 的真实 TLS、真实隔离 WeKnora、系统 Keychain、真实客户端/模型、wheel/Docker/跨平台安装包；它们不属于本次修复范围。
+- **SQLite / 模拟 WeKnora / 真实隔离 WeKnora / 客户端证据**
+  - SQLite 临时实库：`test_connect_sqlite.py` 25/25；集成测试使用真实临时 SQLite 与回环 HTTP，验证正常重启保留授权、应用撤销后另一设备仍可读、整份状态+锚点恢复后旧令牌 401 且正文为零；业务库只读不变。
+  - 模拟 WeKnora：`test_connect_weknora.py` 32/32；验证同 ID 修改原文/仅版本变化/归档/替代/范围变化、无版本证据、最终目标核验期间撤销/过期/续期替换/绑定变更及目标查询阻塞期间撤销。
+  - 真实隔离 WeKnora：未验证。真实客户端/系统凭据/模型采用：未验证。测试夹具不冒充这些环境的结果。
+- **授权、只读、撤销、打包与回退的实际观察**
+  - 撤销/过期/续期替换/绑定变更在最终目标核验完成前提交时，响应 401 且不含正文或 `structuredContent`；正常路径与另一合法授权不受错误影响。
+  - 远端目标查询或 WeKnora 请求阻塞时，可信所有者撤销仍能在不持有授权写锁的情况下完成；恢复后原审批因状态冲突或终态检查不提交。
+  - 整份旧状态+旧锚点恢复不再复活旧授权：`/host` 503、旧令牌 401、控制台 503、连接器试读失败且无正文；无外部见证的新进程同样失败关闭。
+  - 状态 schema/锚点版本未变、无迁移；新增接口向后兼容（`continuity_witness`、`deadline` 均为可选）。回退到 `b6c4236` 会重新暴露本次四个安全问题，不得据此发布。
+- **阻断项、待复核决定、下一批入口**　FIX-01 可交高级架构师独立复审。请重点确认：生产连续性见证采用何种系统级/外部单调存储（本次未擅自引入强制依赖；无见证默认失败关闭）；`FileContinuityWitness` 仅为测试替身；FIX-02 的 5 项独立测试失败保持原状。复审通过前停止，不进入 FIX-02、不发布、不合并到 `main` 或发布分支。
+- **未解决问题**　生产级连续性见证存储选型与正式启动接线（后者属 FIX-02/FIX-03）；真实 TLS/隔离 WeKnora/系统凭据/真实客户端与模型/发行制品验证；FIX-02 全部 7 项、FIX-03 全部环境验收。
+- **用量（供应商计量）**　缓存输入：未知；非缓存输入：未知；输出：未知；缓存命中率：未知；实际费用：未知。本运行无可读的逐任务计量/计费计数器，未估算、未伪造；未调用外部模型 API。
 
 ## T01 安装身份、目标绑定与设备状态
 

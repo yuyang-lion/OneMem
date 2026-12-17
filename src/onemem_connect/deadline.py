@@ -72,4 +72,3 @@ def request_deadline(
         yield effective
     finally:
         _REQUEST_DEADLINE.reset(token)
-

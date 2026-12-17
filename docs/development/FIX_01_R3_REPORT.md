@@ -53,7 +53,7 @@
 - `GrantsService` 新增 `GrantVerificationUnavailable` 作为“本地无法确认授权”的基类：
   - `GrantTargetUnavailable` 保留原有目标不可用语义。
   - `GrantDeadlineExceeded` 表示状态锁或提交栅栏超过整体期限。
-- 授权服务与策略层传递这两个临时不可核验异常，不把它们转换成 `AuthenticationError` 或 401。明确观察到撤销、到期、绑定变化时仍返回 401 并优先拒绝交付。
+- 授权服务与策略层传递这两个临时不可核验异常，不把它们转换成 `AuthenticationError` 或 401。读方在整体期限内完成本地复核并确认撤销、到期或绑定变化时返回 401；若远端回调先提交真实撤销，但随后查询跨过截止时间，当前请求无法在期限内完成本地复核时丢弃正文，可返回 `unavailable` 零条，下一次请求重新鉴权为 401。
 - `BootstrapService` 在任一次最终复核无法在期限内完成时丢弃已组装结果，返回 `unavailable`、空条目和空 `context_revision`。期限已到时不再等待记录读取事件。
 - 受限 HTTP 处理器在初始认证、工具调用、最终复核、交付栅栏和提交后写出前分别处理期限：
   - 初始认证锁超时返回 503，不误报凭据失效。

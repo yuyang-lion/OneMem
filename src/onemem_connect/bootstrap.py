@@ -13,6 +13,8 @@ tool handler or legacy profile path is reachable from this file.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -56,6 +58,26 @@ BOOTSTRAP_ELIGIBLE_TYPES = ("profile", "preference", "habit")
 BOOTSTRAP_COVERAGE_REASONS = ("review_required", "budget", "verification_incomplete")
 SOURCE_STATUS_ACTIVE = "active"
 SOURCE_STATUS_UNVERIFIABLE = "unverifiable"
+
+_BOOTSTRAP_EVENT_NAME: ContextVar[str] = ContextVar(
+    "onemem_bootstrap_event_name",
+    default="bootstrap.call",
+)
+
+
+@contextmanager
+def bootstrap_event_context(event_name: str):
+    if event_name not in ("bootstrap.call", "bootstrap.trial"):
+        raise ValueError("invalid bootstrap event name")
+    token = _BOOTSTRAP_EVENT_NAME.set(event_name)
+    try:
+        yield
+    finally:
+        _BOOTSTRAP_EVENT_NAME.reset(token)
+
+
+def current_bootstrap_event_name() -> str:
+    return _BOOTSTRAP_EVENT_NAME.get()
 
 _KEY_RE = re.compile(r"^[a-z][a-z0-9_-]*(?:\.[a-z0-9_-]+)*$")
 _ITEM_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
@@ -719,9 +741,19 @@ def _context_revision(
 
 
 def _response_bytes(payload: Mapping[str, Any]) -> int:
-    compact = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
-    pretty = json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
-    return max(len(compact), len(pretty))
+    content_text = json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False)
+    tool_result = {
+        "content": [{"type": "text", "text": content_text}],
+        "structuredContent": payload,
+    }
+    wire = json.dumps(tool_result, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    pretty = json.dumps(
+        tool_result,
+        ensure_ascii=False,
+        indent=2,
+        allow_nan=False,
+    ).encode("utf-8")
+    return max(len(wire), len(pretty))
 
 
 def unavailable_bootstrap_result() -> Dict[str, Any]:
@@ -957,7 +989,7 @@ class BootstrapService:
         return self._execute(
             context,
             max_chars,
-            "bootstrap.call",
+            current_bootstrap_event_name(),
             target_outage_returns_unavailable=True,
         )
 

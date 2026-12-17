@@ -73,6 +73,7 @@ class RuntimeHTTPSHarness:
             "origin": origin,
             "path": parsed.path,
             "has_auth": "Authorization" in request_headers,
+            "request_kind": request_headers.get("X-OneMem-Request-Kind"),
             "body": body or b"",
         })
         if parsed.path == "/memory-connect/v1/host" and origin in self.host_overrides:
@@ -715,6 +716,31 @@ class ConnectorGrantTrialTests(ClientTestBase):
             if call["path"] == "/memory-connect/mcp" and call["body"]
         ]
         self.assertEqual(methods, ["initialize", "tools/list", "tools/call"])
+        self.assertEqual(trial_calls[-1]["request_kind"], "trial")
+        detail = self.owner_service.device_detail(self.owner, registration.device_id)
+        codex_application = next(
+            item
+            for item in detail["applications"]
+            if item["grant_id"] == codex_grant.grant_id
+        )
+        self.assertIsNone(codex_application["last_agent_read_at"])
+        events = self.owner_service.events(self.owner)["events"]
+        self.assertEqual(
+            [
+                event["event"]
+                for event in events
+                if event["grant_id"] == codex_grant.grant_id
+            ].count("bootstrap.trial"),
+            1,
+        )
+        self.assertNotIn(
+            "bootstrap.call",
+            [
+                event["event"]
+                for event in events
+                if event["grant_id"] == codex_grant.grant_id
+            ],
+        )
         evidence = connector.evidence()
         self.assertEqual(sum(e["kind"] == "trial_succeeded" for e in evidence), 1)
         self.assertEqual(sum(e["kind"] == "model_adopted" for e in evidence), 0)

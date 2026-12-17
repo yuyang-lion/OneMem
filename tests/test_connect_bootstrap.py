@@ -840,10 +840,15 @@ class BootstrapExecutionTests(BootstrapTestBase):
         runtime = self.make_bootstrap_runtime()
         response = self.mcp_call(runtime, issued["app_token"])
         self.assertEqual(response.status, 200, response.raw)
-        result = response.data["result"]["structuredContent"]
-        content_text = response.data["result"]["content"][0]["text"]
+        tool_result = response.data["result"]
+        result = tool_result["structuredContent"]
+        content_text = tool_result["content"][0]["text"]
         self.assertLessEqual(len(content_text.encode("utf-8")), BOOTSTRAP_MAX_SERIALIZED_BYTES)
         self.assertLessEqual(len(json.dumps(result, ensure_ascii=False).encode("utf-8")), BOOTSTRAP_MAX_SERIALIZED_BYTES)
+        self.assertLessEqual(
+            len(json.dumps(tool_result, ensure_ascii=False).encode("utf-8")),
+            BOOTSTRAP_MAX_SERIALIZED_BYTES,
+        )
         self.assertEqual(result["status"], "partial")
         self.assertEqual(result["coverage"], {"complete": False, "reasons": ["budget"]})
         self.assertGreater(len(result["items"]), 0)

@@ -233,6 +233,7 @@ class RestrictedSession:
     _policy: RestrictedMCPPolicy = field(repr=False, compare=False)
     context: GrantAccessContext
     role: str = AccessRole.RESTRICTED_MCP
+    trial: bool = False
 
     def revalidate(self) -> None:
         self._policy.revalidate_session(self)
@@ -330,7 +331,12 @@ class RestrictedSession:
             if handler is None:
                 return _rpc_error(req_id, -32603, "Tool unavailable")
             try:
-                result = handler(self.context, arguments)
+                from .bootstrap import bootstrap_event_context
+
+                with bootstrap_event_context(
+                    "bootstrap.trial" if self.trial else "bootstrap.call"
+                ):
+                    result = handler(self.context, arguments)
             except PolicyFailure:
                 raise
             except Exception:
@@ -469,6 +475,22 @@ class ConnectRuntime:
                     return raw
             except Exception:
                 pass
+        client = getattr(handler, "client_address", None)
+        if isinstance(client, (tuple, list)) and client:
+            host = str(client[0])[:400]
+            port = client[1] if len(client) > 1 else None
+            if type(port) is int and not isinstance(port, bool) and 0 <= port <= 65535:
+                if ":" in host and not host.startswith("["):
+                    endpoint = "[%s]:%d" % (host, port)
+                else:
+                    endpoint = "%s:%d" % (host, port)
+                return ("https-peer:" + endpoint)[:512]
+            return "https-peer:" + host
+        return "http-transport"
+
+    def rate_source_for(self, handler: Any) -> str:
+        if self.source_resolver is not None:
+            return self.source_for(handler)
         client = getattr(handler, "client_address", None)
         if isinstance(client, (tuple, list)) and client:
             return "https-peer:" + str(client[0])[:500]

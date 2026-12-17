@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import base64
 import binascii
+from dataclasses import replace
 import datetime
 import difflib
 import errno
@@ -1317,6 +1318,23 @@ class SQLiteBackend:
             except self.driver.OperationalError:
                 self.fts = False  # FTS5/trigram unavailable -> LIKE fallback
             conn.commit()
+            application_id = int(conn.execute("PRAGMA application_id").fetchone()[0])
+            user_version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+            binding_changed = False
+            if application_id == 0:
+                application_id = secrets.randbelow(0x7FFFFFFE) + 1
+                conn.execute("PRAGMA application_id = %d" % application_id)
+                binding_changed = True
+            if user_version == 0:
+                user_version = secrets.randbelow(0x7FFFFFFE) + 1
+                conn.execute("PRAGMA user_version = %d" % user_version)
+                binding_changed = True
+            if binding_changed:
+                conn.commit()
+                try:
+                    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                except self.driver.DatabaseError:
+                    pass
         finally:
             conn.close()
 
@@ -4337,6 +4355,7 @@ class MCPHTTPHandler(BaseHTTPRequestHandler):
                 body=body,
                 headers=headers,
                 source=runtime.source_for(self),
+                rate_source=runtime.rate_source_for(self),
             ),
             defer_finalize=True,
         )
@@ -4390,6 +4409,8 @@ class MCPHTTPHandler(BaseHTTPRequestHandler):
             except Exception:
                 self._send_json(401, {"error": "unauthorized"}, no_store=True)
                 return
+            if headers.get("x-onemem-request-kind", "").strip().lower() == "trial":
+                session = replace(session, trial=True)
             body = self._read_body(limit=8192)
             if body is None:
                 self._send_json(413, {"error": "payload_too_large"}, no_store=True)

@@ -39,6 +39,7 @@ class ControlRequest:
     body: bytes = b""
     headers: Mapping[str, str] = field(default_factory=dict)
     source: str = "unknown"
+    rate_source: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -201,7 +202,12 @@ class ConnectControl:
             return ""
         return parts[1]
 
-    def _pairing_create(self, body: Dict[str, Any], source: str) -> ControlResponse:
+    def _pairing_create(
+        self,
+        body: Dict[str, Any],
+        source: str,
+        rate_source: Optional[str],
+    ) -> ControlResponse:
         allowed = {"device_label", "installation_id", "target_installation_id"}
         if set(body) - allowed:
             raise PairingFailure("invalid_request", 400)
@@ -214,16 +220,32 @@ class ConnectControl:
         if has_plain and has_target and body["installation_id"] != body["target_installation_id"]:
             raise PairingFailure("invalid_request", 400)
         installation_id = body["installation_id"] if has_plain else body["target_installation_id"]
-        operation = self._service.create_pairing(body["device_label"], installation_id, source)
+        operation = self._service.create_pairing(
+            body["device_label"],
+            installation_id,
+            source,
+            rate_source=rate_source,
+        )
         return self._json_response(operation.status, operation.body)
 
-    def _pairing_exchange(self, body: Dict[str, Any], headers: Mapping[str, str], source: str) -> ControlResponse:
+    def _pairing_exchange(
+        self,
+        body: Dict[str, Any],
+        headers: Mapping[str, str],
+        source: str,
+        rate_source: Optional[str],
+    ) -> ControlResponse:
         if set(body) != {"request_id"}:
             raise PairingFailure("invalid_request", 400, self._safe_request_id(body.get("request_id")))
         request_id = self._safe_request_id(body.get("request_id"))
         if request_id is None:
             raise PairingFailure("invalid_request", 400)
-        operation = self._service.exchange_pairing(request_id, self._bearer_token(headers), source)
+        operation = self._service.exchange_pairing(
+            request_id,
+            self._bearer_token(headers),
+            source,
+            rate_source=rate_source,
+        )
         return self._json_response(operation.status, operation.body)
 
     def _grant_create(self, body: Dict[str, Any], headers: Mapping[str, str]) -> ControlResponse:
@@ -267,7 +289,13 @@ class ConnectControl:
             on_send=delivery_guard,
         )
 
-    def _request_cancel(self, body: Dict[str, Any], headers: Mapping[str, str], source: str) -> ControlResponse:
+    def _request_cancel(
+        self,
+        body: Dict[str, Any],
+        headers: Mapping[str, str],
+        source: str,
+        rate_source: Optional[str],
+    ) -> ControlResponse:
         if self._grants is not None and "claim_code" in body:
             if set(body) != {"request_id", "claim_code"}:
                 raise GrantFailure("invalid_request", 400, self._safe_request_id(body.get("request_id")))
@@ -281,7 +309,12 @@ class ConnectControl:
         request_id = self._safe_request_id(body.get("request_id"))
         if request_id is None:
             raise PairingFailure("invalid_request", 400)
-        self._service.cancel_pairing(request_id, self._bearer_token(headers), source)
+        self._service.cancel_pairing(
+            request_id,
+            self._bearer_token(headers),
+            source,
+            rate_source=rate_source,
+        )
         return self._empty_response(204)
 
     def handle(self, request: ControlRequest, *, defer_finalize: bool = False) -> ControlResponse:
@@ -321,14 +354,24 @@ class ConnectControl:
             body = self._parse_body(request.body)
             safe_request_id = self._safe_request_id(body.get("request_id"))
             if path == BASE_PATH + "/pairings":
-                return self._pairing_create(body, request.source)
+                return self._pairing_create(body, request.source, request.rate_source)
             if path == BASE_PATH + "/pairings/exchange":
-                return self._pairing_exchange(body, headers, request.source)
+                return self._pairing_exchange(
+                    body,
+                    headers,
+                    request.source,
+                    request.rate_source,
+                )
             if path == BASE_PATH + "/grants":
                 return self._grant_create(body, headers)
             if path == BASE_PATH + "/grants/exchange":
                 return self._grant_exchange(body, headers)
-            return self._request_cancel(body, headers, request.source)
+            return self._request_cancel(
+                body,
+                headers,
+                request.source,
+                request.rate_source,
+            )
         except (PairingFailure, GrantFailure) as failure:
             return self._error(
                 failure.status,

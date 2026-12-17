@@ -395,10 +395,20 @@ class PairingService:
                 return candidate
         raise PairingFailure("code_generation_failed", 503)
 
-    def create_pairing(self, device_label: str, installation_id: str, source: str) -> PairingOperation:
+    def create_pairing(
+        self,
+        device_label: str,
+        installation_id: str,
+        source: str,
+        *,
+        rate_source: Optional[str] = None,
+    ) -> PairingOperation:
         label = _validate_label(device_label)
         supplied_target = _validate_installation_id(installation_id)
         source_digest = self._source_digest(_validate_source(source))
+        rate_digest = self._source_digest(
+            _validate_source(source if rate_source is None else rate_source)
+        )
 
         def change(state: Dict[str, Any], epoch: int, now: datetime) -> PairingOperation:
             if not hmac.compare_digest(supplied_target, state["installation"]["installation_id"]):
@@ -406,7 +416,7 @@ class PairingService:
             requests = state["requests"]
             self._take_rate_slot(
                 requests,
-                "create:" + source_digest,
+                "create:" + rate_digest,
                 now,
                 PAIRING_CREATE_LIMIT,
                 timedelta(seconds=PAIRING_RATE_WINDOW_SECONDS),
@@ -436,6 +446,7 @@ class PairingService:
                 "binding_version": target["binding_version"],
                 "device_label": label,
                 "source_digest": source_digest,
+                "rate_source_digest": rate_digest,
                 "user_code_digest": user_code_digest,
                 "device_code_digest": self._device_digest(device_code),
                 "status": "pending",
@@ -480,15 +491,27 @@ class PairingService:
             return False
         stored_digest = record.get("device_code_digest")
         stored_source = record.get("source_digest")
+        stored_rate_source = record.get("rate_source_digest", stored_source)
         if type(stored_digest) is not str or type(stored_source) is not str:
             return False
+        if type(stored_rate_source) is not str:
+            return False
         code_ok = hmac.compare_digest(stored_digest, digest)
-        source_ok = hmac.compare_digest(stored_source, source_digest)
+        source_ok = hmac.compare_digest(stored_rate_source, source_digest)
         return code_ok and source_ok
 
-    def exchange_pairing(self, request_id: str, device_code: str, source: str) -> PairingOperation:
+    def exchange_pairing(
+        self,
+        request_id: str,
+        device_code: str,
+        source: str,
+        *,
+        rate_source: Optional[str] = None,
+    ) -> PairingOperation:
         request_id = _validate_request_id(request_id)
-        source_digest = self._source_digest(_validate_source(source))
+        source_digest = self._source_digest(
+            _validate_source(source if rate_source is None else rate_source)
+        )
         candidate_code = device_code if type(device_code) is str and len(device_code) <= 4096 else ""
         supplied_digest = self._device_digest(candidate_code)
 
@@ -531,7 +554,6 @@ class PairingService:
                     retry = max(1, math.ceil((next_allowed - now).total_seconds()))
                     raise PairingFailure("rate_limited", 429, request_id, retry_after=retry)
             record["last_polled_at"] = _format_time(now)
-            record["updated_epoch"] = new_epoch
             if status == "pending":
                 return PairingOperation(202, {"request_id": request_id, "status": "pending"})
             label = _validate_label(record.get("device_label"))
@@ -558,9 +580,18 @@ class PairingService:
             target_request_id=request_id,
         )
 
-    def cancel_pairing(self, request_id: str, device_code: str, source: str) -> PairingOperation:
+    def cancel_pairing(
+        self,
+        request_id: str,
+        device_code: str,
+        source: str,
+        *,
+        rate_source: Optional[str] = None,
+    ) -> PairingOperation:
         request_id = _validate_request_id(request_id)
-        source_digest = self._source_digest(_validate_source(source))
+        source_digest = self._source_digest(
+            _validate_source(source if rate_source is None else rate_source)
+        )
         candidate_code = device_code if type(device_code) is str and len(device_code) <= 4096 else ""
         supplied_digest = self._device_digest(candidate_code)
 

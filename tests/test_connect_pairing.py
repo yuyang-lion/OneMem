@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,6 +24,7 @@ from connect_continuity_helpers import FileContinuityWitness
 from onemem_connect import (  # noqa: E402
     AuthenticationError,
     ConnectControl,
+    ConnectRuntime,
     DeviceRevoked,
     InMemoryTransport,
     OwnerAuthorizationError,
@@ -183,6 +185,56 @@ class PairingTestBase(unittest.TestCase):
 
 
 class DiscoveryAndTransportTests(PairingTestBase):
+    def test_default_peer_source_separates_ports_while_rate_limit_uses_host(self):
+        runtime = ConnectRuntime()
+        first_peer = SimpleNamespace(client_address=("192.0.2.10", 41001))
+        second_peer = SimpleNamespace(client_address=("192.0.2.10", 41002))
+        first_source = runtime.source_for(first_peer)
+        second_source = runtime.source_for(second_peer)
+        self.assertNotEqual(first_source, second_source)
+        self.assertEqual(
+            runtime.rate_source_for(first_peer),
+            runtime.rate_source_for(second_peer),
+        )
+        rate_source = runtime.rate_source_for(first_peer)
+        installation_id = self.store.read().installation.installation_id
+        first = self.service.create_pairing(
+            "设备 A",
+            installation_id,
+            first_source,
+            rate_source=rate_source,
+        )
+        self.approve(first.body["request_id"], first.body["user_code"])
+        second = self.service.create_pairing(
+            "设备 B",
+            installation_id,
+            second_source,
+            rate_source=rate_source,
+        )
+        self.assertEqual(
+            self.raw_state()["requests"][first.body["request_id"]]["status"],
+            "approved",
+        )
+        for index in range(2, 6):
+            self.service.create_pairing(
+                "设备 %d" % index,
+                installation_id,
+                "https-peer:192.0.2.10:%d" % (41000 + index),
+                rate_source=rate_source,
+            )
+        with self.assertRaises(PairingFailure) as limited:
+            self.service.create_pairing(
+                "设备 7",
+                installation_id,
+                "https-peer:192.0.2.10:41007",
+                rate_source=rate_source,
+            )
+        self.assertEqual(
+            (limited.exception.status, limited.exception.code),
+            (429, "rate_limited"),
+        )
+        self.assertEqual(second.status, 201)
+
     def test_control_is_disabled_by_default_and_host_discovery_is_minimal(self):
         disabled = InMemoryTransport(ConnectControl(self.service), default_source="synthetic-disabled")
         response = disabled.request("GET", BASE + "/host")
@@ -694,7 +746,7 @@ class PairingFlowTests(PairingTestBase):
                 self.assert_error(response, 400, "invalid_request", created["request_id"])
         self.assertEqual((self.store.state_path.read_bytes(), self.store.anchor_path.read_bytes()), before)
 
-    def test_owner_decision_with_stale_preview_epoch_returns_409(self):
+    def test_normal_poll_does_not_invalidate_pending_preview_epoch(self):
         created = self.create(source="synthetic-preview-epoch")
         preview = self.service.owner_pending(self.owner)[0]
         self.clock.advance(seconds=5)
@@ -706,12 +758,29 @@ class PairingFlowTests(PairingTestBase):
             source="synthetic-preview-epoch",
         )
         self.assertEqual(pending.status, 202)
-        with self.assertRaises(PairingFailure) as conflict:
-            self.approve(created["request_id"], created["user_code"], expected_epoch=preview.epoch)
-        self.assertEqual((conflict.exception.status, conflict.exception.code), (409, "state_conflict"))
-        self.assertEqual(self.raw_state()["requests"][created["request_id"]]["status"], "pending")
-        approved = self.approve(created["request_id"], created["user_code"], expected_epoch=self.store.read().epoch)
+        approved = self.approve(
+            created["request_id"],
+            created["user_code"],
+            expected_epoch=preview.epoch,
+        )
         self.assertEqual(approved.status, "approved")
+
+        replacement = self.create(source="synthetic-preview-epoch")
+        replacement_view = [
+            view for view in self.service.owner_pending(self.owner)
+            if view.request_id == replacement["request_id"]
+        ][0]
+        self.create(source="synthetic-preview-epoch")
+        with self.assertRaises(PairingFailure) as conflict:
+            self.approve(
+                replacement["request_id"],
+                replacement["user_code"],
+                expected_epoch=replacement_view.epoch,
+            )
+        self.assertEqual(
+            (conflict.exception.status, conflict.exception.code),
+            (409, "state_conflict"),
+        )
 
     def test_device_credentials_and_pairing_redemption_codes_are_not_interchangeable(self):
         first = self.create(source="synthetic-purpose-first")

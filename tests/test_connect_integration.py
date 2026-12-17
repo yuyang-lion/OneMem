@@ -1036,6 +1036,19 @@ class SQLiteIntegrationTests(IntegrationBase):
             )
         )
         self.assertEqual(d1.status()["evidence_counts"]["model_adopted"], 1)
+        application_call = d1.relay_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 12,
+                "method": "tools/call",
+                "params": {"name": "memory_bootstrap", "arguments": {}},
+            },
+            app_instance_id="inst-codex-a",
+        )
+        self.assertEqual(
+            application_call["result"]["structuredContent"]["status"],
+            "ready",
+        )
 
         # A trusted owner trial is recorded separately from an application call.
         owner_trial = host.console.expect(

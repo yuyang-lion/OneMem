@@ -1831,18 +1831,27 @@ class Connector:
         instance._relay_app_instance = connection["app_instance_id"]
         return instance
 
-    def _mcp_post(self, app_instance_id: str, message: Mapping[str, Any]) -> Any:
+    def _mcp_post(
+        self,
+        app_instance_id: str,
+        message: Mapping[str, Any],
+        *,
+        request_kind: Optional[str] = None,
+    ) -> Any:
         device, _device_token = self._require_registered()
         app_token = self._app_token(app_instance_id)
         if not app_token:
             raise ConnectorFailure("authorization_required", status=409)
         self._verify_pinned(device)
         url = device["origin"].rstrip("/") + "/memory-connect/mcp"
+        request_headers = self._headers(app_token)
+        if request_kind == "trial":
+            request_headers["X-OneMem-Request-Kind"] = "trial"
         try:
             response = self.transport.request(
                 "POST",
                 url,
-                headers=self._headers(app_token),
+                headers=request_headers,
                 body=_json_bytes(dict(message)),
                 timeout=self._timeout,
             )
@@ -1943,7 +1952,7 @@ class Connector:
             "id": self._rpc_id,
             "method": "tools/call",
             "params": {"name": "memory_bootstrap", "arguments": arguments},
-        })
+        }, request_kind="trial")
         if not isinstance(called, dict) or not isinstance(called.get("result"), dict):
             raise ConnectorFailure("invalid_response", status=503)
         result = called["result"]

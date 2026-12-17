@@ -59,8 +59,11 @@ def sqlite_target_identity(path: Any, scope: str = "global") -> TargetIdentity:
     """Resolve the physical identity of an existing SQLite file.
 
     The identity combines the canonical path with the opened file's device,
-    inode and (where available) creation time.  A missing, unreadable or
-    non-regular file yields :class:`TargetIdentityUnavailable`; nothing is
+    inode, creation time and persistent SQLite database-generation words
+    stored in the standard ``user_version`` and ``application_id`` header
+    fields.  Ordinary row updates leave those words unchanged, while logging
+    another database over the same inode replaces them.  A missing, unreadable
+    or non-regular file yields :class:`TargetIdentityUnavailable`; nothing is
     created or repaired.
     """
 
@@ -80,6 +83,19 @@ def sqlite_target_identity(path: Any, scope: str = "global") -> TargetIdentity:
         raise TargetIdentityUnavailable() from None
     try:
         info = os.fstat(descriptor)
+        try:
+            os.lseek(descriptor, 0, os.SEEK_SET)
+            header_parts = []
+            remaining = 100
+            while remaining:
+                chunk = os.read(descriptor, remaining)
+                if not chunk:
+                    break
+                header_parts.append(chunk)
+                remaining -= len(chunk)
+            header = b"".join(header_parts)
+        except OSError:
+            raise TargetIdentityUnavailable() from None
     except OSError:
         raise TargetIdentityUnavailable() from None
     finally:
@@ -90,6 +106,11 @@ def sqlite_target_identity(path: Any, scope: str = "global") -> TargetIdentity:
     if not stat.S_ISREG(info.st_mode):
         raise TargetIdentityUnavailable()
     parts = ["sqlite-file:" + str(resolved), "dev=%d" % info.st_dev, "ino=%d" % info.st_ino]
+    if len(header) >= 100 and header[:16] == b"SQLite format 3\x00":
+        parts.append("user_version=" + header[60:64].hex())
+        parts.append("application_id=" + header[68:72].hex())
+    else:
+        parts.append("binding=unrecognized")
     birth = getattr(info, "st_birthtime_ns", None)
     if isinstance(birth, int) and birth > 0:
         parts.append("btime=%d" % birth)

@@ -450,6 +450,8 @@ class TargetIdentityTests(SQLiteTestBase):
         self.assertEqual(first.scope, "global")
         self.assertIn("ino=", first.physical_id)
         self.assertIn("dev=", first.physical_id)
+        self.assertIn("application_id=", first.physical_id)
+        self.assertIn("user_version=", first.physical_id)
 
         self.seed_doc("d1", "preference", "global", "回复语言", "优先使用中文。")
         after_write = sqlite_target_identity(self.db_path, "global")
@@ -1511,6 +1513,56 @@ class OutageAndReplacementTests(SQLiteTestBase):
             expected_epoch=pending_preview.epoch,
         )
         self.assertEqual(approved.status, "approved")
+
+    def test_in_place_backup_restore_changes_generation_and_revokes_old_credentials(self):
+        token, issued, runtime, ids = self._issue_baseline_grant()
+        pending = self.create_grant_request(token, "inst-inplace-pending", "Claude Code")
+        pending_preview = self.grants.owner_preview(
+            self.owner,
+            pending["request_id"],
+            item_ids=ids,
+        )
+        before_identity = sqlite_target_identity(self.db_path, "global")
+
+        replacement = self.root / "in-place-replacement.db"
+        self.backend_for(replacement)
+        self.seed_doc(
+            "doc-replacement",
+            "preference",
+            "global",
+            "替换库",
+            "IN-PLACE-REPLACEMENT。",
+            path=replacement,
+        )
+        with closing(sqlite3.connect(replacement)) as source_db, closing(
+            sqlite3.connect(self.db_path)
+        ) as target_db:
+            source_db.backup(target_db)
+
+        after_identity = sqlite_target_identity(self.db_path, "global")
+        self.assertNotEqual(after_identity.physical_id, before_identity.physical_id)
+        with self.assertRaises(TargetReplaced):
+            self.store.read_verified()
+        rejected = self.mcp_call(runtime, issued["app_token"])
+        self.assertEqual(rejected.status, 401)
+        self.assertEqual(rejected.data, {"error": "unauthorized"})
+        self.assertNotIn("IN-PLACE-REPLACEMENT", rejected.raw)
+        self.assertNotIn("OUTAGE-P1", rejected.raw)
+        with self.assertRaises(GrantFailure) as approval_failure:
+            self.grants.owner_decide(
+                self.owner,
+                pending["request_id"],
+                "approve",
+                item_ids=ids,
+                manifest_version=pending_preview.manifest_version,
+                preview_version=pending_preview.preview_version,
+                duration_hours=24,
+                expected_epoch=pending_preview.epoch,
+            )
+        self.assertEqual(approval_failure.exception.status, 409)
+        with self.assertRaises(GrantFailure) as trial_failure:
+            self.owner_service.trial_grant(self.owner, issued["grant_id"])
+        self.assertIn(trial_failure.exception.status, (409, 503))
 
     def test_same_path_replacement_fails_closed_and_requires_owner_rebind(self):
         token, issued, runtime, ids = self._issue_baseline_grant()

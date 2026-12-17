@@ -114,4 +114,3 @@ class FileContinuityWitness:
             if current is None or epoch > current:
                 epochs[state_id] = epoch
                 self._write_unlocked(epochs)
-

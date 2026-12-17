@@ -1,6 +1,7 @@
 """Synthetic tests for the private B1 connection state package (T01)."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -24,6 +25,7 @@ from onemem_connect.deadline import request_deadline  # noqa: E402
 from onemem_connect import (  # noqa: E402
     AlreadyInitialized,
     AuthenticationError,
+    ContinuityWitness,
     DEVICE_LIFETIME,
     DeviceExpired,
     DeviceNotFound,
@@ -1524,6 +1526,250 @@ print(json.dumps(outcome))
             )
         )
         self.assertEqual(reopened.authenticate_device(TOKEN_A).device_id, registered.device_id)
+
+    def test_physical_installation_aliases_share_one_witness_namespace(self):
+        witness = FileContinuityWitness(self.root / "alias-witness.json")
+        store = self._track(
+            StateStore(
+                self.private,
+                anchor_dir=self.anchor,
+                clock=self.clock,
+                target_provider=self.provider,
+                continuity_witness=witness,
+            )
+        )
+        original = store.initialize()
+        alias = self.root / "PRIVATE"
+        if not alias.exists() or not alias.samefile(store.private_dir):
+            self.skipTest("requires a case-insensitive filesystem")
+        peer = self._track(
+            StateStore(
+                alias,
+                anchor_dir=self.anchor,
+                clock=self.clock,
+                target_provider=self.provider,
+                continuity_witness=FileContinuityWitness(self.root / "alias-witness.json"),
+            )
+        )
+        fresh = peer.reset_for_recovery(confirm_rebind=True)
+        self.assertNotEqual(fresh.state_id, original.state_id)
+        self.assertEqual(
+            witness.observe(store._continuity_key),
+            (fresh.state_id, fresh.epoch),
+        )
+
+    def test_copied_authority_record_does_not_bind_to_another_installation(self):
+        witness = FileContinuityWitness(self.root / "binding-witness.json")
+        first = self._track(
+            StateStore(
+                self.root / "private-a",
+                anchor_dir=self.root / "anchor-a",
+                clock=self.clock,
+                target_provider=self.provider,
+                continuity_witness=witness,
+            )
+        )
+        first.initialize()
+        first_key = first._continuity_key
+        copied_authority = first.service_path.read_bytes()
+        first.close()
+
+        second_private = self.root / "private-b"
+        second_anchor = self.root / "anchor-b"
+        second = self._track(
+            StateStore(
+                second_private,
+                anchor_dir=second_anchor,
+                clock=self.clock,
+                target_provider=self.provider,
+                continuity_witness=FileContinuityWitness(self.root / "binding-witness.json"),
+            )
+        )
+        second.initialize()
+        self.assertNotEqual(second._continuity_key, first_key)
+        second.close()
+        second.service_path.write_bytes(copied_authority)
+        os.chmod(second.service_path, 0o600)
+        before = (second.state_path.read_bytes(), second.anchor_path.read_bytes())
+
+        copied = self._track(
+            StateStore(
+                second_private,
+                anchor_dir=second_anchor,
+                clock=self.clock,
+                target_provider=self.provider,
+                continuity_witness=FileContinuityWitness(self.root / "binding-witness.json"),
+            )
+        )
+        with self.assertRaises(ServiceOwnershipUnavailable):
+            copied.read()
+        self.assertEqual(
+            (second.state_path.read_bytes(), second.anchor_path.read_bytes()),
+            before,
+        )
+
+    @unittest.skipUnless(hasattr(os, "fork"), "requires POSIX fork")
+    def test_forked_process_cannot_use_or_release_inherited_service_lease(self):
+        store = self._track(
+            StateStore(
+                self.private,
+                anchor_dir=self.anchor,
+                clock=self.clock,
+                target_provider=self.provider,
+            )
+        )
+        original = store.initialize()
+        before = (
+            store.service_path.read_bytes(),
+            store.state_path.read_bytes(),
+            store.anchor_path.read_bytes(),
+        )
+
+        pid = os.fork()
+        if pid == 0:
+            try:
+                store.reset_for_recovery(confirm_rebind=True)
+            except ServiceOwnershipUnavailable:
+                os._exit(0)
+            except BaseException:
+                os._exit(2)
+            os._exit(1)
+        self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), 0)
+        self.assertEqual(
+            (
+                store.service_path.read_bytes(),
+                store.state_path.read_bytes(),
+                store.anchor_path.read_bytes(),
+            ),
+            before,
+        )
+        self.assertEqual(store.read().state_id, original.state_id)
+
+        pid = os.fork()
+        if pid == 0:
+            child_store = StateStore(
+                self.private,
+                anchor_dir=self.anchor,
+                clock=self.clock,
+                target_provider=self.provider,
+            )
+            try:
+                child_store.reset_for_recovery(confirm_rebind=True)
+                exit_code = 1
+            except ServiceOwnershipUnavailable:
+                exit_code = 0
+            except BaseException:
+                exit_code = 2
+            finally:
+                child_store.close()
+            os._exit(exit_code)
+        self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), 0)
+        self.assertEqual(store.read().state_id, original.state_id)
+
+        pid = os.fork()
+        if pid == 0:
+            try:
+                store.close()
+                os._exit(0)
+            except BaseException:
+                os._exit(2)
+        self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), 0)
+        self.assertEqual(store.read().state_id, original.state_id)
+
+        store.close()
+        recovered = self._track(
+            StateStore(
+                self.private,
+                anchor_dir=self.anchor,
+                clock=self.clock,
+                target_provider=self.provider,
+                continuity_witness=ProcessContinuityWitness(),
+            )
+        )
+        fresh = recovered.reset_for_recovery(confirm_rebind=True)
+        self.assertNotEqual(fresh.state_id, original.state_id)
+
+    def test_concurrent_readers_share_service_lease_without_spurious_loss(self):
+        first = self._track(
+            StateStore(
+                self.private,
+                anchor_dir=self.anchor,
+                clock=self.clock,
+                target_provider=self.provider,
+            )
+        )
+        initial = first.initialize()
+        second = self._track(
+            StateStore(
+                self.private,
+                anchor_dir=self.anchor,
+                clock=self.clock,
+                target_provider=self.provider,
+            )
+        )
+        self.assertEqual(second.read().state_id, initial.state_id)
+        before = first.service_path.read_bytes()
+        start = threading.Barrier(2)
+
+        def read_many(store):
+            start.wait(5)
+            for _ in range(500):
+                self.assertEqual(store.read().state_id, initial.state_id)
+            return True
+
+        with ThreadPoolExecutor(2) as pool:
+            self.assertEqual(list(pool.map(read_many, (first, second))), [True, True])
+        self.assertEqual(first.service_path.read_bytes(), before)
+        self.assertEqual(first.read().state_id, initial.state_id)
+        self.assertEqual(second.read().state_id, initial.state_id)
+
+    def test_shared_witness_without_stable_identity_is_rejected_before_write(self):
+        class MissingAuthority(ContinuityWitness):
+            def observe(self, installation_key):
+                return None
+
+            def advance(self, installation_key, state_id, epoch):
+                return None
+
+            def replace(self, installation_key, state_id, epoch):
+                return None
+
+        store = self._track(
+            StateStore(
+                self.private,
+                anchor_dir=self.anchor,
+                clock=self.clock,
+                target_provider=self.provider,
+                continuity_witness=MissingAuthority(),
+            )
+        )
+        with self.assertRaises(ServiceOwnershipUnavailable):
+            store.initialize()
+        self.assertFalse(store.service_path.exists())
+        self.assertFalse(store.state_path.exists())
+        self.assertFalse(store.anchor_path.exists())
+
+    def test_live_authority_permissions_are_checked_on_every_operation(self):
+        store = self._track(
+            StateStore(
+                self.private,
+                anchor_dir=self.anchor,
+                clock=self.clock,
+                target_provider=self.provider,
+            )
+        )
+        snapshot = store.initialize()
+        store.register_device(snapshot.epoch, label="权限测试", token=TOKEN_A)
+        before = (store.state_path.read_bytes(), store.anchor_path.read_bytes())
+        os.chmod(store.service_path, 0o640)
+        with self.assertRaises(ServiceOwnershipUnavailable):
+            store.read()
+        with self.assertRaises(ServiceOwnershipUnavailable):
+            store.commit_delivery(lambda current: current.epoch)
+        self.assertEqual(
+            (store.state_path.read_bytes(), store.anchor_path.read_bytes()),
+            before,
+        )
 
 
 class PackagingManifestTests(unittest.TestCase):

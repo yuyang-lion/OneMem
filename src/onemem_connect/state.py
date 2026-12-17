@@ -59,7 +59,7 @@ TARGET_BACKENDS = frozenset({"sqlite", "weknora"})
 
 _ANCHOR_FORMAT = "onemem-connect-rollback-anchor"
 _SERVICE_AUTHORITY_FORMAT = "onemem-connect-service-authority"
-_SERVICE_AUTHORITY_VERSION = 1
+_SERVICE_AUTHORITY_VERSION = 2
 _STATE_FILENAME = "connect-state.json"
 _LOCK_FILENAME = "connect-state.lock"
 _ANCHOR_FILENAME = "rollback-anchor.json"
@@ -67,6 +67,7 @@ _SERVICE_FILENAME = "connect-service-authority.json"
 _IDENTIFIER_RE = re.compile(r"^(?:ins|tgt|dev|sta)_[A-Za-z0-9_-]{20,100}$")
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 _TOKEN_DIGEST_RE = re.compile(r"^sha256-v1:[0-9a-f]{64}$")
+_BINDING_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 
 
 class ConnectStateError(Exception):
@@ -234,11 +235,12 @@ class ContinuityWitness:
 
         Implementations reused by multiple processes must override this
         method with an identifier derived from their protected backing store.
-        The fallback binds one in-process object only and therefore fails
-        closed when a separate process tries to reuse the installation.
+        There is deliberately no object-id fallback: Python object addresses
+        can be reused after collection and cannot establish a durable shared
+        witness identity.
         """
 
-        return "object:%x" % id(self)
+        raise NotImplementedError("shared continuity witness requires a stable authority_id")
 
 
 class ProcessContinuityWitness(ContinuityWitness):
@@ -250,10 +252,20 @@ class ProcessContinuityWitness(ContinuityWitness):
     """
 
     def __init__(self) -> None:
+        self._pid = os.getpid()
         self._lock = threading.Lock()
         self._current: Dict[str, Tuple[str, int]] = {}
 
+    def _reset_if_forked(self) -> None:
+        if self._pid == os.getpid():
+            return
+        # Never acquire a lock inherited while another parent thread held it.
+        self._lock = threading.Lock()
+        self._current = {}
+        self._pid = os.getpid()
+
     def observe(self, installation_key: str) -> Optional[Tuple[str, int]]:
+        self._reset_if_forked()
         with self._lock:
             return self._current.get(installation_key)
 
@@ -272,6 +284,7 @@ class ProcessContinuityWitness(ContinuityWitness):
 
     def advance(self, installation_key: str, state_id: str, epoch: int) -> None:
         self._validate(installation_key, state_id, epoch)
+        self._reset_if_forked()
         with self._lock:
             current = self._current.get(installation_key)
             if current is not None and current[0] != state_id:
@@ -283,12 +296,14 @@ class ProcessContinuityWitness(ContinuityWitness):
 
     def replace(self, installation_key: str, state_id: str, epoch: int) -> None:
         self._validate(installation_key, state_id, epoch)
+        self._reset_if_forked()
         with self._lock:
             self._current[installation_key] = (state_id, epoch)
 
     def forget(self, installation_key: str) -> None:
         """Forget a stopped service; reopening must prove continuity again."""
 
+        self._reset_if_forked()
         with self._lock:
             self._current.pop(installation_key, None)
 
@@ -338,6 +353,8 @@ class _InstallationServiceLease:
         mode: str,
         witness_id: Optional[str],
         authority_id: str,
+        installation_binding: str,
+        continuity_key: str,
         record_bytes: bytes,
         identity: Tuple[int, int],
         witness: Optional[ContinuityWitness] = None,
@@ -347,10 +364,14 @@ class _InstallationServiceLease:
         self.mode = mode
         self.witness_id = witness_id
         self.authority_id = authority_id
+        self.installation_binding = installation_binding
+        self.continuity_key = continuity_key
         self.record_bytes = record_bytes
         self.identity = identity
         self.witness = witness
         self.invalidated = False
+        self.owner_pid = os.getpid()
+        self._io_lock = threading.Lock()
 
     def close(self) -> None:
         if self.descriptor < 0:
@@ -363,14 +384,35 @@ class _InstallationServiceLease:
         self.descriptor = -1
 
 
-_SERVICE_LEASES_LOCK = threading.Lock()
+_SERVICE_LEASES_LOCK = threading.RLock()
 _SERVICE_LEASES: Dict[Tuple[str, str], _InstallationServiceLease] = {}
+
+
+def _reset_service_registry_after_fork() -> None:
+    global _SERVICE_LEASES_LOCK, _SERVICE_LEASES
+    _SERVICE_LEASES_LOCK = threading.RLock()
+    _SERVICE_LEASES = {}
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_service_registry_after_fork)
 
 
 def _release_service_lease(
     key: Tuple[str, str],
     lease: _InstallationServiceLease,
 ) -> None:
+    if os.getpid() != lease.owner_pid:
+        # A fork inherits the descriptor and finalizer.  Close this process's
+        # duplicate without issuing LOCK_UN, which would release the parent's
+        # shared open-file-description lock.
+        if lease.descriptor >= 0:
+            try:
+                os.close(lease.descriptor)
+            except OSError:
+                pass
+            lease.descriptor = -1
+        return
     try:
         with _SERVICE_LEASES_LOCK:
             lease.references -= 1
@@ -379,7 +421,7 @@ def _release_service_lease(
             if key[1] == "process" and lease.witness is not None:
                 forget = getattr(lease.witness, "forget", None)
                 if callable(forget):
-                    forget(key[0])
+                    forget(lease.continuity_key)
             if _SERVICE_LEASES.get(key) is lease:
                 _SERVICE_LEASES.pop(key, None)
             lease.close()
@@ -746,7 +788,14 @@ def _validate_service_authority(record: Any) -> Dict[str, Any]:
         raise UnsupportedStateVersion()
     _require_exact_keys(
         record,
-        ("format", "version", "mode", "witness_id", "authority_id"),
+        (
+            "format",
+            "version",
+            "mode",
+            "witness_id",
+            "installation_binding",
+            "authority_id",
+        ),
     )
     if record["format"] != _SERVICE_AUTHORITY_FORMAT:
         raise StateCorrupt()
@@ -761,6 +810,9 @@ def _validate_service_authority(record: Any) -> Dict[str, Any]:
         _validate_plain_text(witness_id, 512, StateCorrupt)
     authority_id = _validate_plain_text(record["authority_id"], 128, StateCorrupt)
     if not authority_id.startswith("authority_"):
+        raise StateCorrupt()
+    installation_binding = record["installation_binding"]
+    if type(installation_binding) is not str or not _BINDING_RE.fullmatch(installation_binding):
         raise StateCorrupt()
     return record
 
@@ -897,12 +949,7 @@ class StateStore:
             self._continuity_witness,
             ProcessContinuityWitness,
         )
-        namespace = hashlib.sha256()
-        namespace.update(b"onemem-continuity-space-v1\x00")
-        namespace.update(str(private_resolved).encode("utf-8"))
-        namespace.update(b"\x00")
-        namespace.update(str(anchor_resolved).encode("utf-8"))
-        self._continuity_key = "sha256:" + namespace.hexdigest()
+        self._continuity_key: Optional[str] = None
         self.state_path = self.private_dir / _STATE_FILENAME
         self.lock_path = self.private_dir / _LOCK_FILENAME
         self.anchor_path = self.anchor_dir / _ANCHOR_FILENAME
@@ -911,6 +958,7 @@ class StateStore:
         self._service_finalizer: Any = None
         self._service_state_lock = threading.Lock()
         self._service_compromised = False
+        self._service_pid: Optional[int] = None
 
     def _now(self, value: Optional[datetime] = None) -> datetime:
         return normalize_utc(self._clock() if value is None else value)
@@ -922,6 +970,32 @@ class StateStore:
 
     def _service_mode(self) -> str:
         return "process" if self._process_local_service else "shared"
+
+    def _installation_binding(self) -> str:
+        private_info = self._check_private_dir(self.private_dir, StateRecoveryRequired)
+        anchor_info = self._check_private_dir(self.anchor_dir, StateRecoveryRequired)
+        digest = hashlib.sha256()
+        digest.update(b"onemem-installation-binding-v1\x00")
+        if os.name != "nt" and (private_info.st_ino or anchor_info.st_ino):
+            values = (
+                private_info.st_dev,
+                private_info.st_ino,
+                anchor_info.st_dev,
+                anchor_info.st_ino,
+            )
+            digest.update(b"stat\x00")
+            for value in values:
+                digest.update(str(value).encode("ascii"))
+                digest.update(b"\x00")
+        else:
+            private_path = os.path.normcase(os.path.realpath(str(self.private_dir)))
+            anchor_path = os.path.normcase(os.path.realpath(str(self.anchor_dir)))
+            digest.update(b"path\x00")
+            digest.update(private_path.encode("utf-8"))
+            digest.update(b"\x00")
+            digest.update(anchor_path.encode("utf-8"))
+            digest.update(b"\x00")
+        return "sha256:" + digest.hexdigest()
 
     def _witness_authority_id(self) -> Optional[str]:
         if self._process_local_service:
@@ -952,24 +1026,46 @@ class StateStore:
         return info
 
     @staticmethod
-    def _read_service_descriptor(descriptor: int) -> bytes:
-        try:
-            os.lseek(descriptor, 0, os.SEEK_SET)
-        except OSError:
-            raise StateCorrupt() from None
+    def _read_service_descriptor(
+        descriptor: int,
+        io_lock: Optional[threading.Lock] = None,
+    ) -> bytes:
         chunks = []
         total = 0
-        while True:
-            try:
-                chunk = os.read(descriptor, 4096)
-            except OSError:
-                raise StateCorrupt() from None
-            if not chunk:
-                break
-            chunks.append(chunk)
-            total += len(chunk)
-            if total > 16 * 1024:
-                raise StateCorrupt()
+        pread = getattr(os, "pread", None)
+        try:
+            if callable(pread):
+                offset = 0
+                while True:
+                    chunk = pread(descriptor, 4096, offset)
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                    offset += len(chunk)
+                    total += len(chunk)
+                    if total > 16 * 1024:
+                        raise StateCorrupt()
+            else:  # pragma: no cover - Windows
+                def read_seek():
+                    nonlocal total
+                    os.lseek(descriptor, 0, os.SEEK_SET)
+                    while True:
+                        chunk = os.read(descriptor, 4096)
+                        if not chunk:
+                            break
+                        chunks.append(chunk)
+                        total += len(chunk)
+                        if total > 16 * 1024:
+                            raise StateCorrupt()
+                if io_lock is None:
+                    read_seek()
+                else:
+                    with io_lock:
+                        read_seek()
+        except StateCorrupt:
+            raise
+        except OSError:
+            raise StateCorrupt() from None
         return b"".join(chunks)
 
     def _service_path_matches(self, descriptor: int, identity: Tuple[int, int]) -> bool:
@@ -989,30 +1085,70 @@ class StateStore:
     def _lease_matches_installation(self, lease: _InstallationServiceLease) -> bool:
         if lease.invalidated or lease.descriptor < 0:
             return False
+        if os.getpid() != lease.owner_pid:
+            return False
+        try:
+            self._validate_service_descriptor(lease.descriptor)
+            if self._installation_binding() != lease.installation_binding:
+                return False
+        except Exception:
+            return False
         if not self._service_path_matches(lease.descriptor, lease.identity):
             return False
         try:
-            return self._read_service_descriptor(lease.descriptor) == lease.record_bytes
+            return (
+                self._read_service_descriptor(lease.descriptor, lease._io_lock)
+                == lease.record_bytes
+            )
         except Exception:
             return False
 
+    def _detach_inherited_service_lease(self) -> None:
+        lease = self._service_lease
+        finalizer = self._service_finalizer
+        self._service_compromised = True
+        self._service_finalizer = None
+        self._service_lease = None
+        self._service_pid = None
+        if finalizer is not None:
+            finalizer.detach()
+        if (
+            lease is not None
+            and lease.descriptor >= 0
+            and lease.owner_pid != os.getpid()
+        ):
+            try:
+                os.close(lease.descriptor)
+            except OSError:
+                pass
+            lease.descriptor = -1
+
     def _lose_service_ownership(self, lease: _InstallationServiceLease) -> None:
+        if lease.owner_pid != os.getpid():
+            self._detach_inherited_service_lease()
+            return
         lease.invalidated = True
         if lease.mode == "process" and lease.witness is not None:
             forget = getattr(lease.witness, "forget", None)
             if callable(forget):
-                forget(self._continuity_key)
+                forget(lease.continuity_key)
         with self._service_state_lock:
             self._service_compromised = True
             finalizer = self._service_finalizer
             self._service_finalizer = None
             self._service_lease = None
+            self._service_pid = None
         if finalizer is not None:
             finalizer()
 
-    def _acquire_service_lease(self, *, create: bool) -> _InstallationServiceLease:
+    def _acquire_service_lease(
+        self,
+        *,
+        create: bool,
+        installation_binding: str,
+        witness_id: Optional[str],
+    ) -> _InstallationServiceLease:
         mode = self._service_mode()
-        witness_id = self._witness_authority_id()
         flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
         created = False
         descriptor = -1
@@ -1047,6 +1183,7 @@ class StateStore:
                     "version": _SERVICE_AUTHORITY_VERSION,
                     "mode": mode,
                     "witness_id": witness_id,
+                    "installation_binding": installation_binding,
                     "authority_id": _new_identifier("authority"),
                 }
                 raw = _encode_json(record)
@@ -1074,6 +1211,7 @@ class StateStore:
                 if (
                     record["mode"] != mode
                     or record["witness_id"] != witness_id
+                    or record["installation_binding"] != installation_binding
                 ):
                     raise ServiceOwnershipUnavailable()
 
@@ -1086,6 +1224,8 @@ class StateStore:
                 mode=mode,
                 witness_id=witness_id,
                 authority_id=record["authority_id"],
+                installation_binding=installation_binding,
+                continuity_key=installation_binding,
                 record_bytes=raw,
                 identity=identity,
                 witness=self._continuity_witness if mode == "process" else None,
@@ -1099,6 +1239,9 @@ class StateStore:
 
     def _verify_service_ownership(self, *, required: bool) -> bool:
         if self._service_compromised:
+            raise ServiceOwnershipUnavailable()
+        if self._service_lease is not None and self._service_pid != os.getpid():
+            self._detach_inherited_service_lease()
             raise ServiceOwnershipUnavailable()
         with self._service_state_lock:
             lease = self._service_lease
@@ -1123,9 +1266,10 @@ class StateStore:
 
         self._check_private_dir(self.private_dir, StateRecoveryRequired)
         self._check_private_dir(self.anchor_dir, StateRecoveryRequired)
+        installation_binding = self._installation_binding()
         mode = self._service_mode()
         witness_id = self._witness_authority_id()
-        key = (self._continuity_key, mode)
+        key = (installation_binding, mode)
         lost_lease: Optional[_InstallationServiceLease] = None
         with self._service_state_lock:
             if self._service_compromised:
@@ -1149,16 +1293,24 @@ class StateStore:
                         elif lease.witness_id != witness_id:
                             raise ServiceOwnershipUnavailable()
                     else:
-                        lease = self._acquire_service_lease(create=create)
+                        lease = self._acquire_service_lease(
+                            create=create,
+                            installation_binding=installation_binding,
+                            witness_id=witness_id,
+                        )
                         _SERVICE_LEASES[key] = lease
                     lease.references += 1
                     self._service_lease = lease
-                    self._service_finalizer = weakref.finalize(
+                    self._service_pid = os.getpid()
+                    self._continuity_key = lease.continuity_key
+                    finalizer = weakref.finalize(
                         self,
                         _release_service_lease,
                         key,
                         lease,
                     )
+                    finalizer.atexit = False
+                    self._service_finalizer = finalizer
         if lost_lease is not None:
             self._lose_service_ownership(lost_lease)
             raise ServiceOwnershipUnavailable()
@@ -1166,10 +1318,14 @@ class StateStore:
     def close(self) -> None:
         """Release this store's in-process service-role reference."""
 
+        if self._service_lease is not None and self._service_pid != os.getpid():
+            self._detach_inherited_service_lease()
+            return
         with self._service_state_lock:
             finalizer = self._service_finalizer
             self._service_finalizer = None
             self._service_lease = None
+            self._service_pid = None
         if finalizer is not None:
             finalizer()
 

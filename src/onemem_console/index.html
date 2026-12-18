@@ -103,6 +103,17 @@
 <p id="modeNote"></p>
 <button class="mode-choice" id="modeRead" data-icon="lock" autofocus><span><strong>只读查看</strong><small>浏览、搜索记忆，查看项目简报</small></span></button>
 <button class="mode-choice" id="modeWrite" data-icon="edit"><span><strong>可写管理</strong><small id="writeHint"></small></span></button>
+<div id="labEntry" hidden>
+<button class="mode-choice" id="labStart" data-icon="plug"><span><strong>配对与授权测试</strong><small id="labSource"></small></span></button>
+<div id="labLinks" hidden>
+<strong>配对与授权测试</strong>
+<p class="note">分别打开两个标签页。新设备获取短码后，切回主机登记设备、审批应用或撤销授权。</p>
+<div class="row">
+<a id="lab-owner" target="_blank" rel="noopener noreferrer">打开主机管理</a>
+<a id="lab-client" target="_blank" rel="noopener noreferrer">打开新设备</a>
+</div>
+</div>
+</div>
 <div class="mode-end"><span class="note" id="modeStatus" role="status"></span><button class="outline" id="modeCancel">取消</button></div>
 </div>
 </dialog>

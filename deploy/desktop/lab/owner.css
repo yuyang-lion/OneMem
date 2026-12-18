@@ -1,0 +1,5 @@
+body{background:var(--paper);overflow:auto;height:auto}
+main{max-width:1024px;margin:0 auto;padding:clamp(12px,3vw,36px)}
+h1{font-size:clamp(18px,3vw,23px)}
+#instructions{margin:12px 0 18px;line-height:1.75}
+#connections .mc-panel{background:white;border:1px solid var(--line);border-radius:16px}

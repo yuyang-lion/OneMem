@@ -4725,7 +4725,7 @@ def run_check() -> int:
     return 0
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, desktop_lab=None) -> int:
     global _SERVICE_CONFIG
     parser = argparse.ArgumentParser(
         prog="personal-memory-mcp",
@@ -4793,14 +4793,14 @@ def main(argv: list[str] | None = None) -> int:
         if args.worker or args.worker_once:
             configs = list(profiles.values()) if profiles and not args.project else [load_config()]
             return run_generation_worker(configs, once=args.worker_once, interval=args.worker_interval)
-        return _run_command(args, parser, profiles)
+        return _run_command(args, parser, profiles, desktop_lab=desktop_lab)
     finally:
         _SERVICE_CONFIG = None
         if token is not None:
             _PROJECT_CONFIG.reset(token)
 
 
-def _run_command(args, parser, profiles: dict | None) -> int:
+def _run_command(args, parser, profiles: dict | None, *, desktop_lab=None) -> int:
     if args.refresh_project is None and (args.refresh_dir is not None or args.refresh_interval is not None):
         parser.error("--refresh-dir and --refresh-interval require --refresh-project.")
     if args.review_reminder is None and ((args.reminder_dir is not None and not args.console) or args.reminder_max_pages is not None):
@@ -4819,7 +4819,8 @@ def _run_command(args, parser, profiles: dict | None) -> int:
             return serve(sys.modules[__name__], cfg, initial, port,
                          desktop=args.desktop, open_browser=args.desktop and not args.no_open,
                          writable=args.console_write, reminder_dir=args.reminder_dir,
-                         env_file=args.env_file or os.environ.get("MEMORY_MCP_ENV_FILE"))
+                         env_file=args.env_file or os.environ.get("MEMORY_MCP_ENV_FILE"),
+                         desktop_lab=desktop_lab)
         except (ValueError, OSError) as error:
             parser.error(f"Cannot start console. {error}")
     if args.refresh_project is not None:

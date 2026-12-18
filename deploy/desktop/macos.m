@@ -36,7 +36,12 @@
     NSTask *task = [NSTask new];
     self.task = task;
     task.executableURL = [NSURL fileURLWithPath:[res stringByAppendingPathComponent:@"runtime/bin/python3.12"]];
-    NSMutableArray *args = [@[@"-I",@"-B",@"-S",@"-X",@"utf8",[res stringByAppendingPathComponent:@"launcher.py"],
+#if defined(ONEMEM_DEVELOPMENT_BUNDLE) && defined(ONEMEM_DESKTOP_LAB)
+    NSString *entry = @"lab/entry.py";
+#else
+    NSString *entry = @"launcher.py";
+#endif
+    NSMutableArray *args = [@[@"-I",@"-B",@"-S",@"-X",@"utf8",[res stringByAppendingPathComponent:entry],
                               @"--desktop", @"--no-open"] mutableCopy];
     task.currentDirectoryURL = [NSURL fileURLWithPath:res];
 #ifdef ONEMEM_DEVELOPMENT_BUNDLE
@@ -137,6 +142,9 @@ int main(int argc, const char **argv) {
                 ok = json[@"local"] != nil && [json[@"csrf"] length] >= 32;
 #ifdef ONEMEM_DEVELOPMENT_BUNDLE
                 ok = ok && [json[@"local"] isEqual:@([NSBundle.mainBundle.bundleIdentifier hasSuffix:@".sqlite"])];
+#ifdef ONEMEM_DESKTOP_LAB
+                ok = ok && [json[@"lab"] boolValue];
+#endif
 #endif
                 dispatch_semaphore_signal(done);
             }] resume];

@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OneMem · 测试主机</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/owner.css">
+<script src="/memory-connect.js" defer></script>
+<script src="/owner.js" defer></script>
+</head>
+<body>
+<main>
+  <div class="row"><h1>OneMem 测试主机</h1><span id="source" class="tag"></span></div>
+  <p id="instructions" class="note" role="status">正在核对本机会话…</p>
+  <div id="connections"></div>
+</main>
+<dialog id="connectDialog" aria-labelledby="connectDialogTitle"></dialog>
+<dialog id="connectConfirm" aria-labelledby="connectConfirmTitle"></dialog>
+<div id="toast" hidden role="status"></div>
+</body>
+</html>

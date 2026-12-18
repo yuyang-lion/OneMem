@@ -195,10 +195,11 @@ function ccRenderDiscovery(data) {
   box.replaceChildren();
   const host = data.host;
   box.append(
-    ccEl("h3", "", data.pinned ? "HTTPS 主机身份已核验" : "请核对可信端显示的主机标识"),
+    ccEl("h3", "", data.pinned ? (ccState.session.lab_origin ? "测试主机身份已核验" : "HTTPS 主机身份已核验") : "请核对可信端显示的主机标识"),
     ccEl("div", "cc-profile", "主机标识 " + host.installation_id),
     ccEl("div", "cc-app-meta",
-      "服务地址 " + host.origin + " · 协议 " + host.protocol_version + " · HTTPS 直连"),
+      "服务地址 " + host.origin + " · 协议 " + host.protocol_version +
+        (ccState.session.lab_origin ? " · 本机测试回环" : " · HTTPS 直连")),
   );
   if (data.address_changed) {
     box.append(ccEl("p", "warn", "服务地址已变化，但主机标识与原安装一致。请确认后继续使用原设备登记。"));
@@ -328,7 +329,7 @@ async function ccPollGrant(requestId) {
     if (result.status === "waiting") {
       ccScheduleGrantPoll(requestId, result.retry_after);
     } else if (result.status === "issued") {
-      ccNotice("只读授权已领取，可以试读或预览客户端配置。");
+      ccNotice(ccState.session.lab_origin ? "只读授权已领取，点击试读查看已批准的偏好。" : "只读授权已领取，可以试读或预览客户端配置。");
       ccClearTrial();
       await ccRefreshStatus();
     }
@@ -422,6 +423,7 @@ async function ccTrial(client) {
     box.replaceChildren(ccEl("p", "warn", error.message));
     await ccRefreshStatus();
   }
+  if (ccState.session?.lab_origin && !box.hidden) box.scrollIntoView({block:"nearest"});
 }
 
 function ccInvalidateTrial(message) {
@@ -470,10 +472,8 @@ function ccRenderApps() {
     } else if (app && app.status === "active") {
       card.append(ccEl("div", "cc-app-meta", ccAppMetaLine(app)));
       const actions = ccEl("div", "cc-app-actions");
-      actions.append(
-        ccBtn("试读", "outline", () => ccTrial(client)),
-        ccBtn("预览并配置", "primary", () => ccFocusConfig(client)),
-      );
+      actions.append(ccBtn("试读", "outline", () => ccTrial(client)));
+      if (!ccState.session.lab_origin) actions.append(ccBtn("预览并配置", "primary", () => ccFocusConfig(client)));
       card.append(actions);
     } else {
       card.append(ccEl("div", "cc-app-meta", app ? ccAppMetaLine(app) : "尚未申请读取权限。"));
@@ -707,7 +707,7 @@ async function ccRefreshStatus() {
     ccClearConfigPreview();
   }
   if (status.registered) {
-    cc$("#ccConfigPanel").hidden = !activeClients.length;
+    cc$("#ccConfigPanel").hidden = !!ccState.session.lab_origin || !activeClients.length;
     cc$("#ccEvidencePanel").hidden = false;
   } else {
     cc$("#ccConfigPanel").hidden = true;
@@ -811,6 +811,20 @@ async function ccStart() {
     const session = await ccApi("client_session");
     ccState.csrf = session.csrf;
     ccState.session = session;
+    if (session.lab_origin) {
+      const local = session.lab_origin === "https://sqlite.invalid";
+      const source = local ? "临时 SQLite" : "模拟 WeKnora";
+      document.documentElement.dataset.backend = local ? "sqlite" : "weknora";
+      document.title = "新设备 · " + source;
+      cc$(".cc-intro h1").textContent = "新设备接入测试 · " + source;
+      cc$(".cc-intro .note").textContent = "仅使用本机示例数据，不连接外部服务。核对主机标识并获取短码后，请在「测试主机」页登记设备并审批应用。";
+      cc$("#ccUrl").value = session.lab_origin;
+      cc$("#ccUrl").readOnly = true;
+      cc$("#ccUrl").parentElement.firstChild.textContent = "本机测试地址（已锁定）";
+      cc$("#ccAppList").before(cc$("#ccTrialBox"));
+      cc$("#ccDiscoverBtn").textContent = "核对测试主机";
+      cc$("#ccPairBox h3").textContent = "请在「测试主机」页的设备登记区输入短码";
+    }
     try {
       sessionStorage.setItem("onemem-connector-session", ccState.token);
     } catch {}

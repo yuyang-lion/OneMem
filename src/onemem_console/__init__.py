@@ -449,7 +449,8 @@ class ConsoleServer(ThreadingHTTPServer):
 class Desktop:
     """Only the desktop launch link can issue a new, fixed-permission session."""
 
-    def __init__(self, token):
+    def __init__(self, token, lab=None):
+        self.lab = lab
         self.auth = ("Bearer " + token).encode()
         self.csrf = secrets.token_urlsafe(32)
         self.lock = threading.Lock()
@@ -457,6 +458,10 @@ class Desktop:
     def select(self, server, args, csrf):
         if not hmac.compare_digest(csrf, self.csrf.encode()):
             raise PermissionError()
+        if args == {"mode": "lab"} and self.lab and not server.app.bound:
+            # An entirely separate, synthetic installation. The callback never
+            # receives the configured storage, console or real session token.
+            return self.lab(server.app.local, server.expires)
         if args not in ({"mode":"read"}, {"mode":"write"}, {"mode":"exit"}):
             raise ValueError()
         # Reuse the original asset snapshot and installation. Never mutate a
@@ -543,6 +548,8 @@ class Handler(BaseHTTPRequestHandler):
                         elif args == {}:
                             result = {"local":app.local, "locked":bool(app.bound),
                                       "archive":app.management.archive, "csrf":desktop.csrf}
+                            if desktop.lab and not app.bound:
+                                result["lab"] = True
                         else:
                             raise ValueError()
                     elif not self.server.auth or not hmac.compare_digest(auth, self.server.auth):
@@ -583,7 +590,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def serve(core, cfg, initial, port, *, writable=False, reminder_dir=None, env_file=None,
-          desktop=False, open_browser=False, connect_owner=None):
+          desktop=False, open_browser=False, connect_owner=None, desktop_lab=None):
     app = Console(core, cfg, initial, writable=writable, reminder_dir=reminder_dir, env_file=env_file,
                   connect_owner=connect_owner)
     mode = "选择管理模式" if desktop else ("可写管理页" if writable else "只读管理页")
@@ -591,7 +598,7 @@ def serve(core, cfg, initial, port, *, writable=False, reminder_dir=None, env_fi
         http.app = app
         http.authority = f"127.0.0.1:{http.server_port}"
         token = ("desktop." if desktop else "") + secrets.token_urlsafe(32)
-        http.desktop = Desktop(token) if desktop else None
+        http.desktop = Desktop(token, desktop_lab) if desktop else None
         http.auth = None if desktop else ("Bearer " + token).encode()
         http.expires = time.monotonic() + 3600
         link = f"http://{http.authority}/#{token}"

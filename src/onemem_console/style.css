@@ -431,6 +431,10 @@ nav button{padding:10px 12px}
 .mode-choice strong{display:block;font-size:15px}
 .mode-choice small{display:block;font-size:13px;color:var(--muted);margin-top:3px}
 .mode-choice:disabled{opacity:1;background:var(--paper)}
+#labLinks{margin-top:16px;padding:16px;border:1px solid var(--line);background:var(--subtle);border-radius:12px}
+#labLinks p{margin:7px 0 12px}
+#labLinks a{flex:1;text-align:center;padding:10px 4px;background:var(--tint);color:var(--accent);border-radius:9px;font-size:14px;font-weight:600;text-decoration:none}
+#labLinks a:hover{text-decoration:underline}
 .mode-end{display:flex;align-items:center;gap:14px;justify-content:space-between;margin-top:20px}
 #modeStatus{font-size:12px}
 #modeCancel{flex:none}

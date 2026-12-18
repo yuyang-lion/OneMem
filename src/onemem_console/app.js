@@ -66,6 +66,7 @@ if(fragment){
 let launcher=sessionStorage.getItem(launchKey), launchCsrf=null;
 let token=launcher?sessionStorage.getItem(sessionKey):fragment||sessionStorage.getItem(sessionKey);
 let choosing=false,expiry;
+let hasLab=false;
 $("#modeBrand").prepend($(".brand svg").cloneNode(true));
 for(const id of ["#modeRead","#modeWrite"])$(id).append(icon("right",16));
 
@@ -95,6 +96,8 @@ function showModes(info){
     item.lastElementChild.replaceWith(icon(current?"check":"right",16));
   }
   $("#modeCancel").hidden=first;
+  $("#labEntry").hidden=!hasLab||!launcher||info.locked;
+  $("#labSource").textContent=info.local?"临时 SQLite · 不触碰个人记忆":"模拟 WeKnora · 不连接真实知识库";
   $("#modeCancel").textContent=launcher?"取消":"知道了";
   $("#modeStatus").textContent=launcher?(first?"仅限本机 · 会话有效期 1 小时":"当前为"+(info.readonly?"只读模式":"可写模式")):
     (info.readonly?"命令行可用 --console-write 打开可写页。":"命令行可用 --console 打开只读页。");
@@ -102,6 +105,24 @@ function showModes(info){
   if(first)$("#modeRead").focus();
   else $("#modeCancel").focus();
 }
+$("#labStart").onclick=async()=>{
+  const start=$("#labStart");
+  start.disabled=true;
+  $("#modeStatus").textContent="正在准备临时测试环境…";
+  try{
+    const links=await api("mode",{mode:"lab"},true);
+    for(const role of ["owner","client"]){
+      const url=new URL(links[role]);
+      if(url.protocol!=="http:"||url.hostname!=="127.0.0.1"||!url.port)throw Error();
+      $("#lab-"+role).href=url.href;
+    }
+    start.hidden=true;
+    $("#labLinks").hidden=false;
+    $("#modeStatus").textContent="测试数据随应用退出清除，链接请勿分享";
+  }catch{
+    $("#modeStatus").textContent="测试环境未能启动，请重新打开应用。";
+  }finally{start.disabled=false}
+};
 async function chooseMode(mode){
   if(choosing||!launcher)return;
   choosing=true;
@@ -450,6 +471,7 @@ async function start(){
   try{
     if(launcher&&!launchCsrf){
       const launch=await api("launcher",{},true);
+      hasLab=launch.lab===true;
       launchCsrf=launch.csrf;
       theme(launch);
       if(!token){

@@ -1,6 +1,6 @@
-# OneMem（一忆 · 跨端 AI 长期记忆中枢） — 技术规格说明书（SPEC v2.2）
+# OneMem（一忆 · 跨端 AI 长期记忆中枢） — 技术规格说明书（SPEC v2.3）
 
-更新于 2026 年 12 月 13 日。本文记录扩展工作树的接口。首版试点公开 16 个 MCP 工具，扩展工作树公开 21 个。真实环境覆盖和发布状态见 [项目验收矩阵](PROJECT_BRIEF_SPEC.md#54-扩展能力验收)。
+更新于 2026 年 12 月 18 日。以 `main` 的 `2f67220` 为准。常规入口提供 21 个工具，受限接入 B1 默认关闭。首版试点与扩展版的验证记录见[项目验收矩阵](PROJECT_BRIEF_SPEC.md#54-扩展能力验收)。
 
 ## 1. 系统架构
 
@@ -40,7 +40,7 @@ flowchart TB
 
 ### 1.1 存储后端抽象
 
-当前服务公开 21 个 MCP 工具，通过统一后端接口访问存储，`get_backend(cfg)` 依据 `MEMORY_BACKEND` 选择实现（**未设置或为空时一律为 `weknora`**，兼容既有后端选择）：
+常规服务公开 21 个 MCP 工具，通过统一后端接口访问存储，`get_backend(cfg)` 依据 `MEMORY_BACKEND` 选择实现（**未设置或为空时一律为 `weknora`**，兼容既有后端选择）：
 
 | 接口方法 | 语义 | `WeKnoraBackend` | `SQLiteBackend` |
 | :--- | :--- | :--- | :--- |
@@ -96,7 +96,7 @@ flowchart TB
 
 ## 3. MCP 协议规范（JSON-RPC 2.0）
 
-接入与采集、设备列表及应用授权的拟议接口见 [v0.5 管理中心整合](MEMORY_BOOTSTRAP_SPEC.md#0-接入现有管理中心)，验收见[测试计划](MEMORY_BOOTSTRAP_TESTS.md)。另见[新设备首次接入技术提案](MEMORY_BOOTSTRAP_SPEC.md)。受限授权与 `memory_bootstrap` 尚未实现，本节保留现行协议。
+第 3.1–3.3 节适用于常规客户端。仅在显式启用的受限服务中，应用才可通过独立路由调用 [`memory_bootstrap`](#34-新设备受限接入)。两套入口不互认凭据。
 
 - **协议版本**：`2024-11-05`
 - **Server Info**：`{"name": "personal-memory-mcp", "version": "1.1.0"}`。版本号与 Python 包一致。升级后通过 `tools/list` 和只读工具调用验证功能。
@@ -190,6 +190,24 @@ flowchart TB
 历史导入接受 ChatGPT `conversations.json` 或带消息数组的通用 JSON。SQLite 在独立库内以确定性片段 ID 写入，WeKnora 在指定历史知识库内按操作回执核对写入。发现潜在凭据的消息计为阻断；导入保留 JSON 内的附件引用。 [历史导入用法](PROJECT_FEATURES.md#导入整份历史对话)
 
 生成任务目录按后端目标和项目配置区分。worker 对任务文件加锁并原子写回，恢复时继续处理未完成任务。项目简报不可用时最多尝试 3 次，结果保留原简报的覆盖状态。 [后台任务用法](PROJECT_FEATURES.md#运行后台生成任务)
+
+### 3.4 新设备受限接入
+
+**启用条件。** B1 代码已合入，FIX-02 已通过复审。常规 `--http` 未注入 `ConnectRuntime` 时，`GET /memory-connect/v1/host` 和 `POST /memory-connect/mcp` 均返回 404。主机管理页还需显式注入 `connect_owner`。只读会话不能审批或撤销，锁定项目的会话不能管理整机。`--desktop`、`--console` 和 `--console-write` 均不会自行启用 B1。
+
+**控制接口。** 在 `/memory-connect/v1` 下，`GET /host` 仅返回安装标识、协议版本和连接方式。设备经 `POST /pairings` 申请，由所有者核对 8 位短码并批准，再通过 `POST /pairings/exchange` 单次领取设备凭据。短码有效 10 分钟，设备登记有效 30 天，初始读取权限为零。每个应用实例经 `POST /grants` 单独申请、预览和确认，经 `POST /grants/exchange` 领取凭据。授权从批准起默认 24 小时，可选 1 小时，最晚随设备到期。
+
+**受限读取。** `POST /memory-connect/mcp` 只接受应用凭据，`tools/list` 仅列出 `memory_bootstrap`。唯一可选参数 `max_chars` 为 256–1200 的整数，默认 1200。服务端按绑定范围重新核验已批准的 L0 画像摘录和 L1 偏好。超预算时跳过整条，含 `content` 和 `structuredContent` 的工具结果最多 8 KiB。返回前复核授权，撤销后丢弃在途正文。禁止回退到常规工具、其他范围或另一后端。
+
+| 结果 | 含义与处理 |
+| --- | --- |
+| `ready` | 返回全部已核验的获批条目，至少一条。 |
+| `partial` | 仅返回能核验且放得下的条目，可以为零条。变更、归档、冲突等可使相关条目暂停。 |
+| `empty` | 有效清单没有选中项，不能据此推断原库为空。 |
+| `unavailable` | 核验暂时无法完成，`items` 为空，可以稍后重试。 |
+| HTTP 401 | 凭据无效、过期、已撤销或绑定已失效。停止读取，不返回记忆内容。 |
+
+**恢复与重试。** 取消、并发核验、SQLite 换库和所有者换绑的处理见[首次接入规格](MEMORY_BOOTSTRAP_SPEC.md#已合入的故障处理规则)。[本机复测](MEMORY_BOOTSTRAP_GUIDE.md#本机手动复测)使用临时 SQLite 和真实回环 HTTP。WeKnora 仅有模拟服务结果，正式发布仍需 FIX-03 真实环境与发行验收。
 
 ---
 
